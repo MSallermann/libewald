@@ -26,7 +26,10 @@ def main():
     )
     # Clang may not discover standard headers from a Conda/GCC toolchain.
     includes = (build / "compiler-includes.txt").read_text().split(";")
-    extra_args = [f"--extra-arg=-isystem{path}" for path in includes if path]
+    # Conda's CPython headers configure GCC atomics. Clang supports the same
+    # builtins, but its standalone tooling does not inherit that configure test.
+    extra_args = ["--extra-arg=-D_Py_USE_GCC_BUILTIN_ATOMICS=1"]
+    extra_args.extend(f"--extra-arg=-isystem{path}" for path in includes if path)
     subprocess.run(
         ["clang-tidy", "-p", str(build), *extra_args, str(root / "src/ewald.cpp"),
          str(root / "bindings/module.cpp")],

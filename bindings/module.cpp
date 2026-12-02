@@ -1,9 +1,374 @@
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <libewald/ewald.hpp>
+#include <libewald/kernels/coulomb.hpp>
+#include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/periodic_cell.hpp>
+#include <libewald/tensor.hpp>
+#include <libewald/tensor_field.hpp>
+#include <limits>
+#include <string>
+#include <string_view>
+
+namespace py = pybind11;
+
+namespace
+{
+py::buffer_info checked_buffer(const py::buffer& values, std::string_view argument_name)
+{
+    auto info = values.request();
+    if (!info.item_type_is_equivalent_to<double>())
+    {
+        throw py::type_error(std::string(argument_name) + " must expose a native float64 buffer");
+    }
+    if (info.ptr != nullptr && reinterpret_cast<std::uintptr_t>(info.ptr) % alignof(double) != 0)
+    {
+        throw py::value_error(std::string(argument_name) +
+                              " must expose storage aligned for float64");
+    }
+    return info;
+}
+
+std::ptrdiff_t element_stride(py::ssize_t byte_stride, std::string_view argument_name)
+{
+    constexpr auto element_size = static_cast<py::ssize_t>(sizeof(double));
+    if (byte_stride % element_size != 0)
+    {
+        throw py::value_error(std::string(argument_name) +
+                              " has a byte stride that is incompatible with float64");
+    }
+    return static_cast<std::ptrdiff_t>(byte_stride / element_size);
+}
+
+libewald::Tensor<double, 3> vector_from_buffer(const py::buffer& values,
+                                               std::string_view  argument_name)
+{
+    const auto info = checked_buffer(values, argument_name);
+    if (info.ndim != 1 || info.shape[0] != 3)
+    {
+        throw py::value_error(std::string(argument_name) + " must have shape (3,)");
+    }
+
+    const auto                  stride = element_stride(info.strides[0], argument_name);
+    const auto*                 data   = static_cast<const double*>(info.ptr);
+    libewald::Tensor<double, 3> result;
+    for (std::size_t component = 0; component < 3; ++component)
+    {
+        result(component) = data[static_cast<std::ptrdiff_t>(component) * stride];
+    }
+    return result;
+}
+
+libewald::PeriodicCell::matrix_type matrix_from_buffer(const py::buffer& values)
+{
+    const auto info = checked_buffer(values, "lattice");
+    if (info.ndim != 2 || info.shape[0] != 3 || info.shape[1] != 3)
+    {
+        throw py::value_error("lattice must have shape (3, 3)");
+    }
+
+    const auto                          row_stride    = element_stride(info.strides[0], "lattice");
+    const auto                          column_stride = element_stride(info.strides[1], "lattice");
+    const auto*                         data          = static_cast<const double*>(info.ptr);
+    libewald::PeriodicCell::matrix_type result;
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            result(row, column) = data[static_cast<std::ptrdiff_t>(row) * row_stride +
+                                       static_cast<std::ptrdiff_t>(column) * column_stride];
+        }
+    }
+    return result;
+}
+
+py::array_t<double> vector_to_numpy(const libewald::Tensor<double, 3>& values)
+{
+    py::array_t<double> result(3);
+    auto                output = result.mutable_unchecked<1>();
+    for (py::ssize_t component = 0; component < 3; ++component)
+    {
+        output(component) = values(static_cast<std::size_t>(component));
+    }
+    return result;
+}
+
+py::array_t<double> matrix_to_numpy(const libewald::PeriodicCell::matrix_type& values)
+{
+    py::array_t<double> result({3, 3});
+    auto                output = result.mutable_unchecked<2>();
+    for (py::ssize_t row = 0; row < 3; ++row)
+    {
+        for (py::ssize_t column = 0; column < 3; ++column)
+        {
+            output(row, column) =
+                values(static_cast<std::size_t>(row), static_cast<std::size_t>(column));
+        }
+    }
+    return result;
+}
+
+libewald::TensorFieldView<const double, 3> vector_field_from_buffer(const py::buffer_info& info,
+                                                                    std::string_view argument_name)
+{
+    if (info.ndim != 2 || info.shape[1] != 3)
+    {
+        throw py::value_error(std::string(argument_name) + " must have shape (N, 3)");
+    }
+
+    return {static_cast<const double*>(info.ptr),
+            static_cast<std::size_t>(info.shape[0]),
+            {element_stride(info.strides[0], argument_name),
+             element_stride(info.strides[1], argument_name)}};
+}
+
+libewald::TensorFieldView<const double> scalar_field_from_buffer(const py::buffer_info& info,
+                                                                 std::string_view argument_name)
+{
+    if (info.ndim != 1)
+    {
+        throw py::value_error(std::string(argument_name) + " must have shape (N,)");
+    }
+
+    return {static_cast<const double*>(info.ptr),
+            static_cast<std::size_t>(info.shape[0]),
+            {element_stride(info.strides[0], argument_name)}};
+}
+
+py::array_t<double> scalar_field_to_numpy(const libewald::TensorField<double>& values)
+{
+    py::array_t<double> result(static_cast<py::ssize_t>(values.size()));
+    auto                output = result.mutable_unchecked<1>();
+    for (std::size_t particle = 0; particle < values.size(); ++particle)
+    {
+        output(static_cast<py::ssize_t>(particle)) = values(particle);
+    }
+    return result;
+}
+
+py::array_t<double> vector_field_to_numpy(const libewald::TensorField<double, 3>& values)
+{
+    py::array_t<double> result(
+        {static_cast<py::ssize_t>(values.size()), static_cast<py::ssize_t>(3)});
+    auto output = result.mutable_unchecked<2>();
+    for (std::size_t particle = 0; particle < values.size(); ++particle)
+    {
+        for (std::size_t component = 0; component < 3; ++component)
+        {
+            output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(component)) =
+                values(particle, component);
+        }
+    }
+    return result;
+}
+
+void validate_alpha(double alpha)
+{
+    if (!(alpha > 0.0) || !std::isfinite(alpha))
+    {
+        throw py::value_error("alpha must be positive and finite");
+    }
+}
+
+void validate_volume(double volume)
+{
+    if (!(volume > 0.0) || !std::isfinite(volume))
+    {
+        throw py::value_error("volume must be positive and finite");
+    }
+}
+
+void validate_external_permittivity(double external_permittivity)
+{
+    if (!(external_permittivity >= 1.0))
+    {
+        throw py::value_error("external_permittivity must be at least one");
+    }
+}
+
+}  // namespace
 
 PYBIND11_MODULE(_core, module)
 {
-    module.doc() = "C++ core of libewald.";
+    module.doc() = "Python bindings for libewald.";
+
     module.def("hello", &libewald::hello, "Print a greeting and return 42.");
+
+    py::class_<libewald::PeriodicCell>(module, "PeriodicCell", R"doc(
+Geometry of a three-dimensional periodic simulation cell.
+
+The columns of ``lattice`` are the real-space lattice vectors.
+)doc")
+        .def(py::init([](const py::buffer& lattice)
+                      { return libewald::PeriodicCell(matrix_from_buffer(lattice)); }),
+             py::arg("lattice"))
+        .def_property_readonly("lattice",
+                               [](const libewald::PeriodicCell& cell)
+                               { return matrix_to_numpy(cell.lattice()); })
+        .def_property_readonly("inverse_lattice",
+                               [](const libewald::PeriodicCell& cell)
+                               { return matrix_to_numpy(cell.inverse_lattice()); })
+        .def_property_readonly("reciprocal_lattice",
+                               [](const libewald::PeriodicCell& cell)
+                               { return matrix_to_numpy(cell.reciprocal_lattice()); })
+        .def_property_readonly("volume", &libewald::PeriodicCell::volume)
+        .def(
+            "fractional_to_cartesian",
+            [](const libewald::PeriodicCell& cell, const py::buffer& fractional)
+            {
+                return vector_to_numpy(
+                    cell.fractional_to_cartesian(vector_from_buffer(fractional, "fractional")));
+            },
+            py::arg("fractional"))
+        .def(
+            "cartesian_to_fractional",
+            [](const libewald::PeriodicCell& cell, const py::buffer& cartesian)
+            {
+                return vector_to_numpy(
+                    cell.cartesian_to_fractional(vector_from_buffer(cartesian, "cartesian")));
+            },
+            py::arg("cartesian"));
+
+    py::class_<libewald::CoulombChargeKernel>(
+        module, "CoulombChargeKernel", "Gaussian Ewald splitting for scalar charges.")
+        .def(py::init(
+                 [](double alpha)
+                 {
+                     validate_alpha(alpha);
+                     return libewald::CoulombChargeKernel(alpha);
+                 }),
+             py::arg("alpha"))
+        .def_property_readonly("alpha", &libewald::CoulombChargeKernel::alpha);
+
+    py::class_<libewald::DipoleDipoleKernel>(
+        module, "DipoleDipoleKernel", "Gaussian Ewald splitting for point dipoles.")
+        .def(py::init(
+                 [](double alpha)
+                 {
+                     validate_alpha(alpha);
+                     return libewald::DipoleDipoleKernel(alpha);
+                 }),
+             py::arg("alpha"))
+        .def_property_readonly("alpha", &libewald::DipoleDipoleKernel::alpha);
+
+    using DipoleZeroModeContext = libewald::DipoleDipoleKernel::zero_mode_context_type;
+    py::class_<DipoleZeroModeContext>(
+        module,
+        "DipoleZeroModeContext",
+        "Total dipole and boundary conditions for the dipole reciprocal zero mode.")
+        .def(py::init(
+                 [](const py::buffer& total_dipole, double volume, double external_permittivity)
+                 {
+                     validate_volume(volume);
+                     validate_external_permittivity(external_permittivity);
+                     return DipoleZeroModeContext{vector_from_buffer(total_dipole, "total_dipole"),
+                                                  volume,
+                                                  external_permittivity};
+                 }),
+             py::arg("total_dipole"),
+             py::arg("volume"),
+             py::arg("external_permittivity") = std::numeric_limits<double>::infinity())
+        .def_property(
+            "total_dipole",
+            [](const DipoleZeroModeContext& context)
+            { return vector_to_numpy(context.total_dipole); },
+            [](DipoleZeroModeContext& context, const py::buffer& total_dipole)
+            { context.total_dipole = vector_from_buffer(total_dipole, "total_dipole"); })
+        .def_property(
+            "volume",
+            [](const DipoleZeroModeContext& context) { return context.volume; },
+            [](DipoleZeroModeContext& context, double volume)
+            {
+                validate_volume(volume);
+                context.volume = volume;
+            })
+        .def_property(
+            "external_permittivity",
+            [](const DipoleZeroModeContext& context) { return context.external_permittivity; },
+            [](DipoleZeroModeContext& context, double external_permittivity)
+            {
+                validate_external_permittivity(external_permittivity);
+                context.external_permittivity = external_permittivity;
+            });
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&        cell,
+           const libewald::CoulombChargeKernel& kernel,
+           const py::buffer&                    positions,
+           const py::buffer&                    charges,
+           double                               real_space_cutoff,
+           double                               reciprocal_space_cutoff)
+        {
+            // Keep each exported buffer acquired while the GIL is released and
+            // the C++ views borrow its storage.
+            const auto position_buffer = checked_buffer(positions, "positions");
+            const auto charge_buffer   = checked_buffer(charges, "charges");
+            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+            const auto charge_field    = scalar_field_from_buffer(charge_buffer, "charges");
+            const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+
+            libewald::TensorField<double> result;
+            {
+                py::gil_scoped_release release;
+                result = libewald::ewald_sum(cell,
+                                             kernel,
+                                             position_field,
+                                             charge_field,
+                                             real_space_cutoff,
+                                             reciprocal_space_cutoff,
+                                             zero_mode_context);
+            }
+            return scalar_field_to_numpy(result);
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("charges"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        R"doc(Evaluate the complete Coulomb Ewald sum and return shape ``(N,)``.)doc");
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&       cell,
+           const libewald::DipoleDipoleKernel& kernel,
+           const py::buffer&                   positions,
+           const py::buffer&                   dipoles,
+           double                              real_space_cutoff,
+           double                              reciprocal_space_cutoff,
+           const DipoleZeroModeContext&        zero_mode_context)
+        {
+            // Keep each exported buffer acquired while the GIL is released and
+            // the C++ views borrow its storage.
+            const auto position_buffer = checked_buffer(positions, "positions");
+            const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
+            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+            const auto dipole_field    = vector_field_from_buffer(dipole_buffer, "dipoles");
+
+            libewald::TensorField<double, 3> result;
+            {
+                py::gil_scoped_release release;
+                result = libewald::ewald_sum(cell,
+                                             kernel,
+                                             position_field,
+                                             dipole_field,
+                                             real_space_cutoff,
+                                             reciprocal_space_cutoff,
+                                             zero_mode_context);
+            }
+            return vector_field_to_numpy(result);
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("dipoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("zero_mode_context"),
+        R"doc(Evaluate the complete dipole Ewald sum and return shape ``(N, 3)``.)doc");
 }

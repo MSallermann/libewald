@@ -102,13 +102,17 @@ if(BUILD_TESTING)
         tests/cpp/test_coulomb_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp
         tests/cpp/test_ewald.cpp
+        tests/cpp/test_ewald_sum.cpp
         tests/cpp/test_kernel.cpp
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_real_space_sum.cpp
+        tests/cpp/test_reciprocal_space_sum.cpp
+        tests/cpp/test_self_correction.cpp
         tests/cpp/test_tensor.cpp
         tests/cpp/test_tensor_contraction.cpp
         tests/cpp/test_tensor_field.cpp
+        tests/cpp/test_zero_mode.cpp
     )
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
     add_test(NAME libewald_cpp COMMAND test_ewald)

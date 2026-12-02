@@ -1,5 +1,19 @@
-"""Building blocks for generalized Ewald sums (currently a skeleton)."""
+"""Ewald sums for long-range scalar and tensor-valued interactions."""
 
-from ._core import hello
+from ._core import (
+    CoulombChargeKernel,
+    DipoleDipoleKernel,
+    DipoleZeroModeContext,
+    PeriodicCell,
+    ewald_sum,
+    hello,
+)
 
-__all__ = ["hello"]
+__all__ = [
+    "CoulombChargeKernel",
+    "DipoleDipoleKernel",
+    "DipoleZeroModeContext",
+    "PeriodicCell",
+    "ewald_sum",
+    "hello",
+]
