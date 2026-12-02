@@ -6,9 +6,63 @@
  */
 
 #include <concepts>
+#include <type_traits>
 
 namespace libewald
 {
+/**
+ * @brief Complex-valued reciprocal operator stored as two real values.
+ * @tparam Operator Real tensor type used for each component.
+ * @tparam HasRealPart Whether the real member may be nonzero.
+ * @tparam HasImaginaryPart Whether the imaginary member may be nonzero.
+ *
+ * The represented operator is ``real + i * imaginary``. Keeping the two
+ * components separate avoids ``std::complex`` storage and lets purely real
+ * kernels continue to return a real tensor directly.
+ */
+template <class Operator, bool HasRealPart = true, bool HasImaginaryPart = true>
+struct SplitComplexOperator
+{
+    static_assert(HasRealPart || HasImaginaryPart,
+                  "A split-complex operator must have at least one component");
+    static constexpr bool has_real_part = HasRealPart;  ///< Real part may be nonzero.
+    static constexpr bool has_imaginary_part =
+        HasImaginaryPart;  ///< Imaginary part may be nonzero.
+
+    Operator real;       ///< Real part of the reciprocal operator.
+    Operator imaginary;  ///< Imaginary part of the reciprocal operator.
+};
+
+namespace detail
+{
+template <class T>
+struct IsSplitComplexOperator : std::false_type
+{
+};
+
+template <class Operator, bool HasRealPart, bool HasImaginaryPart>
+struct IsSplitComplexOperator<SplitComplexOperator<Operator, HasRealPart, HasImaginaryPart>>
+    : std::true_type
+{
+};
+
+/// @brief Identify the split-real representation of a complex operator.
+template <class T>
+concept SplitComplexOperatorType = IsSplitComplexOperator<std::remove_cvref_t<T>>::value;
+
+template <class T>
+struct SplitComplexOperatorComponent;
+
+template <class Operator, bool HasRealPart, bool HasImaginaryPart>
+struct SplitComplexOperatorComponent<SplitComplexOperator<Operator, HasRealPart, HasImaginaryPart>>
+{
+    using type = Operator;
+};
+
+template <class T>
+using split_complex_operator_component_t =
+    typename SplitComplexOperatorComponent<std::remove_cvref_t<T>>::type;
+}  // namespace detail
 
 /**
  * @brief Requirements for an analytical kernel used by an Ewald summation.
@@ -19,7 +73,7 @@ namespace libewald
  *
  * - ``real_space(displacement)`` returns the short-range operator in real space.
  * - ``reciprocal_space(wavevector)`` returns the long-range operator in
- *   reciprocal space.
+ *   reciprocal space. It may return a real tensor or ``SplitComplexOperator``.
  * - ``self()`` returns the long-range operator at zero displacement for the
  *   self-interaction correction.
  * - ``zero_mode(context)`` evaluates the reciprocal zero-mode contribution
@@ -62,7 +116,7 @@ namespace libewald
  *     using result_type = libewald::Tensor<double>;
  *     using real_space_operator_type = libewald::Tensor<double>;
  *     using reciprocal_space_operator_type =
- *         libewald::Tensor<std::complex<double>>;
+ *         libewald::SplitComplexOperator<libewald::Tensor<double>>;
  *     using self_operator_type = libewald::Tensor<double>;
  *     struct zero_mode_context_type {
  *         source_type total_source;

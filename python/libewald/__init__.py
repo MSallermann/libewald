@@ -3,8 +3,10 @@
 from ._core import (
     CoulombChargeKernel,
     DipoleDipoleKernel,
+    DipoleFieldGradientKernel,
     DipoleZeroModeContext,
     PeriodicCell,
+    QuadrupoleQuadrupoleKernel,
     YukawaChargeKernel,
     YukawaZeroModeContext,
     ewald_sum,
@@ -14,8 +16,10 @@ from ._core import (
 __all__ = [
     "CoulombChargeKernel",
     "DipoleDipoleKernel",
+    "DipoleFieldGradientKernel",
     "DipoleZeroModeContext",
     "PeriodicCell",
+    "QuadrupoleQuadrupoleKernel",
     "YukawaChargeKernel",
     "YukawaZeroModeContext",
     "ewald_sum",

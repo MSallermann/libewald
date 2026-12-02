@@ -7,6 +7,8 @@
 #include <libewald/ewald.hpp>
 #include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/quadrupole_quadrupole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor.hpp>
@@ -127,6 +129,21 @@ libewald::TensorFieldView<const double, 3> vector_field_from_buffer(const py::bu
              element_stride(info.strides[1], argument_name)}};
 }
 
+libewald::TensorFieldView<const double, 3, 3> matrix_field_from_buffer(
+    const py::buffer_info& info, std::string_view argument_name)
+{
+    if (info.ndim != 3 || info.shape[1] != 3 || info.shape[2] != 3)
+    {
+        throw py::value_error(std::string(argument_name) + " must have shape (N, 3, 3)");
+    }
+
+    return {static_cast<const double*>(info.ptr),
+            static_cast<std::size_t>(info.shape[0]),
+            {element_stride(info.strides[0], argument_name),
+             element_stride(info.strides[1], argument_name),
+             element_stride(info.strides[2], argument_name)}};
+}
+
 libewald::TensorFieldView<const double> scalar_field_from_buffer(const py::buffer_info& info,
                                                                  std::string_view argument_name)
 {
@@ -167,6 +184,27 @@ py::array_t<double> vector_field_to_numpy(const libewald::TensorField<double, 3>
     return result;
 }
 
+py::array_t<double> matrix_field_to_numpy(const libewald::TensorField<double, 3, 3>& values)
+{
+    py::array_t<double> result({static_cast<py::ssize_t>(values.size()),
+                                static_cast<py::ssize_t>(3),
+                                static_cast<py::ssize_t>(3)});
+    auto                output = result.mutable_unchecked<3>();
+    for (std::size_t particle = 0; particle < values.size(); ++particle)
+    {
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                output(static_cast<py::ssize_t>(particle),
+                       static_cast<py::ssize_t>(row),
+                       static_cast<py::ssize_t>(column)) = values(particle, row, column);
+            }
+        }
+    }
+    return result;
+}
+
 template <class Kernel>
 py::array_t<double> scalar_ewald_sum_from_buffers(
     const libewald::PeriodicCell&                  cell,
@@ -192,8 +230,10 @@ py::array_t<double> scalar_ewald_sum_from_buffers(
                                      kernel,
                                      position_field,
                                      source_field,
-                                     real_space_cutoff,
-                                     reciprocal_space_cutoff,
+                                     libewald::EwaldCutoffs{
+                                         .real_space       = real_space_cutoff,
+                                         .reciprocal_space = reciprocal_space_cutoff,
+                                     },
                                      zero_mode_context);
     }
     return scalar_field_to_numpy(result);
@@ -295,6 +335,30 @@ The columns of ``lattice`` are the real-space lattice vectors.
                  }),
              py::arg("alpha"))
         .def_property_readonly("alpha", &libewald::DipoleDipoleKernel::alpha);
+
+    py::class_<libewald::DipoleFieldGradientKernel>(
+        module,
+        "DipoleFieldGradientKernel",
+        "Gaussian Ewald splitting for the Cartesian gradient of a dipole field.")
+        .def(py::init(
+                 [](double alpha)
+                 {
+                     validate_alpha(alpha);
+                     return libewald::DipoleFieldGradientKernel(alpha);
+                 }),
+             py::arg("alpha"))
+        .def_property_readonly("alpha", &libewald::DipoleFieldGradientKernel::alpha);
+
+    py::class_<libewald::QuadrupoleQuadrupoleKernel>(
+        module, "QuadrupoleQuadrupoleKernel", "Gaussian Ewald splitting for Cartesian quadrupoles.")
+        .def(py::init(
+                 [](double alpha)
+                 {
+                     validate_alpha(alpha);
+                     return libewald::QuadrupoleQuadrupoleKernel(alpha);
+                 }),
+             py::arg("alpha"))
+        .def_property_readonly("alpha", &libewald::QuadrupoleQuadrupoleKernel::alpha);
 
     py::class_<libewald::YukawaChargeKernel>(
         module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
@@ -452,8 +516,10 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                              kernel,
                                              position_field,
                                              dipole_field,
-                                             real_space_cutoff,
-                                             reciprocal_space_cutoff,
+                                             libewald::EwaldCutoffs{
+                                                 .real_space       = real_space_cutoff,
+                                                 .reciprocal_space = reciprocal_space_cutoff,
+                                             },
                                              zero_mode_context);
             }
             return vector_field_to_numpy(result);
@@ -466,4 +532,81 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("zero_mode_context"),
         R"doc(Evaluate the complete dipole Ewald sum and return shape ``(N, 3)``.)doc");
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&              cell,
+           const libewald::DipoleFieldGradientKernel& kernel,
+           const py::buffer&                          positions,
+           const py::buffer&                          dipoles,
+           double                                     real_space_cutoff,
+           double                                     reciprocal_space_cutoff)
+        {
+            const auto position_buffer = checked_buffer(positions, "positions");
+            const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
+            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+            const auto dipole_field    = vector_field_from_buffer(dipole_buffer, "dipoles");
+            const libewald::DipoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
+
+            libewald::TensorField<double, 3, 3> result;
+            {
+                py::gil_scoped_release release;
+                result = libewald::ewald_sum(cell,
+                                             kernel,
+                                             position_field,
+                                             dipole_field,
+                                             libewald::EwaldCutoffs{
+                                                 .real_space       = real_space_cutoff,
+                                                 .reciprocal_space = reciprocal_space_cutoff,
+                                             },
+                                             zero_mode_context);
+            }
+            return matrix_field_to_numpy(result);
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("dipoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        R"doc(Evaluate the dipole field gradient and return shape ``(N, 3, 3)``.)doc");
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&               cell,
+           const libewald::QuadrupoleQuadrupoleKernel& kernel,
+           const py::buffer&                           positions,
+           const py::buffer&                           quadrupoles,
+           double                                      real_space_cutoff,
+           double                                      reciprocal_space_cutoff)
+        {
+            const auto position_buffer   = checked_buffer(positions, "positions");
+            const auto quadrupole_buffer = checked_buffer(quadrupoles, "quadrupoles");
+            const auto position_field    = vector_field_from_buffer(position_buffer, "positions");
+            const auto quadrupole_field =
+                matrix_field_from_buffer(quadrupole_buffer, "quadrupoles");
+            const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
+
+            libewald::TensorField<double, 3, 3> result;
+            {
+                py::gil_scoped_release release;
+                result = libewald::ewald_sum(cell,
+                                             kernel,
+                                             position_field,
+                                             quadrupole_field,
+                                             libewald::EwaldCutoffs{
+                                                 .real_space       = real_space_cutoff,
+                                                 .reciprocal_space = reciprocal_space_cutoff,
+                                             },
+                                             zero_mode_context);
+            }
+            return matrix_field_to_numpy(result);
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("quadrupoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        R"doc(Evaluate the complete quadrupole Ewald sum and return shape ``(N, 3, 3)``.)doc");
 }

@@ -197,6 +197,17 @@ class TensorField
     [[nodiscard]] std::size_t size() const noexcept { return data_.size() / tensor_size; }
     /// @brief Return whether the field contains no tensors.
     [[nodiscard]] bool empty() const noexcept { return data_.empty(); }
+    /// @brief Return the number of tensors that fit without reallocating.
+    [[nodiscard]] std::size_t capacity() const noexcept { return data_.capacity() / tensor_size; }
+
+    /** @brief Resize and value-initialize the field. */
+    void resize(std::size_t field_size) { data_.resize(checked_component_count(field_size)); }
+
+    /** @brief Reserve storage for at least ``field_capacity`` tensors. */
+    void reserve(std::size_t field_capacity)
+    {
+        data_.reserve(checked_component_count(field_capacity));
+    }
 
     /// @brief Return the contiguous component storage.
     [[nodiscard]] T* data() & noexcept { return data_.data(); }
@@ -305,6 +316,15 @@ auto field_for_tensor(std::index_sequence<Axes...>)
 template <class TensorType>
 using field_for_tensor_t =
     decltype(field_for_tensor<TensorType>(std::make_index_sequence<TensorType::rank>{}));
+
+/// @brief Form a mutable field view from the element type and shape of a tensor.
+template <class TensorType, std::size_t... Axes>
+auto field_view_for_tensor(std::index_sequence<Axes...>)
+    -> TensorFieldView<typename TensorType::value_type, TensorType::extents[Axes]...>;
+
+template <class TensorType>
+using field_view_for_tensor_t =
+    decltype(field_view_for_tensor<TensorType>(std::make_index_sequence<TensorType::rank>{}));
 }  // namespace detail
 
 }  // namespace libewald

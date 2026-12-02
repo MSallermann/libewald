@@ -20,6 +20,37 @@ libewald::PeriodicCell reciprocal_unit_cell()
     return libewald::PeriodicCell(lattice);
 }
 
+struct ImaginaryDerivativeKernel
+{
+    using coordinate_type          = libewald::Tensor<double, 3>;
+    using source_type              = libewald::Tensor<double>;
+    using result_type              = libewald::Tensor<double>;
+    using real_space_operator_type = libewald::Tensor<double>;
+    using reciprocal_space_operator_type =
+        libewald::SplitComplexOperator<libewald::Tensor<double>, false, true>;
+    using self_operator_type = libewald::Tensor<double>;
+
+    struct zero_mode_context_type
+    {
+    };
+
+    real_space_operator_type real_space(const coordinate_type&) const noexcept { return {}; }
+
+    reciprocal_space_operator_type reciprocal_space(
+        const coordinate_type& wavevector) const noexcept
+    {
+        reciprocal_space_operator_type result;
+        result.imaginary() = wavevector(0);
+        return result;
+    }
+
+    self_operator_type self() const noexcept { return {}; }
+
+    result_type zero_mode(const zero_mode_context_type&) const noexcept { return {}; }
+};
+
+static_assert(libewald::EwaldKernel<ImaginaryDerivativeKernel>);
+
 }  // namespace
 
 TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors",
@@ -66,6 +97,40 @@ TEST_CASE("Reciprocal-space sum contracts tensor-valued dipole structure factors
         REQUIRE(result(0, component) ==
                 Catch::Approx(diagonal_sum * source_storage[component] / cell.volume()));
     }
+}
+
+TEST_CASE("Reciprocal-space sum applies imaginary reciprocal operators", "[reciprocal_space_sum]")
+{
+    const auto                      cell = reciprocal_unit_cell();
+    const ImaginaryDerivativeKernel kernel;
+
+    libewald::TensorField<double, 3> positions(2);
+    positions(1, 0) = 0.5 * std::numbers::pi;
+    libewald::TensorField<double> sources(2);
+    sources(0) = 1.0;
+    sources(1) = 2.0;
+
+    const auto result = libewald::reciprocal_space_sum(cell, kernel, positions, sources, 1.01);
+
+    REQUIRE(result(0) == Catch::Approx(4.0 / cell.volume()));
+    REQUIRE(result(1) == Catch::Approx(-2.0 / cell.volume()));
+}
+
+TEST_CASE("Split-complex reciprocal operators apply both components", "[reciprocal_space_sum]")
+{
+    libewald::SplitComplexOperator<libewald::Tensor<double>> tensor_operator;
+    tensor_operator.real()      = 2.0;
+    tensor_operator.imaginary() = 3.0;
+    libewald::Tensor<double> structure_real;
+    libewald::Tensor<double> structure_imaginary;
+    structure_real()      = 5.0;
+    structure_imaginary() = 7.0;
+
+    const auto result = libewald::detail::apply_reciprocal_operator(
+        tensor_operator, structure_real, structure_imaginary);
+
+    REQUIRE(result.real() == -11.0);
+    REQUIRE(result.imaginary() == 29.0);
 }
 
 TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[reciprocal_space_sum]")

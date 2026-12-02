@@ -34,8 +34,15 @@ TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]"
     charges(0) = 1.0;
     charges(1) = -1.0;
 
-    const auto result =
-        libewald::ewald_sum(cell, kernel, positions, charges, 2.0, 1.01, zero_mode_context);
+    const auto result = libewald::ewald_sum(cell,
+                                            kernel,
+                                            positions,
+                                            charges,
+                                            libewald::EwaldCutoffs{
+                                                .real_space       = 2.0,
+                                                .reciprocal_space = 1.01,
+                                            },
+                                            zero_mode_context);
 
     const double separation       = 0.5 * std::numbers::pi;
     const double real_pair        = std::erfc(alpha * separation) / separation;
@@ -71,8 +78,15 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
 
     // Both cutoffs lie below the first nonzero lattice-vector norm, leaving
     // only the self correction and the vacuum-boundary zero mode.
-    const auto result =
-        libewald::ewald_sum(cell, kernel, positions, dipoles, 0.5, 0.5, zero_mode_context);
+    const auto   result    = libewald::ewald_sum(cell,
+                                                 kernel,
+                                                 positions,
+                                                 dipoles,
+                                                 libewald::EwaldCutoffs{
+                                                     .real_space       = 0.5,
+                                                     .reciprocal_space = 0.5,
+                                                 },
+                                                 zero_mode_context);
     const double prefactor = 4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0 -
                              4.0 * std::numbers::pi / (3.0 * cell.volume());
 

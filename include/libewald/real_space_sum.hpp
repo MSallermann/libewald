@@ -102,19 +102,23 @@ template <detail::RealSpaceSummationKernel Kernel,
                 displacement(axis) = positions[target](axis) - positions[source](axis);
             }
 
-            for (const auto& image : real_space_vectors(cell, displacement, cutoff))
-            {
-                if (target == source && detail::is_zero_vector(image))
+            for_each_real_space_vector(
+                cell,
+                displacement,
+                cutoff,
+                [&](const auto& image)
                 {
-                    continue;
-                }
+                    if (target == source && detail::is_zero_vector(image))
+                    {
+                        return;
+                    }
 
-                const auto contribution = contract(kernel.real_space(image), sources[source]);
-                for (std::size_t component = 0; component < result_type::size; ++component)
-                {
-                    target_result.data()[component] += contribution.data()[component];
-                }
-            }
+                    const auto contribution = contract(kernel.real_space(image), sources[source]);
+                    for (std::size_t component = 0; component < result_type::size; ++component)
+                    {
+                        target_result.data()[component] += contribution.data()[component];
+                    }
+                });
         }
     }
     return results;

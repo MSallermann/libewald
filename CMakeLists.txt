@@ -6,6 +6,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
 
 option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
+option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -18,6 +19,11 @@ target_include_directories(ewald PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LIBEWALD_ENABLE_OPENMP)
+    find_package(OpenMP REQUIRED COMPONENTS CXX)
+    target_link_libraries(ewald PUBLIC OpenMP::OpenMP_CXX)
+endif()
 
 if(LIBEWALD_BUILD_DOCS)
     find_package(Doxygen REQUIRED)
@@ -100,12 +106,15 @@ if(BUILD_TESTING)
     endif()
     add_executable(test_ewald
         tests/cpp/test_coulomb_kernel.cpp
+        tests/cpp/test_dipole_field_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp
         tests/cpp/test_ewald.cpp
         tests/cpp/test_ewald_sum.cpp
+        tests/cpp/test_execution.cpp
         tests/cpp/test_kernel.cpp
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_periodic_cell.cpp
+        tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
         tests/cpp/test_self_correction.cpp

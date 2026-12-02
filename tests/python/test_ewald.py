@@ -94,6 +94,25 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
     np.testing.assert_allclose(result, prefactor * dipoles)
 
 
+def test_dipole_field_gradient_binding_returns_rank_two_field():
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.DipoleFieldGradientKernel(0.8)
+    positions = np.array([[0.3, -0.2, 0.4]])
+    dipoles = np.array([[1.0, 2.0, -1.0]])
+
+    result = libewald.ewald_sum(
+        cell,
+        kernel,
+        positions,
+        dipoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+    )
+
+    assert result.shape == (1, 3, 3)
+    np.testing.assert_array_equal(result, 0.0)
+
+
 def test_yukawa_ewald_sum_includes_finite_zero_mode():
     alpha = 0.8
     kappa = 1.3
@@ -124,3 +143,27 @@ def test_yukawa_ewald_sum_includes_finite_zero_mode():
         / (kappa**2 * cell.volume)
     )
     np.testing.assert_allclose(result, [-self_value * charge + zero_value])
+
+
+def test_quadrupole_ewald_sum_accepts_rank_two_sources():
+    alpha = 0.8
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.QuadrupoleQuadrupoleKernel(alpha)
+    positions = np.array([[0.3, -0.2, 0.4]])
+    quadrupole_storage = np.zeros((1, 3, 4))
+    quadrupoles = quadrupole_storage[:, :, :3]
+    quadrupoles[0] = [[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]
+
+    result = libewald.ewald_sum(
+        cell,
+        kernel,
+        positions,
+        quadrupoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+    )
+
+    coefficient = 8.0 * alpha**5 / (5.0 * np.sqrt(np.pi))
+    source = quadrupoles[0]
+    expected = -coefficient * (np.eye(3) * np.trace(source) + source + source.T)
+    np.testing.assert_allclose(result[0], expected)

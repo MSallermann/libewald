@@ -95,12 +95,12 @@ inline PeriodicCell::vector_type centered_displacement(
 }  // namespace detail
 
 /**
- * @brief Generate periodic images of a pair displacement inside a cutoff.
+ * @brief Visit periodic images of a pair displacement inside a cutoff.
+ * @tparam Callback Callable accepting a Cartesian image vector.
  * @param cell Periodic cell defining the real-space lattice.
  * @param displacement Cartesian pair displacement; it need not already be wrapped.
  * @param cutoff Positive finite spherical real-space cutoff.
- * @return All vectors periodic-equivalent to ``displacement`` with norm no larger
- * than ``cutoff``.
+ * @param callback Invoked once for each vector inside the cutoff.
  * @throws std::invalid_argument If the cutoff is not positive and finite.
  * @throws std::overflow_error If the required integer search bounds cannot be
  * represented by ``std::int64_t``.
@@ -109,8 +109,11 @@ inline PeriodicCell::vector_type centered_displacement(
  * to zero. The caller decides whether that origin represents a self interaction
  * and should be omitted.
  */
-[[nodiscard]] inline std::vector<PeriodicCell::vector_type> real_space_vectors(
-    const PeriodicCell& cell, const PeriodicCell::vector_type& displacement, double cutoff)
+template <class Callback>
+inline void for_each_real_space_vector(const PeriodicCell&              cell,
+                                       const PeriodicCell::vector_type& displacement,
+                                       double                           cutoff,
+                                       const Callback&                  callback)
 {
     detail::validate_cutoff(cutoff);
 
@@ -128,7 +131,6 @@ inline PeriodicCell::vector_type centered_displacement(
         upper[axis] = detail::checked_floor(-fractional_centered(axis) + coordinate_radius);
     }
 
-    std::vector<PeriodicCell::vector_type> result;
     for (std::int64_t index_0 = lower[0]; index_0 <= upper[0]; ++index_0)
     {
         for (std::int64_t index_1 = lower[1]; index_1 <= upper[1]; ++index_1)
@@ -143,11 +145,27 @@ inline PeriodicCell::vector_type centered_displacement(
                 }
                 if (detail::vector_norm(vector) <= cutoff)
                 {
-                    result.push_back(vector);
+                    callback(vector);
                 }
             }
         }
     }
+}
+
+/**
+ * @brief Generate periodic images of a pair displacement inside a cutoff.
+ * @param cell Periodic cell defining the real-space lattice.
+ * @param displacement Cartesian pair displacement; it need not already be wrapped.
+ * @param cutoff Positive finite spherical real-space cutoff.
+ * @return All vectors periodic-equivalent to ``displacement`` with norm no larger
+ * than ``cutoff``.
+ */
+[[nodiscard]] inline std::vector<PeriodicCell::vector_type> real_space_vectors(
+    const PeriodicCell& cell, const PeriodicCell::vector_type& displacement, double cutoff)
+{
+    std::vector<PeriodicCell::vector_type> result;
+    for_each_real_space_vector(
+        cell, displacement, cutoff, [&result](const auto& vector) { result.push_back(vector); });
     return result;
 }
 

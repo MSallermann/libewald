@@ -1,0 +1,114 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <libewald/ewald_sum.hpp>
+#include <libewald/execution.hpp>
+#include <libewald/kernels/coulomb.hpp>
+#include <vector>
+
+namespace
+{
+libewald::PeriodicCell cubic_cell(double side_length)
+{
+    libewald::PeriodicCell::matrix_type lattice;
+    lattice(0, 0) = side_length;
+    lattice(1, 1) = side_length;
+    lattice(2, 2) = side_length;
+    return libewald::PeriodicCell(lattice);
+}
+
+}  // namespace
+
+TEST_CASE("Executors visit every loop index exactly once", "[execution]")
+{
+    constexpr std::size_t count = 97;
+    std::vector<int>      serial_visits(count);
+    libewald::SerialExecutor{}.for_each(count,
+                                        [&](std::size_t index, std::size_t worker)
+                                        {
+                                            REQUIRE(worker == 0);
+                                            ++serial_visits[index];
+                                        });
+
+    std::vector<int>               parallel_visits(count);
+    std::vector<std::size_t>       workers(count);
+    const libewald::OpenMPExecutor parallel(2);
+    parallel.for_each(count,
+                      [&](std::size_t index, std::size_t worker)
+                      {
+                          workers[index] = worker;
+                          ++parallel_visits[index];
+                      });
+
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        REQUIRE(serial_visits[index] == 1);
+        REQUIRE(parallel_visits[index] == 1);
+        REQUIRE(workers[index] < parallel.concurrency());
+    }
+}
+
+TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors", "[execution]")
+{
+    const auto                                                  cell = cubic_cell(4.0);
+    const libewald::CoulombChargeKernel                         kernel(0.8);
+    const libewald::EwaldPlan                                   plan(cell,
+                                                                     kernel,
+                                                                     libewald::EwaldCutoffs{
+                                                                         .real_space       = 5.0,
+                                                                         .reciprocal_space = 6.0,
+                                                                     });
+    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+
+    libewald::TensorField<double, 3> positions(3);
+    positions(0, 0) = 0.2;
+    positions(0, 1) = 0.4;
+    positions(1, 0) = 1.1;
+    positions(1, 2) = 0.7;
+    positions(2, 0) = 2.3;
+    positions(2, 1) = 1.5;
+    libewald::TensorField<double> charges(3);
+    charges(0) = 1.0;
+    charges(1) = -0.4;
+    charges(2) = -0.6;
+
+    const libewald::SerialExecutor                          serial;
+    libewald::EwaldWorkspace<libewald::CoulombChargeKernel> serial_workspace(positions.size(),
+                                                                             serial.concurrency());
+    libewald::TensorField<double>                           serial_result(positions.size());
+    libewald::ewald_sum_into(plan,
+                             positions,
+                             charges,
+                             serial_result.view(),
+                             zero_mode_context,
+                             serial_workspace,
+                             serial);
+
+    const libewald::OpenMPExecutor                          parallel(2);
+    libewald::EwaldWorkspace<libewald::CoulombChargeKernel> parallel_workspace(
+        positions.size(), parallel.concurrency());
+    libewald::TensorField<double> parallel_result(positions.size());
+    libewald::ewald_sum_into(plan,
+                             positions,
+                             charges,
+                             parallel_result.view(),
+                             zero_mode_context,
+                             parallel_workspace,
+                             parallel);
+
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(parallel_result(particle) ==
+                Catch::Approx(serial_result(particle)).epsilon(2.0e-13));
+    }
+
+    libewald::EwaldWorkspace<libewald::CoulombChargeKernel> small_workspace(1, 1);
+    REQUIRE_THROWS_AS(libewald::ewald_sum_into(plan,
+                                               positions,
+                                               charges,
+                                               parallel_result.view(),
+                                               zero_mode_context,
+                                               small_workspace,
+                                               parallel),
+                      std::invalid_argument);
+}

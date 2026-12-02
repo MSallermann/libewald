@@ -1,5 +1,4 @@
 #include <catch2/catch_test_macros.hpp>
-#include <complex>
 #include <libewald/kernel.hpp>
 #include <libewald/tensor.hpp>
 
@@ -12,7 +11,7 @@ struct ScalarKernel
     using source_type                    = libewald::Tensor<double>;
     using result_type                    = libewald::Tensor<double>;
     using real_space_operator_type       = libewald::Tensor<double>;
-    using reciprocal_space_operator_type = libewald::Tensor<std::complex<double>>;
+    using reciprocal_space_operator_type = libewald::SplitComplexOperator<libewald::Tensor<double>>;
     using self_operator_type             = libewald::Tensor<double>;
 
     struct zero_mode_context_type
@@ -31,7 +30,8 @@ struct ScalarKernel
         const coordinate_type& wavevector) const noexcept
     {
         reciprocal_space_operator_type result;
-        result() = {wavevector(0), wavevector(1)};
+        result.real()      = wavevector(0);
+        result.imaginary() = wavevector(1);
         return result;
     }
 
@@ -78,7 +78,8 @@ TEST_CASE("An Ewald kernel provides all required analytical contributions", "[ke
     coordinate(1) = 3.0;
 
     REQUIRE(kernel.real_space(coordinate)() == 2.0);
-    REQUIRE(kernel.reciprocal_space(coordinate)() == std::complex<double>(2.0, 3.0));
+    REQUIRE(kernel.reciprocal_space(coordinate).real() == 2.0);
+    REQUIRE(kernel.reciprocal_space(coordinate).imaginary() == 3.0);
     REQUIRE(kernel.self()() == 0.5);
 
     ScalarKernel::zero_mode_context_type zero_mode_context;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <libewald/ewald_sum.hpp>
+#include <libewald/execution.hpp>
 
 namespace libewald
 {

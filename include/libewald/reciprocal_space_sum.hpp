@@ -14,27 +14,87 @@
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace libewald
 {
-
 namespace detail
 {
-/// @brief Kernel with a real reciprocal operator applicable by tensor contraction.
+template <class Operator, class Source, class Result>
+concept RealReciprocalOperator =
+    TensorArgument<Operator> && requires(const Operator& tensor_operator, const Source& source) {
+        { contract(tensor_operator, source) } -> std::same_as<Result>;
+    };
+
+template <class Operator, class Source, class Result>
+concept SplitComplexReciprocalOperator =
+    SplitComplexOperatorType<Operator> &&
+    TensorArgument<split_complex_operator_component_t<Operator>> &&
+    requires(const split_complex_operator_component_t<Operator>& tensor_operator,
+             const Source&                                       source) {
+        { contract(tensor_operator, source) } -> std::same_as<Result>;
+    };
+
+/// @brief Kernel with a reciprocal operator applicable by tensor contraction.
 template <class Kernel>
 concept ReciprocalSpaceSummationKernel =
     EwaldKernel<Kernel> &&
     std::same_as<typename Kernel::coordinate_type, PeriodicCell::vector_type> &&
-    TensorArgument<typename Kernel::reciprocal_space_operator_type> &&
     TensorArgument<typename Kernel::source_type> && TensorArgument<typename Kernel::result_type> &&
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
     std::default_initializable<typename Kernel::source_type> &&
-    requires(const typename Kernel::reciprocal_space_operator_type& tensor_operator,
-             const typename Kernel::source_type&                    source) {
-        { contract(tensor_operator, source) } -> std::same_as<typename Kernel::result_type>;
+    (RealReciprocalOperator<typename Kernel::reciprocal_space_operator_type,
+                            typename Kernel::source_type,
+                            typename Kernel::result_type> ||
+     SplitComplexReciprocalOperator<typename Kernel::reciprocal_space_operator_type,
+                                    typename Kernel::source_type,
+                                    typename Kernel::result_type>);
+
+/** @brief Apply a purely real reciprocal operator to a complex structure factor. */
+template <TensorArgument Operator, TensorArgument Source>
+[[nodiscard]] auto apply_reciprocal_operator(const Operator& tensor_operator,
+                                             const Source&   structure_real,
+                                             const Source&   structure_imaginary)
+{
+    using result_type = decltype(contract(tensor_operator, structure_real));
+    return SplitComplexOperator<result_type>{
+        .real      = contract(tensor_operator, structure_real),
+        .imaginary = contract(tensor_operator, structure_imaginary),
     };
+}
+
+/** @brief Apply a split-complex reciprocal operator to a complex structure factor. */
+template <SplitComplexOperatorType Operator, TensorArgument Source>
+[[nodiscard]] auto apply_reciprocal_operator(const Operator& tensor_operator,
+                                             const Source&   structure_real,
+                                             const Source&   structure_imaginary)
+{
+    using operator_type  = std::remove_cvref_t<Operator>;
+    using component_type = split_complex_operator_component_t<Operator>;
+    using result_type = std::remove_cvref_t<decltype(contract(std::declval<const component_type&>(),
+                                                              std::declval<const Source&>()))>;
+    SplitComplexOperator<result_type> result;
+
+    if constexpr (operator_type::has_real_part)
+    {
+        result.real      = contract(tensor_operator.real, structure_real);
+        result.imaginary = contract(tensor_operator.real, structure_imaginary);
+    }
+    if constexpr (operator_type::has_imaginary_part)
+    {
+        const auto imaginary_imaginary = contract(tensor_operator.imaginary, structure_imaginary);
+        const auto imaginary_real      = contract(tensor_operator.imaginary, structure_real);
+        for (std::size_t component = 0; component < result_type::size; ++component)
+        {
+            result.real.data()[component] -= imaginary_imaginary.data()[component];
+            result.imaginary.data()[component] += imaginary_real.data()[component];
+        }
+    }
+    return result;
+}
 
 /// @brief Cartesian dot product used to form reciprocal-space phases.
 template <TensorArgument Position>
@@ -52,7 +112,7 @@ double reciprocal_phase(const PeriodicCell::vector_type& wavevector,
 
 /**
  * @brief Evaluate the nonzero reciprocal-space Ewald contribution at every particle.
- * @tparam Kernel Analytical Ewald kernel with a real reciprocal-space operator.
+ * @tparam Kernel Analytical Ewald kernel with a real or split-complex reciprocal operator.
  * @tparam PositionField Owning field or field view matching the kernel coordinate type.
  * @tparam SourceField Owning field or field view matching the kernel source type.
  * @param cell Periodic simulation cell.
@@ -83,6 +143,19 @@ double reciprocal_phase(const PeriodicCell::vector_type& wavevector,
  *     -\sum_j s_j\sin(\mathbf k\cdot\mathbf r_j).
  * @f]
  *
+ * Write the reciprocal operator as
+ *
+ * @f[
+ *   \widetilde T_\mathrm{lr}(\mathbf k) = A(\mathbf k) + iB(\mathbf k).
+ * @f]
+ *
+ * Applying it to the structure factor gives real and imaginary mode values
+ *
+ * @f[
+ *   M_\mathrm{real} = A:S_\mathrm{real} - B:S_\mathrm{imag},\qquad
+ *   M_\mathrm{imag} = A:S_\mathrm{imag} + B:S_\mathrm{real}.
+ * @f]
+ *
  * The returned field is the real part of the conventional complex expression
  *
  * @f[
@@ -92,9 +165,8 @@ double reciprocal_phase(const PeriodicCell::vector_type& wavevector,
  *       \widetilde T_\mathrm{lr}(\mathbf k) : S(\mathbf k)
  *     \right]
  *   = \frac{1}{V}\sum_{\mathbf k\ne 0}
- *       \widetilde T_\mathrm{lr}(\mathbf k) :
- *       \left[S_\mathrm{real}(\mathbf k)\cos(\mathbf k\cdot\mathbf r_i)
- *           - S_\mathrm{imag}(\mathbf k)\sin(\mathbf k\cdot\mathbf r_i)\right].
+ *       \left[M_\mathrm{real}(\mathbf k)\cos(\mathbf k\cdot\mathbf r_i)
+ *       - M_\mathrm{imag}(\mathbf k)\sin(\mathbf k\cdot\mathbf r_i)\right].
  * @f]
  *
  * The split real representation avoids complex storage in the summation loop.
@@ -159,16 +231,16 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
         }
 
         const auto tensor_operator = kernel.reciprocal_space(wavevector);
-        const auto result_real     = contract(tensor_operator, structure_real);
-        const auto result_imag     = contract(tensor_operator, structure_imag);
+        const auto mode =
+            detail::apply_reciprocal_operator(tensor_operator, structure_real, structure_imag);
         for (std::size_t target = 0; target < positions.size(); ++target)
         {
             auto target_result = results[target];
             for (std::size_t component = 0; component < result_type::size; ++component)
             {
                 target_result.data()[component] +=
-                    inverse_volume * (result_real.data()[component] * cosine_phases[target] -
-                                      result_imag.data()[component] * sine_phases[target]);
+                    inverse_volume * (mode.real.data()[component] * cosine_phases[target] -
+                                      mode.imaginary.data()[component] * sine_phases[target]);
             }
         }
     }

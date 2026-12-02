@@ -1,0 +1,134 @@
+"""Validate the quadrupole Ewald sum using finite differences of dipole sums.
+
+Opposite dipoles separated along a vector converge to a rank-two quadrupole.
+A centered difference of their field at two observation points then contracts
+the quadrupole field gradient with a second rank-two test tensor.
+"""
+
+from __future__ import annotations
+
+import libewald
+import numpy as np
+
+
+def dipole_finite_difference(
+    cell: libewald.PeriodicCell,
+    alpha: float,
+    observation: np.ndarray,
+    source_position: np.ndarray,
+    test_left: np.ndarray,
+    test_right: np.ndarray,
+    source_left: np.ndarray,
+    source_right: np.ndarray,
+    step: float,
+    real_space_cutoff: float,
+    reciprocal_space_cutoff: float,
+) -> float:
+    """Approximate a quadrupole contraction using two dipole differences."""
+    positions = np.stack(
+        [
+            observation + 0.5 * step * test_right,
+            observation - 0.5 * step * test_right,
+            source_position - 0.5 * step * source_right,
+            source_position + 0.5 * step * source_right,
+        ]
+    )
+    dipoles = np.stack(
+        [
+            np.zeros(3),
+            np.zeros(3),
+            source_left / step,
+            -source_left / step,
+        ]
+    )
+    zero_mode = libewald.DipoleZeroModeContext(
+        total_dipole=np.sum(dipoles, axis=0),
+        volume=cell.volume,
+    )
+    fields = libewald.ewald_sum(
+        cell,
+        libewald.DipoleDipoleKernel(alpha),
+        positions,
+        dipoles,
+        real_space_cutoff,
+        reciprocal_space_cutoff,
+        zero_mode,
+    )
+    field_derivative = (fields[0] - fields[1]) / step
+    return float(np.dot(test_left, field_derivative))
+
+
+def main() -> None:
+    """Compare a quadrupole Ewald contraction with dipole-pair limits."""
+    cell = libewald.PeriodicCell(np.eye(3) * 5.0)
+    alpha = 0.8
+    real_space_cutoff = 7.0
+    reciprocal_space_cutoff = 7.0
+
+    observation = np.array([0.6, 0.8, 1.0])
+    source_position = np.array([2.4, 1.7, 3.1])
+    test_left = np.array([0.7, -0.4, 0.5])
+    test_right = np.array([-0.2, 0.6, 0.3])
+    source_left = np.array([-0.3, 0.8, 0.6])
+    source_right = np.array([0.5, 0.1, -0.7])
+
+    test_quadrupole = np.outer(test_left, test_right)
+    source_quadrupole = np.outer(source_left, source_right)
+    positions = np.stack([observation, source_position])
+    quadrupoles = np.stack([np.zeros((3, 3)), source_quadrupole])
+    gradients = libewald.ewald_sum(
+        cell,
+        libewald.QuadrupoleQuadrupoleKernel(alpha),
+        positions,
+        quadrupoles,
+        real_space_cutoff,
+        reciprocal_space_cutoff,
+    )
+    quadrupole_contraction = float(np.sum(test_quadrupole * gradients[0]))
+
+    steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])
+    differences = [
+        dipole_finite_difference(
+            cell,
+            alpha,
+            observation,
+            source_position,
+            test_left,
+            test_right,
+            source_left,
+            source_right,
+            step,
+            real_space_cutoff,
+            reciprocal_space_cutoff,
+        )
+        for step in steps
+    ]
+
+    print(f"Quadrupole Ewald contraction: {quadrupole_contraction:.12e}\n")
+    print("Centered dipole finite differences")
+    print("  step          value              absolute error")
+    for step, value in zip(steps, differences):
+        print(
+            f" {step:6.3f}   {value: .12e}"
+            f"   {abs(value - quadrupole_contraction):.6e}"
+        )
+
+    richardson = [
+        (4.0 * differences[index + 1] - differences[index]) / 3.0
+        for index in range(len(differences) - 1)
+    ]
+    print("\nRichardson extrapolation")
+    print("  step          value              absolute error")
+    for step, value in zip(steps[:-1], richardson):
+        print(
+            f" {step:6.3f}   {value: .12e}"
+            f"   {abs(value - quadrupole_contraction):.6e}"
+        )
+
+    error = abs(richardson[-1] - quadrupole_contraction)
+    if error > 2.0e-8:
+        raise SystemExit("quadrupole validation failed")
+
+
+if __name__ == "__main__":
+    main()

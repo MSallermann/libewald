@@ -119,7 +119,15 @@ TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
     context.total_charge = charges(0) + charges(1) + charges(2);
     context.volume       = cell.volume();
 
-    const auto ewald     = libewald::ewald_sum(cell, kernel, positions, charges, 6.0, 7.5, context);
+    const auto ewald     = libewald::ewald_sum(cell,
+                                               kernel,
+                                               positions,
+                                               charges,
+                                               libewald::EwaldCutoffs{
+                                                   .real_space       = 6.0,
+                                                   .reciprocal_space = 7.5,
+                                               },
+                                               context);
     const auto direct_18 = direct_periodic_yukawa_sum(cell, kappa, positions, charges, 18.0);
     const auto direct_20 = direct_periodic_yukawa_sum(cell, kappa, positions, charges, 20.0);
 
