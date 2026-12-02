@@ -28,8 +28,18 @@ namespace libewald
  * The operator types describe mappings from ``source_type`` to ``result_type``.
  * Their contraction remains outside this general concept; each summation
  * algorithm adds the requirements needed by its implementation. The zero mode
- * returns a fully evaluated ``result_type`` because it may depend on the complete
- * system and its boundary conditions rather than on a single source value.
+ * returns a fully evaluated ``result_type`` because it depends on global data
+ * rather than on a single source value. For an integrable long-range kernel it
+ * can be the ordinary finite term
+ *
+ * @f[
+ *   \frac{1}{V}\widetilde T_\mathrm{lr}(0) : \sum_j s_j.
+ * @f]
+ *
+ * Singular or conditionally convergent kernels can instead apply a
+ * kernel-specific regularization or boundary convention. A kernel whose
+ * Fourier transform vanishes at the origin returns zero. The zero mode is kept
+ * separate from the nonzero reciprocal-vector loop in all three cases.
  *
  * Required nested types:
  *

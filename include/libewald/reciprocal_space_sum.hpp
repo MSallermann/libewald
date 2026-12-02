@@ -100,7 +100,8 @@ double reciprocal_phase(const PeriodicCell::vector_type& wavevector,
  * The split real representation avoids complex storage in the summation loop.
  * The reciprocal-vector generator supplies both members of every ``+k`` and
  * ``-k`` pair. The zero mode and self correction are separate contributions
- * and are not applied here.
+ * and are not applied here. A finite zero mode still belongs in the complete
+ * Ewald sum and is evaluated through ``zero_mode``.
  */
 template <detail::ReciprocalSpaceSummationKernel Kernel,
           detail::TensorFieldArgument            PositionField,

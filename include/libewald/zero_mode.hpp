@@ -31,12 +31,20 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  *
  * The reciprocal zero mode has no spatial phase and is therefore uniform. The
  * function evaluates ``kernel.zero_mode(context)`` once and copies that value
- * to every particle. Construction of the context is kernel-specific because a
- * zero mode may depend on global source moments, cell geometry, or boundary
- * conditions.
+ * to every particle. For an integrable long-range kernel, this may be the
+ * ordinary finite contribution
+ *
+ * @f[
+ *   \frac{1}{V}\widetilde T_\mathrm{lr}(0) : \sum_j s_j.
+ * @f]
+ *
+ * Singular or conditionally convergent kernels may instead use the context to
+ * apply a regularization or boundary convention. A vanishing Fourier transform
+ * at the origin gives a zero contribution.
  *
  * This contribution is separate from ``reciprocal_space_sum``, which includes
- * only nonzero reciprocal lattice vectors.
+ * only nonzero reciprocal lattice vectors. This mechanical separation does not
+ * imply that the zero mode is omitted from the complete Ewald sum.
  */
 template <detail::ZeroModeKernel Kernel>
 [[nodiscard]] auto zero_mode(const Kernel&                                  kernel,
