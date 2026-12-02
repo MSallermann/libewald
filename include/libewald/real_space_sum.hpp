@@ -33,39 +33,6 @@ concept RealSpaceSummationKernel =
         { contract(tensor_operator, source) } -> std::same_as<typename Kernel::result_type>;
     };
 
-/// @brief Check that a field's component type and shape match a tensor type.
-template <TensorFieldArgument Field, TensorArgument TensorType>
-consteval bool field_matches_tensor()
-{
-    using field_type  = std::remove_cvref_t<Field>;
-    using tensor_type = std::remove_cvref_t<TensorType>;
-    if constexpr (field_type::rank != tensor_type::rank ||
-                  !std::same_as<typename field_type::value_type, typename tensor_type::value_type>)
-    {
-        return false;
-    }
-    else
-    {
-        for (std::size_t axis = 0; axis < field_type::rank; ++axis)
-        {
-            if (field_type::extents[axis] != tensor_type::extents[axis])
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-}
-
-/// @brief Form a tensor field from the element type and shape of a tensor.
-template <TensorArgument TensorType, std::size_t... Axes>
-auto field_for_tensor(std::index_sequence<Axes...>)
-    -> TensorField<typename TensorType::value_type, TensorType::extents[Axes]...>;
-
-template <TensorArgument TensorType>
-using field_for_tensor_t =
-    decltype(field_for_tensor<TensorType>(std::make_index_sequence<TensorType::rank>{}));
-
 /// @brief Return whether a Cartesian vector is exactly the origin.
 inline bool is_zero_vector(const PeriodicCell::vector_type& vector) noexcept
 {
