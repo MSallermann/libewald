@@ -1,0 +1,165 @@
+#pragma once
+
+/**
+ * @file periodic_cell.hpp
+ * @brief Three-dimensional periodic simulation-cell geometry.
+ */
+
+#include <cmath>
+#include <cstddef>
+#include <libewald/tensor.hpp>
+#include <libewald/tensor_contraction.hpp>
+#include <numbers>
+#include <stdexcept>
+
+namespace libewald
+{
+
+/**
+ * @brief Geometry and coordinate transformations for a periodic cell.
+ *
+ * The columns of the lattice matrix ``A`` are the three real-space lattice
+ * vectors. Fractional coordinates ``s`` and Cartesian coordinates ``r`` obey
+ *
+ * @f[
+ *   \mathbf r = A\mathbf s.
+ * @f]
+ *
+ * The reciprocal lattice matrix is
+ *
+ * @f[
+ *   B = 2\pi (A^T)^{-1},
+ * @f]
+ *
+ * with reciprocal lattice vectors stored as its columns. Consequently,
+ *
+ * @f[
+ *   \mathbf b_i \mathbin{\cdot} \mathbf a_j = 2\pi\delta_{ij}.
+ * @f]
+ */
+class PeriodicCell
+{
+   public:
+    /// Three-dimensional matrix with Cartesian components along its rows.
+    using matrix_type = Tensor<double, 3, 3>;
+    /// Three-dimensional Cartesian or fractional coordinate.
+    using vector_type = Tensor<double, 3>;
+
+    /**
+     * @brief Construct a periodic cell from three real-space lattice vectors.
+     * @param lattice Matrix whose columns are the lattice vectors.
+     * @throws std::invalid_argument If a component is non-finite, the matrix is
+     * singular, or its inverse cannot be represented by finite doubles.
+     */
+    explicit PeriodicCell(const matrix_type& lattice) : lattice_(lattice)
+    {
+        if (!all_finite(lattice_))
+        {
+            throw std::invalid_argument("Periodic-cell lattice components must be finite");
+        }
+
+        const double determinant = determinant_of(lattice_);
+        if (!std::isfinite(determinant) || determinant == 0.0)
+        {
+            throw std::invalid_argument("Periodic-cell lattice matrix must be nonsingular");
+        }
+
+        volume_          = std::abs(determinant);
+        inverse_lattice_ = inverse_of(lattice_, determinant);
+        if (!all_finite(inverse_lattice_))
+        {
+            throw std::invalid_argument("Periodic-cell inverse must have finite components");
+        }
+
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                reciprocal_lattice_(row, column) =
+                    2.0 * std::numbers::pi * inverse_lattice_(column, row);
+            }
+        }
+    }
+
+    /// @brief Return the matrix whose columns are the real-space lattice vectors.
+    /// @return Read-only reference to the cell's lattice matrix.
+    [[nodiscard]] const matrix_type& lattice() const noexcept { return lattice_; }
+
+    /// @brief Return the inverse real-space lattice matrix.
+    /// @return Read-only reference to ``A^{-1}``.
+    [[nodiscard]] const matrix_type& inverse_lattice() const noexcept { return inverse_lattice_; }
+
+    /// @brief Return the matrix whose columns are the reciprocal lattice vectors.
+    /// @return Read-only reference to ``2 * pi * inverse(transpose(A))``.
+    [[nodiscard]] const matrix_type& reciprocal_lattice() const noexcept
+    {
+        return reciprocal_lattice_;
+    }
+
+    /// @brief Return the positive cell volume.
+    /// @return Absolute value of the lattice determinant.
+    [[nodiscard]] double volume() const noexcept { return volume_; }
+
+    /**
+     * @brief Convert fractional coordinates to Cartesian coordinates.
+     * @param fractional Coordinates in the lattice-vector basis.
+     * @return ``lattice() * fractional``.
+     */
+    [[nodiscard]] vector_type fractional_to_cartesian(const vector_type& fractional) const noexcept
+    {
+        return contract(lattice_, fractional);
+    }
+
+    /**
+     * @brief Convert Cartesian coordinates to fractional coordinates.
+     * @param cartesian Coordinates in the Cartesian basis.
+     * @return ``inverse_lattice() * cartesian``.
+     */
+    [[nodiscard]] vector_type cartesian_to_fractional(const vector_type& cartesian) const noexcept
+    {
+        return contract(inverse_lattice_, cartesian);
+    }
+
+   private:
+    [[nodiscard]] static bool all_finite(const matrix_type& matrix) noexcept
+    {
+        for (std::size_t component = 0; component < matrix_type::size; ++component)
+        {
+            if (!std::isfinite(matrix.data()[component]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] static double determinant_of(const matrix_type& matrix) noexcept
+    {
+        return matrix(0, 0) * (matrix(1, 1) * matrix(2, 2) - matrix(1, 2) * matrix(2, 1)) -
+               matrix(0, 1) * (matrix(1, 0) * matrix(2, 2) - matrix(1, 2) * matrix(2, 0)) +
+               matrix(0, 2) * (matrix(1, 0) * matrix(2, 1) - matrix(1, 1) * matrix(2, 0));
+    }
+
+    [[nodiscard]] static matrix_type inverse_of(const matrix_type& matrix,
+                                                double             determinant) noexcept
+    {
+        matrix_type result;
+        result(0, 0) = (matrix(1, 1) * matrix(2, 2) - matrix(1, 2) * matrix(2, 1)) / determinant;
+        result(0, 1) = (matrix(0, 2) * matrix(2, 1) - matrix(0, 1) * matrix(2, 2)) / determinant;
+        result(0, 2) = (matrix(0, 1) * matrix(1, 2) - matrix(0, 2) * matrix(1, 1)) / determinant;
+        result(1, 0) = (matrix(1, 2) * matrix(2, 0) - matrix(1, 0) * matrix(2, 2)) / determinant;
+        result(1, 1) = (matrix(0, 0) * matrix(2, 2) - matrix(0, 2) * matrix(2, 0)) / determinant;
+        result(1, 2) = (matrix(0, 2) * matrix(1, 0) - matrix(0, 0) * matrix(1, 2)) / determinant;
+        result(2, 0) = (matrix(1, 0) * matrix(2, 1) - matrix(1, 1) * matrix(2, 0)) / determinant;
+        result(2, 1) = (matrix(0, 1) * matrix(2, 0) - matrix(0, 0) * matrix(2, 1)) / determinant;
+        result(2, 2) = (matrix(0, 0) * matrix(1, 1) - matrix(0, 1) * matrix(1, 0)) / determinant;
+        return result;
+    }
+
+    matrix_type lattice_;
+    matrix_type inverse_lattice_;
+    matrix_type reciprocal_lattice_;
+    double      volume_ = 0.0;
+};
+
+}  // namespace libewald
