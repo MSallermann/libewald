@@ -1,3 +1,11 @@
 @PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+if(@LIBEWALD_ENABLE_OPENMP@)
+    find_dependency(OpenMP COMPONENTS CXX)
+endif()
+if(@LIBEWALD_ENABLE_FFTW@)
+    find_dependency(PkgConfig)
+    pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/libewaldTargets.cmake")
 check_required_components(libewald)
