@@ -1,0 +1,26 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "libewald"
+version = "0.1.0"
+description = "C++ library with Python bindings for generalized Ewald sums"
+readme = "README.md"
+requires-python = ">=3.9"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+dev = ["pytest>=8", "pre-commit>=3", "pybind11>=2.13", "clang-format>=18", "clang-tidy>=18"]
+
+[tool.scikit-build]
+wheel.packages = ["python/libewald"]
+
+[tool.scikit-build.cmake.define]
+LIBEWALD_BUILD_PYTHON = "ON"
+BUILD_TESTING = "OFF"
+BUILD_SHARED_LIBS = "OFF"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-ra --strict-markers --strict-config"
