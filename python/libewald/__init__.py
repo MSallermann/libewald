@@ -5,6 +5,8 @@ from ._core import (
     DipoleDipoleKernel,
     DipoleZeroModeContext,
     PeriodicCell,
+    YukawaChargeKernel,
+    YukawaZeroModeContext,
     ewald_sum,
     hello,
 )
@@ -14,6 +16,8 @@ __all__ = [
     "DipoleDipoleKernel",
     "DipoleZeroModeContext",
     "PeriodicCell",
+    "YukawaChargeKernel",
+    "YukawaZeroModeContext",
     "ewald_sum",
     "hello",
 ]

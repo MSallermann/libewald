@@ -92,3 +92,35 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
 
     prefactor = 4.0 * alpha**3 / (3.0 * np.sqrt(np.pi)) - 4.0 * np.pi / (3.0 * cell.volume)
     np.testing.assert_allclose(result, prefactor * dipoles)
+
+
+def test_yukawa_ewald_sum_includes_finite_zero_mode():
+    alpha = 0.8
+    kappa = 1.3
+    charge = 2.0
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.YukawaChargeKernel(alpha, kappa)
+    context = libewald.YukawaZeroModeContext(total_charge=charge, volume=cell.volume)
+
+    result = libewald.ewald_sum(
+        cell,
+        kernel,
+        memoryview(np.array([[0.3, -0.2, 0.4]])),
+        array("d", [charge]),
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        zero_mode_context=context,
+    )
+
+    shift = kappa / (2.0 * alpha)
+    self_value = (
+        2.0 * alpha / np.sqrt(np.pi) * np.exp(-(shift**2)) - kappa * math.erfc(shift)
+    )
+    zero_value = (
+        4.0
+        * np.pi
+        * np.exp(-(kappa**2) / (4.0 * alpha**2))
+        * charge
+        / (kappa**2 * cell.volume)
+    )
+    np.testing.assert_allclose(result, [-self_value * charge + zero_value])

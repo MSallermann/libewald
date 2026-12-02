@@ -112,6 +112,7 @@ if(BUILD_TESTING)
         tests/cpp/test_tensor.cpp
         tests/cpp/test_tensor_contraction.cpp
         tests/cpp/test_tensor_field.cpp
+        tests/cpp/test_yukawa_kernel.cpp
         tests/cpp/test_zero_mode.cpp
     )
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)

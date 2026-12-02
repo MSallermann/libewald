@@ -7,6 +7,7 @@
 #include <libewald/ewald.hpp>
 #include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/yukawa.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor.hpp>
 #include <libewald/tensor_field.hpp>
@@ -166,11 +167,51 @@ py::array_t<double> vector_field_to_numpy(const libewald::TensorField<double, 3>
     return result;
 }
 
+template <class Kernel>
+py::array_t<double> scalar_ewald_sum_from_buffers(
+    const libewald::PeriodicCell&                  cell,
+    const Kernel&                                  kernel,
+    const py::buffer&                              positions,
+    const py::buffer&                              sources,
+    double                                         real_space_cutoff,
+    double                                         reciprocal_space_cutoff,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    std::string_view                               source_argument_name)
+{
+    // Keep each exported buffer acquired while the GIL is released and the
+    // C++ views borrow its storage.
+    const auto position_buffer = checked_buffer(positions, "positions");
+    const auto source_buffer   = checked_buffer(sources, source_argument_name);
+    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+    const auto source_field    = scalar_field_from_buffer(source_buffer, source_argument_name);
+
+    libewald::TensorField<double> result;
+    {
+        py::gil_scoped_release release;
+        result = libewald::ewald_sum(cell,
+                                     kernel,
+                                     position_field,
+                                     source_field,
+                                     real_space_cutoff,
+                                     reciprocal_space_cutoff,
+                                     zero_mode_context);
+    }
+    return scalar_field_to_numpy(result);
+}
+
 void validate_alpha(double alpha)
 {
     if (!(alpha > 0.0) || !std::isfinite(alpha))
     {
         throw py::value_error("alpha must be positive and finite");
+    }
+}
+
+void validate_kappa(double kappa)
+{
+    if (!(kappa > 0.0) || !std::isfinite(kappa))
+    {
+        throw py::value_error("kappa must be positive and finite");
     }
 }
 
@@ -255,6 +296,20 @@ The columns of ``lattice`` are the real-space lattice vectors.
              py::arg("alpha"))
         .def_property_readonly("alpha", &libewald::DipoleDipoleKernel::alpha);
 
+    py::class_<libewald::YukawaChargeKernel>(
+        module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
+        .def(py::init(
+                 [](double alpha, double kappa)
+                 {
+                     validate_alpha(alpha);
+                     validate_kappa(kappa);
+                     return libewald::YukawaChargeKernel(alpha, kappa);
+                 }),
+             py::arg("alpha"),
+             py::arg("kappa"))
+        .def_property_readonly("alpha", &libewald::YukawaChargeKernel::alpha)
+        .def_property_readonly("kappa", &libewald::YukawaChargeKernel::kappa);
+
     using DipoleZeroModeContext = libewald::DipoleDipoleKernel::zero_mode_context_type;
     py::class_<DipoleZeroModeContext>(
         module,
@@ -295,6 +350,29 @@ The columns of ``lattice`` are the real-space lattice vectors.
                 context.external_permittivity = external_permittivity;
             });
 
+    using YukawaZeroModeContext = libewald::YukawaChargeKernel::zero_mode_context_type;
+    py::class_<YukawaZeroModeContext>(
+        module,
+        "YukawaZeroModeContext",
+        "Total charge and cell volume for the finite Yukawa reciprocal zero mode.")
+        .def(py::init(
+                 [](double total_charge, double volume)
+                 {
+                     validate_volume(volume);
+                     return YukawaZeroModeContext{total_charge, volume};
+                 }),
+             py::arg("total_charge"),
+             py::arg("volume"))
+        .def_readwrite("total_charge", &YukawaZeroModeContext::total_charge)
+        .def_property(
+            "volume",
+            [](const YukawaZeroModeContext& context) { return context.volume; },
+            [](YukawaZeroModeContext& context, double volume)
+            {
+                validate_volume(volume);
+                context.volume = volume;
+            });
+
     module.def(
         "ewald_sum",
         [](const libewald::PeriodicCell&        cell,
@@ -304,26 +382,15 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                               real_space_cutoff,
            double                               reciprocal_space_cutoff)
         {
-            // Keep each exported buffer acquired while the GIL is released and
-            // the C++ views borrow its storage.
-            const auto position_buffer = checked_buffer(positions, "positions");
-            const auto charge_buffer   = checked_buffer(charges, "charges");
-            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-            const auto charge_field    = scalar_field_from_buffer(charge_buffer, "charges");
             const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
-
-            libewald::TensorField<double> result;
-            {
-                py::gil_scoped_release release;
-                result = libewald::ewald_sum(cell,
-                                             kernel,
-                                             position_field,
-                                             charge_field,
-                                             real_space_cutoff,
-                                             reciprocal_space_cutoff,
-                                             zero_mode_context);
-            }
-            return scalar_field_to_numpy(result);
+            return scalar_ewald_sum_from_buffers(cell,
+                                                 kernel,
+                                                 positions,
+                                                 charges,
+                                                 real_space_cutoff,
+                                                 reciprocal_space_cutoff,
+                                                 zero_mode_context,
+                                                 "charges");
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -332,6 +399,34 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         R"doc(Evaluate the complete Coulomb Ewald sum and return shape ``(N,)``.)doc");
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&       cell,
+           const libewald::YukawaChargeKernel& kernel,
+           const py::buffer&                   positions,
+           const py::buffer&                   charges,
+           double                              real_space_cutoff,
+           double                              reciprocal_space_cutoff,
+           const YukawaZeroModeContext&        zero_mode_context)
+        {
+            return scalar_ewald_sum_from_buffers(cell,
+                                                 kernel,
+                                                 positions,
+                                                 charges,
+                                                 real_space_cutoff,
+                                                 reciprocal_space_cutoff,
+                                                 zero_mode_context,
+                                                 "charges");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("charges"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("zero_mode_context"),
+        R"doc(Evaluate the complete Yukawa Ewald sum and return shape ``(N,)``.)doc");
 
     module.def(
         "ewald_sum",
