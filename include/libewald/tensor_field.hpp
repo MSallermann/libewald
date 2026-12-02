@@ -1,0 +1,277 @@
+#pragma once
+
+/**
+ * @file tensor_field.hpp
+ * @brief Runtime-sized collections of fixed-shape tensor values.
+ */
+
+#include <array>
+#include <cassert>
+#include <concepts>
+#include <cstddef>
+#include <libewald/tensor.hpp>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace libewald
+{
+
+/**
+ * @brief Non-owning runtime-sized field of fixed-shape tensors.
+ * @tparam T Element type; use const T for read-only access.
+ * @tparam Extents Compile-time shape of each tensor in the field.
+ *
+ * The logical shape is ``(field_size, Extents...)``. All strides are runtime
+ * element offsets. The first stride moves between tensors; the remaining
+ * strides move along the tensor axes. This permits array-of-structures,
+ * structure-of-arrays, padded, interleaved, and sliced layouts.
+ *
+ * Copying a field view copies its pointer, size, and strides. It never copies
+ * elements. A const view object does not make its elements const; use
+ * ``TensorFieldView<const T, ...>`` for read-only access.
+ *
+ * @pre The caller keeps every addressed element alive for the lifetime of the
+ * view.
+ */
+template <class T, std::size_t... Extents>
+class TensorFieldView
+{
+    using Indexing = detail::TensorIndexing<Extents...>;
+
+   public:
+    /// Element type with any const qualifier removed.
+    using value_type = std::remove_const_t<T>;
+    /// Signed element strides for the field axis followed by the tensor axes.
+    using strides_type = std::array<std::ptrdiff_t, Indexing::rank + 1>;
+    /// View type returned for one tensor in the field.
+    using tensor_view_type = TensorView<T, Extents...>;
+
+    /// Number of axes in each tensor, excluding the runtime field axis.
+    static constexpr std::size_t rank = Indexing::rank;
+    /// Number of logical components in each tensor.
+    static constexpr std::size_t tensor_size = Indexing::size;
+    /// Compile-time shape of each tensor.
+    static constexpr std::array<std::size_t, rank> extents = Indexing::extents;
+
+    /**
+     * @brief View a contiguous row-major field.
+     * @param data Pointer to at least ``field_size * tensor_size`` live elements.
+     * @param field_size Number of tensors in the field.
+     */
+    constexpr TensorFieldView(T* data, std::size_t field_size) noexcept
+        : TensorFieldView(data, field_size, contiguous_strides())
+    {
+    }
+
+    /**
+     * @brief View an external field with explicit element strides.
+     * @param data Pointer to the logical origin; it may be null only for an empty field.
+     * @param field_size Number of tensors in the field.
+     * @param strides Field-axis stride followed by one stride per tensor axis.
+     * @pre Every logical index maps to a live element in the underlying storage.
+     */
+    constexpr TensorFieldView(T* data, std::size_t field_size, strides_type strides) noexcept
+        : data_(data), field_size_(field_size), strides_(strides)
+    {
+        assert(data != nullptr || field_size == 0);
+        assert(field_size <= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()));
+    }
+
+    /**
+     * @brief Convert compatible views, allowing mutable-to-const conversion only.
+     * @tparam U Element type of the source field view.
+     * @param other Source view with the same per-tensor shape.
+     */
+    template <class U>
+        requires std::is_convertible_v<U (*)[], T (*)[]>
+    constexpr TensorFieldView(const TensorFieldView<U, Extents...>& other) noexcept
+        : data_(other.data()), field_size_(other.size()), strides_(other.strides())
+    {
+    }
+
+    /**
+     * @brief Access a component using a field index followed by tensor indices.
+     * @param field_index Zero-based tensor index in the field.
+     * @param indices Zero-based component indices within that tensor.
+     * @return Reference to the addressed element, preserving T's constness.
+     */
+    template <std::integral... Indices>
+        requires(sizeof...(Indices) == rank)
+    constexpr T& operator()(std::size_t field_index, Indices... indices) const noexcept
+    {
+        return (*this)[field_index](indices...);
+    }
+
+    /**
+     * @brief Borrow one tensor from the field.
+     * @param field_index Zero-based tensor index in the field.
+     * @return Tensor view retaining the field's component strides.
+     */
+    constexpr tensor_view_type operator[](std::size_t field_index) const noexcept
+    {
+        assert(field_index < field_size_);
+        return tensor_view_type(data_ + static_cast<std::ptrdiff_t>(field_index) * strides_[0],
+                                tensor_strides());
+    }
+
+    /// @brief Return the number of tensors in the field.
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return field_size_; }
+    /// @brief Return whether the field contains no tensors.
+    [[nodiscard]] constexpr bool empty() const noexcept { return field_size_ == 0; }
+    /// @brief Return the pointer to the logical origin.
+    [[nodiscard]] constexpr T* data() const noexcept { return data_; }
+    /// @brief Return all strides, beginning with the runtime field-axis stride.
+    [[nodiscard]] constexpr const strides_type& strides() const noexcept { return strides_; }
+
+   private:
+    [[nodiscard]] static constexpr strides_type contiguous_strides() noexcept
+    {
+        strides_type result{};
+        result[0]                   = static_cast<std::ptrdiff_t>(tensor_size);
+        const auto component_stride = Indexing::contiguous_strides();
+        for (std::size_t axis = 0; axis < rank; ++axis)
+        {
+            result[axis + 1] = component_stride[axis];
+        }
+        return result;
+    }
+
+    [[nodiscard]] constexpr typename tensor_view_type::strides_type tensor_strides() const noexcept
+    {
+        typename tensor_view_type::strides_type result{};
+        for (std::size_t axis = 0; axis < rank; ++axis)
+        {
+            result[axis] = strides_[axis + 1];
+        }
+        return result;
+    }
+
+    T*           data_;
+    std::size_t  field_size_;
+    strides_type strides_;
+};
+
+/**
+ * @brief Owning runtime-sized field of contiguous fixed-shape tensors.
+ * @tparam T Unqualified element type. Elements are value-initialized.
+ * @tparam Extents Compile-time shape of each tensor in the field.
+ *
+ * Storage is contiguous and row-major with the field axis first. Use
+ * ``TensorFieldView`` to describe external storage with padding, alignment, or
+ * alternative layouts.
+ */
+template <class T, std::size_t... Extents>
+class TensorField
+{
+    using Indexing = detail::TensorIndexing<Extents...>;
+    static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>);
+
+   public:
+    /// Stored element type.
+    using value_type = T;
+    /// Mutable view of this field.
+    using view_type = TensorFieldView<T, Extents...>;
+    /// Read-only view of this field.
+    using const_view_type = TensorFieldView<const T, Extents...>;
+
+    /// Number of axes in each tensor, excluding the runtime field axis.
+    static constexpr std::size_t rank = Indexing::rank;
+    /// Number of logical components in each tensor.
+    static constexpr std::size_t tensor_size = Indexing::size;
+    /// Compile-time shape of each tensor.
+    static constexpr std::array<std::size_t, rank> extents = Indexing::extents;
+
+    /// @brief Construct an empty field.
+    TensorField() = default;
+
+    /**
+     * @brief Construct a value-initialized field.
+     * @param field_size Number of tensors in the field.
+     * @throws std::length_error If the required component count overflows size_t.
+     */
+    explicit TensorField(std::size_t field_size) : data_(checked_component_count(field_size)) {}
+
+    /// @brief Return the number of tensors in the field.
+    [[nodiscard]] std::size_t size() const noexcept { return data_.size() / tensor_size; }
+    /// @brief Return whether the field contains no tensors.
+    [[nodiscard]] bool empty() const noexcept { return data_.empty(); }
+
+    /// @brief Return the contiguous component storage.
+    [[nodiscard]] T* data() & noexcept { return data_.data(); }
+    /// @brief Return read-only contiguous component storage.
+    [[nodiscard]] const T* data() const& noexcept { return data_.data(); }
+    T*                     data() &&      = delete;
+    const T*               data() const&& = delete;
+
+    /// @brief Borrow one mutable tensor from the field.
+    [[nodiscard]] TensorView<T, Extents...> operator[](std::size_t field_index) noexcept
+    {
+        return view()[field_index];
+    }
+    /// @brief Borrow one read-only tensor from the field.
+    [[nodiscard]] TensorView<const T, Extents...> operator[](std::size_t field_index) const noexcept
+    {
+        return view()[field_index];
+    }
+
+    /// @brief Access a mutable component using a field index followed by tensor indices.
+    template <std::integral... Indices>
+        requires(sizeof...(Indices) == rank)
+    T& operator()(std::size_t field_index, Indices... indices) noexcept
+    {
+        return view()(field_index, indices...);
+    }
+    /// @brief Access a read-only component using a field index followed by tensor indices.
+    template <std::integral... Indices>
+        requires(sizeof...(Indices) == rank)
+    const T& operator()(std::size_t field_index, Indices... indices) const noexcept
+    {
+        return view()(field_index, indices...);
+    }
+
+    /// @brief Borrow a mutable field view.
+    [[nodiscard]] view_type view() & noexcept { return view_type(data(), size()); }
+    /// @brief Borrow a read-only field view.
+    [[nodiscard]] const_view_type view() const& noexcept { return const_view_type(data(), size()); }
+    view_type                     view() &&      = delete;
+    const_view_type               view() const&& = delete;
+
+   private:
+    [[nodiscard]] static std::size_t checked_component_count(std::size_t field_size)
+    {
+        if (field_size > std::numeric_limits<std::size_t>::max() / tensor_size)
+        {
+            throw std::length_error("TensorField component count exceeds size_t");
+        }
+        return field_size * tensor_size;
+    }
+
+    std::vector<T> data_;
+};
+
+namespace detail
+{
+/// @brief Identify owning tensor fields and tensor field views.
+template <class T>
+struct IsTensorFieldArgument : std::false_type
+{
+};
+
+template <class T, std::size_t... Extents>
+struct IsTensorFieldArgument<TensorField<T, Extents...>> : std::true_type
+{
+};
+
+template <class T, std::size_t... Extents>
+struct IsTensorFieldArgument<TensorFieldView<T, Extents...>> : std::true_type
+{
+};
+
+/// @brief Owning tensor field or tensor field view accepted by field algorithms.
+template <class T>
+concept TensorFieldArgument = IsTensorFieldArgument<std::remove_cvref_t<T>>::value;
+}  // namespace detail
+
+}  // namespace libewald

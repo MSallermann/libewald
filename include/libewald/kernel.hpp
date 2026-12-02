@@ -26,10 +26,10 @@ namespace libewald
  *   using any global information required by the kernel.
  *
  * The operator types describe mappings from ``source_type`` to ``result_type``.
- * Their contraction is deliberately outside this concept and will be specified
- * when the summation algorithm needs it. The zero mode returns a fully evaluated
- * ``result_type`` because it may depend on the complete system and its boundary
- * conditions rather than on a single source value.
+ * Their contraction remains outside this general concept; each summation
+ * algorithm adds the requirements needed by its implementation. The zero mode
+ * returns a fully evaluated ``result_type`` because it may depend on the complete
+ * system and its boundary conditions rather than on a single source value.
  *
  * Required nested types:
  *
