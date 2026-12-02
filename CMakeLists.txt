@@ -7,6 +7,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
 option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
+option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -19,6 +20,14 @@ target_include_directories(ewald PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LIBEWALD_ENABLE_FFTW)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+    target_sources(ewald PRIVATE src/fft.cpp)
+    target_link_libraries(ewald PUBLIC PkgConfig::FFTW3)
+    target_compile_definitions(ewald PUBLIC LIBEWALD_HAS_FFTW=1)
+endif()
 
 if(LIBEWALD_ENABLE_OPENMP)
     find_package(OpenMP REQUIRED COMPONENTS CXX)
@@ -111,9 +120,11 @@ if(BUILD_TESTING)
         tests/cpp/test_ewald.cpp
         tests/cpp/test_ewald_sum.cpp
         tests/cpp/test_execution.cpp
+        tests/cpp/test_fft.cpp
         tests/cpp/test_kernel.cpp
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_periodic_cell.cpp
+        tests/cpp/test_particle_mesh_sum.cpp
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
@@ -124,6 +135,12 @@ if(BUILD_TESTING)
         tests/cpp/test_yukawa_kernel.cpp
         tests/cpp/test_zero_mode.cpp
     )
+    if(NOT LIBEWALD_ENABLE_FFTW)
+        set_source_files_properties(
+            tests/cpp/test_fft.cpp
+            tests/cpp/test_particle_mesh_sum.cpp
+            PROPERTIES HEADER_FILE_ONLY TRUE)
+    endif()
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
     add_test(NAME libewald_cpp COMMAND test_ewald)
 endif()

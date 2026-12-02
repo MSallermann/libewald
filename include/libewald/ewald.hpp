@@ -2,6 +2,11 @@
 
 #include <libewald/ewald_sum.hpp>
 #include <libewald/execution.hpp>
+#include <libewald/fft.hpp>
+#include <libewald/particle_mesh_sum.hpp>
+#ifdef LIBEWALD_HAS_FFTW
+#include <libewald/backends/fftw.hpp>
+#endif
 
 namespace libewald
 {

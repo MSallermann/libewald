@@ -1,0 +1,112 @@
+#pragma once
+
+/**
+ * @file fftw.hpp
+ * @brief FFTW adapter for the libewald host FFT interface.
+ */
+
+#ifndef LIBEWALD_HAS_FFTW
+#error "The FFTW adapter requires libewald to be built with LIBEWALD_ENABLE_FFTW=ON"
+#endif
+
+#include <cstddef>
+#include <libewald/fft.hpp>
+
+namespace libewald
+{
+/** @brief Adapter from libewald's host FFT interface to FFTW. */
+class FftwBackend
+{
+   public:
+    class Plan;
+
+    /** @brief FFTW-aligned interleaved complex storage. */
+    class ComplexBuffer
+    {
+       public:
+        /// @brief Construct an empty buffer.
+        ComplexBuffer() = default;
+        /// @brief Allocate space for the requested number of complex values.
+        explicit ComplexBuffer(std::size_t complex_value_count);
+        ~ComplexBuffer();
+
+        ComplexBuffer(const ComplexBuffer&)            = delete;
+        ComplexBuffer& operator=(const ComplexBuffer&) = delete;
+        /// @brief Transfer ownership from another buffer.
+        ComplexBuffer(ComplexBuffer&& other) noexcept;
+        /// @brief Replace this allocation with another buffer's allocation.
+        ComplexBuffer& operator=(ComplexBuffer&& other) noexcept;
+
+        /// @brief Return the number of complex values.
+        [[nodiscard]] std::size_t size() const noexcept { return size_; }
+        /// @brief Set every real and imaginary component to zero.
+        void clear() noexcept;
+
+        /// @brief Borrow the real component at ``index``.
+        [[nodiscard]] double& real(std::size_t index) noexcept;
+        /// @brief Borrow the real component at ``index`` as a constant.
+        [[nodiscard]] const double& real(std::size_t index) const noexcept;
+        /// @brief Borrow the imaginary component at ``index``.
+        [[nodiscard]] double& imaginary(std::size_t index) noexcept;
+        /// @brief Borrow the imaginary component at ``index`` as a constant.
+        [[nodiscard]] const double& imaginary(std::size_t index) const noexcept;
+
+       private:
+        friend class Plan;
+
+        double*     data_ = nullptr;
+        std::size_t size_ = 0;
+    };
+
+    /** @brief Reusable in-place batched three-dimensional FFTW plan. */
+    class Plan
+    {
+       public:
+        /// @brief Construct an in-place batched 3D transform plan.
+        Plan(GridShape shape, std::size_t batch_size, FftDirection direction);
+        ~Plan();
+
+        Plan(const Plan&)            = delete;
+        Plan& operator=(const Plan&) = delete;
+        /// @brief Transfer ownership from another FFTW plan.
+        Plan(Plan&& other) noexcept;
+        /// @brief Replace this plan with another FFTW plan.
+        Plan& operator=(Plan&& other) noexcept;
+
+        /// @brief Return the three-dimensional grid shape.
+        [[nodiscard]] GridShape shape() const noexcept { return shape_; }
+        /// @brief Return the number of component grids transformed together.
+        [[nodiscard]] std::size_t batch_size() const noexcept { return batch_size_; }
+        /// @brief Return the required number of complex buffer values.
+        [[nodiscard]] std::size_t required_buffer_size() const noexcept
+        {
+            return point_count_ * batch_size_;
+        }
+
+        /**
+         * @brief Execute the transform in place.
+         * @throws std::invalid_argument If the buffer size does not match the plan.
+         */
+        void execute(ComplexBuffer& buffer) const;
+
+       private:
+        GridShape   shape_{};
+        std::size_t batch_size_  = 0;
+        std::size_t point_count_ = 0;
+        void*       plan_        = nullptr;
+    };
+
+    using buffer_type = ComplexBuffer;  ///< Host-accessible complex storage type.
+    using plan_type   = Plan;           ///< Reusable transform plan type.
+
+    /// @brief Allocate a complex buffer compatible with this backend.
+    [[nodiscard]] buffer_type make_buffer(std::size_t complex_value_count) const;
+    /// @brief Create a reusable in-place batched transform plan.
+    [[nodiscard]] plan_type make_plan(GridShape    shape,
+                                      std::size_t  batch_size,
+                                      FftDirection direction) const;
+};
+
+static_assert(HostFftBackend<FftwBackend>);
+
+}  // namespace libewald

@@ -31,8 +31,15 @@ def main():
     extra_args = ["--extra-arg=-D_Py_USE_GCC_BUILTIN_ATOMICS=1"]
     extra_args.extend(f"--extra-arg=-isystem{path}" for path in includes if path)
     subprocess.run(
-        ["clang-tidy", "-p", str(build), *extra_args, str(root / "src/ewald.cpp"),
-         str(root / "bindings/module.cpp")],
+        [
+            "clang-tidy",
+            "-p",
+            str(build),
+            *extra_args,
+            str(root / "src/ewald.cpp"),
+            str(root / "src/fft.cpp"),
+            str(root / "bindings/module.cpp"),
+        ],
         cwd=root,
         check=True,
     )

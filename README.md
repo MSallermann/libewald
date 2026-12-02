@@ -3,6 +3,9 @@
 C++20 library with Python bindings for Ewald summation of long-range,
 tensor-valued functions using analytical kernels.
 
+The FFT particle-mesh backend uses FFTW 3. Configure with
+`-DLIBEWALD_ENABLE_FFTW=OFF` to build without that adapter.
+
 ## Build and test
 
 ```sh
