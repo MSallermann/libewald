@@ -5,6 +5,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
     "${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}")
 
 option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
+option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -17,6 +18,49 @@ target_include_directories(ewald PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LIBEWALD_BUILD_DOCS)
+    find_package(Doxygen REQUIRED)
+    find_package(Python REQUIRED COMPONENTS Interpreter)
+
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" -c "import breathe, sphinx"
+        RESULT_VARIABLE LIBEWALD_DOCS_IMPORT_RESULT
+        ERROR_QUIET
+    )
+    if(NOT LIBEWALD_DOCS_IMPORT_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "Building documentation requires Sphinx and Breathe. "
+            "Install them with: python -m pip install -e '.[docs]'"
+        )
+    endif()
+
+    set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/doxygen")
+    set(DOXYGEN_XML_DIRECTORY "${DOXYGEN_OUTPUT_DIRECTORY}/xml")
+    configure_file(docs/Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/docs")
+    configure_file(docs/conf.py.in "${CMAKE_CURRENT_BINARY_DIR}/docs/conf.py" @ONLY)
+
+    add_custom_target(doxygen-xml
+        COMMAND "${DOXYGEN_EXECUTABLE}" "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Generating Doxygen XML"
+        VERBATIM
+    )
+
+    add_custom_target(docs
+        COMMAND "${Python_EXECUTABLE}" -m sphinx
+            -W
+            --keep-going
+            -b html
+            -c "${CMAKE_CURRENT_BINARY_DIR}/docs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/docs"
+            "${CMAKE_CURRENT_BINARY_DIR}/html"
+        DEPENDS doxygen-xml
+        COMMENT "Generating Sphinx documentation"
+        VERBATIM
+    )
+endif()
 
 if(LIBEWALD_BUILD_PYTHON)
     find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
@@ -54,7 +98,7 @@ if(BUILD_TESTING)
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(Catch2)
     endif()
-    add_executable(test_ewald tests/cpp/test_ewald.cpp)
+    add_executable(test_ewald tests/cpp/test_ewald.cpp tests/cpp/test_tensor.cpp)
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
     add_test(NAME libewald_cpp COMMAND test_ewald)
 endif()

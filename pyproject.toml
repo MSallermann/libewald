@@ -12,6 +12,7 @@ requires-python = ">=3.9"
 [project.optional-dependencies]
 test = ["pytest>=8"]
 dev = ["pytest>=8", "pre-commit>=3", "pybind11>=2.13", "clang-format>=18", "clang-tidy>=18"]
+docs = ["sphinx>=7", "breathe>=4.35"]
 
 [tool.scikit-build]
 wheel.packages = ["python/libewald"]

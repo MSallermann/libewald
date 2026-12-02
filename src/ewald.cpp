@@ -1,12 +1,13 @@
+#include <iostream>
 #include <libewald/ewald.hpp>
 
-#include <iostream>
+namespace libewald
+{
 
-namespace libewald {
-
-int hello() {
+int hello()
+{
     std::cout << "hello from libewald\n" << std::flush;
     return 42;
 }
 
-} // namespace libewald
+}  // namespace libewald

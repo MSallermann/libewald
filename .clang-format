@@ -1,4 +1,41 @@
-BasedOnStyle: LLVM
+BasedOnStyle: Google
+
+# Indentation settings
 IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+
+# Control spaces before parentheses in various contexts
+SpaceBeforeParens: ControlStatements
+
+# Place each function argument and parameter on a separate line
+BinPackArguments: false
+BinPackParameters: false
+
+# Brace wrapping settings to use Allman style (opening braces on new lines)
+BreakBeforeBraces: Allman
+BraceWrapping:
+  AfterFunction: true
+  AfterControlStatement: true
+  AfterClass: true
+  AfterStruct: true
+  AfterNamespace: true
+  BeforeElse: true
+  IndentBraces: false
+
+# Pointer and reference alignment (e.g., int* ptr)
+PointerAlignment: Left
+
+# Do not add spaces inside parentheses
+SpacesInParentheses: false
+
+# Set a reasonable column limit to maintain code readability
 ColumnLimit: 100
-SortIncludes: true
+
+# Align consecutive assignments and declarations for better structure
+AlignConsecutiveAssignments: true
+AlignConsecutiveDeclarations: true
+
+# Ensure space after the 'template' keyword
+SpaceAfterTemplateKeyword: true

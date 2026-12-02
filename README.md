@@ -30,3 +30,13 @@ pre-commit run --all-files
 
 The hooks run clang-format and clang-tidy. Reinstall the Python package after
 changing C++ code.
+
+## Documentation
+
+```sh
+python -m pip install -e '.[docs]'
+cmake -S . -B build/docs -DLIBEWALD_BUILD_DOCS=ON -DBUILD_TESTING=OFF
+cmake --build build/docs --target docs
+```
+
+Open `build/docs/html/index.html` after the build completes.
