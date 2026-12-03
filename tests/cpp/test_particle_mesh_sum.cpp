@@ -30,10 +30,21 @@ libewald::TensorField<double, 3> grid_aligned_positions()
     return positions;
 }
 
+class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpolation
+{
+   public:
+    [[nodiscard]] double fourier_window(libewald::GridFrequency,
+                                        const libewald::GridShape&) const noexcept
+    {
+        return 1.0;
+    }
+};
+
 }  // namespace
 
-TEST_CASE("Particle mesh matches direct Coulomb modes for grid-aligned particles",
-          "[particle_mesh]")
+static_assert(libewald::MeshInterpolation<UnitWindowTrilinearInterpolation>);
+
+TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particle_mesh]")
 {
     const auto                          cell = mesh_test_cell();
     const libewald::CoulombChargeKernel kernel(0.7);
@@ -52,15 +63,19 @@ TEST_CASE("Particle mesh matches direct Coulomb modes for grid-aligned particles
                                           },
                                           libewald::FftwBackend{});
 
-    const auto mesh   = libewald::particle_mesh_reciprocal_sum(plan, positions, charges);
-    const auto direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
+    const auto   mesh   = libewald::particle_mesh_reciprocal_sum(plan, positions, charges);
+    const auto   direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
+    const double window = libewald::TrilinearMeshInterpolation{}.fourier_window(
+        {.x = 1, .y = 0, .z = 0}, plan.parameters().grid);
+    const double correction = 1.0 / (window * window);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
-        REQUIRE(mesh(particle) == Catch::Approx(direct(particle)).margin(1.0e-12));
+        REQUIRE(mesh(particle) == Catch::Approx(correction * direct(particle)).margin(1.0e-12));
     }
 }
 
-TEST_CASE("Particle mesh preserves purely imaginary reciprocal operators", "[particle_mesh]")
+TEST_CASE("Particle mesh accepts an independently replaceable interpolation policy",
+          "[particle_mesh]")
 {
     const auto                                cell = mesh_test_cell();
     const libewald::DipoleFieldGradientKernel kernel(0.8);
@@ -79,7 +94,8 @@ TEST_CASE("Particle mesh preserves purely imaginary reciprocal operators", "[par
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoff,
                                           },
-                                          libewald::FftwBackend{});
+                                          libewald::FftwBackend{},
+                                          UnitWindowTrilinearInterpolation{});
 
     const auto mesh   = libewald::particle_mesh_reciprocal_sum(plan, positions, dipoles);
     const auto direct = libewald::reciprocal_space_sum(cell, kernel, positions, dipoles, cutoff);

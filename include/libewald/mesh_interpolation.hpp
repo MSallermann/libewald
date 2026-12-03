@@ -1,0 +1,395 @@
+#pragma once
+
+/**
+ * @file mesh_interpolation.hpp
+ * @brief Particle-to-mesh assignment and mesh-to-particle interpolation.
+ */
+
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <libewald/grid.hpp>
+#include <libewald/periodic_cell.hpp>
+#include <libewald/tensor_field.hpp>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <type_traits>
+
+namespace libewald
+{
+/** @brief Signed integer frequency associated with a three-dimensional mesh mode. */
+struct GridFrequency
+{
+    std::int64_t x;  ///< Frequency along the first fractional cell axis.
+    std::int64_t y;  ///< Frequency along the second fractional cell axis.
+    std::int64_t z;  ///< Frequency along the third fractional cell axis.
+};
+
+/**
+ * @brief Host mesh storage accessed by particle assignment and interpolation.
+ * @tparam Buffer User-provided mesh storage type.
+ *
+ * Only the real component is used by these operations. ``clear`` must reset
+ * the entire underlying transform buffer, including any imaginary component.
+ */
+// clang-format renders this requires-expression poorly.
+// clang-format off
+template <class Buffer>
+concept MeshBuffer =
+    requires(Buffer& buffer, const Buffer& const_buffer, std::size_t index) {
+        { const_buffer.size() } -> std::same_as<std::size_t>;
+        { buffer.clear() } -> std::same_as<void>;
+        { buffer.real(index) } -> std::same_as<double&>;
+        { const_buffer.real(index) } -> std::same_as<const double&>;
+    };
+// clang-format on
+
+namespace detail
+{
+struct MeshPointVisitorProbe
+{
+    void operator()(std::size_t, double) const noexcept {}
+};
+
+inline std::size_t grid_extent(const GridShape& shape, std::size_t axis) noexcept
+{
+    if (axis == 0)
+    {
+        return shape.x;
+    }
+    if (axis == 1)
+    {
+        return shape.y;
+    }
+    return shape.z;
+}
+
+inline std::size_t grid_offset(const GridShape& shape,
+                               std::size_t      x,
+                               std::size_t      y,
+                               std::size_t      z) noexcept
+{
+    return (x * shape.y + y) * shape.z + z;
+}
+
+inline std::int64_t signed_grid_frequency(std::size_t index, std::size_t extent) noexcept
+{
+    const std::size_t positive_limit = (extent - 1) / 2;
+    if (index <= positive_limit)
+    {
+        return static_cast<std::int64_t>(index);
+    }
+    return static_cast<std::int64_t>(index) - static_cast<std::int64_t>(extent);
+}
+
+inline GridFrequency grid_frequency(const GridShape& shape,
+                                    std::size_t      x,
+                                    std::size_t      y,
+                                    std::size_t      z) noexcept
+{
+    return {
+        .x = signed_grid_frequency(x, shape.x),
+        .y = signed_grid_frequency(y, shape.y),
+        .z = signed_grid_frequency(z, shape.z),
+    };
+}
+
+template <class Field>
+[[nodiscard]] std::size_t required_mesh_size(std::size_t point_count)
+{
+    using field_type = std::remove_cvref_t<Field>;
+    if (point_count > std::numeric_limits<std::size_t>::max() / field_type::tensor_size)
+    {
+        throw std::length_error("Mesh component count exceeds size_t");
+    }
+    return point_count * field_type::tensor_size;
+}
+
+}  // namespace detail
+
+/**
+ * @brief Particle-mesh interpolation policy with a reciprocal assignment window.
+ * @tparam Interpolation User-provided interpolation policy type.
+ *
+ * A policy visits every mesh point coupled to one particle and supplies the
+ * corresponding real-space weight. ``fourier_window`` returns the amplitude
+ * of one assignment or interpolation operation for a mesh frequency. Using
+ * the same policy for scatter and gather therefore produces the squared
+ * window.
+ */
+// clang-format renders this requires-expression poorly.
+// clang-format off
+template <class Interpolation>
+concept MeshInterpolation =
+    std::movable<Interpolation> &&
+    requires(const Interpolation& interpolation,
+             const PeriodicCell& cell,
+             GridShape shape,
+             const PeriodicCell::vector_type& position,
+             detail::MeshPointVisitorProbe visitor,
+             GridFrequency frequency) {
+        { interpolation.for_each_point(cell, shape, position, visitor) } -> std::same_as<void>;
+        { interpolation.fourier_window(frequency, shape) } -> std::same_as<double>;
+    };
+// clang-format on
+
+/**
+ * @brief Separable linear interpolation over the eight neighboring mesh points.
+ *
+ * This is the three-dimensional cloud-in-cell assignment. Its continuous
+ * Fourier window is
+ *
+ * @f[
+ * W(\mathbf n) = \prod_{a=1}^3
+ * \operatorname{sinc}^2\!\left(\frac{\pi n_a}{N_a}\right).
+ * @f]
+ *
+ * The window is an approximation to the transfer function of the sampled
+ * particle assignment; position-dependent aliases remain on a finite mesh.
+ */
+class TrilinearMeshInterpolation
+{
+   public:
+    /**
+     * @brief Visit the eight periodic mesh points coupled to ``position``.
+     * @tparam Position Rank-one three-component Cartesian position tensor.
+     * @tparam Callback Callable accepting a flattened point index and weight.
+     * @param cell Periodic cell used to obtain fractional coordinates.
+     * @param shape Number of points along each fractional cell axis.
+     * @param position Cartesian particle position.
+     * @param callback Invoked once for every neighboring mesh point.
+     */
+    template <detail::TensorArgument Position, class Callback>
+    void for_each_point(const PeriodicCell& cell,
+                        const GridShape&    shape,
+                        const Position&     position,
+                        Callback&&          callback) const
+    {
+        static_assert(Position::rank == 1 && Position::size == 3);
+        static_cast<void>(shape.point_count());
+
+        PeriodicCell::vector_type fractional;
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                fractional(row) += cell.inverse_lattice()(row, column) * position(column);
+            }
+        }
+
+        std::size_t       indices[3][2]{};
+        double            weights[3][2]{};
+        const std::size_t extents[3]{shape.x, shape.y, shape.z};
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            fractional(axis) -= std::floor(fractional(axis));
+            const double scaled = fractional(axis) * static_cast<double>(extents[axis]);
+            const double base   = std::floor(scaled);
+            auto         index  = static_cast<std::size_t>(base);
+            double       offset = scaled - base;
+
+            // Rounding can place a value immediately below one on the upper
+            // boundary. Map that boundary back to the periodic origin.
+            if (index == extents[axis])
+            {
+                index  = 0;
+                offset = 0.0;
+            }
+            indices[axis][0] = index;
+            indices[axis][1] = (index + 1) % extents[axis];
+            weights[axis][0] = 1.0 - offset;
+            weights[axis][1] = offset;
+        }
+
+        for (std::size_t x = 0; x < 2; ++x)
+        {
+            for (std::size_t y = 0; y < 2; ++y)
+            {
+                for (std::size_t z = 0; z < 2; ++z)
+                {
+                    const double      weight = weights[0][x] * weights[1][y] * weights[2][z];
+                    const std::size_t point =
+                        detail::grid_offset(shape, indices[0][x], indices[1][y], indices[2][z]);
+                    callback(point, weight);
+                }
+            }
+        }
+    }
+
+    /**
+     * @brief Return the continuous cloud-in-cell window for one mesh mode.
+     * @param frequency Signed integer mesh frequency.
+     * @param shape Mesh dimensions used to normalize the frequency.
+     */
+    [[nodiscard]] double fourier_window(GridFrequency    frequency,
+                                        const GridShape& shape) const noexcept
+    {
+        return axis_window(frequency.x, shape.x) * axis_window(frequency.y, shape.y) *
+               axis_window(frequency.z, shape.z);
+    }
+
+   private:
+    [[nodiscard]] static double axis_window(std::int64_t frequency, std::size_t extent) noexcept
+    {
+        if (frequency == 0)
+        {
+            return 1.0;
+        }
+        const double argument =
+            std::numbers::pi * static_cast<double>(frequency) / static_cast<double>(extent);
+        const double sinc = std::sin(argument) / argument;
+        return sinc * sinc;
+    }
+};
+
+static_assert(MeshInterpolation<TrilinearMeshInterpolation>);
+
+/**
+ * @brief Assign tensor-valued particle sources to a component-major mesh.
+ * @tparam Interpolation Particle assignment policy.
+ * @tparam PositionField Owning field or field view of Cartesian positions.
+ * @tparam SourceField Owning field or field view of tensor sources.
+ * @tparam Buffer Mutable component-major mesh storage.
+ * @param interpolation Particle assignment policy.
+ * @param cell Periodic simulation cell.
+ * @param shape Number of mesh points along each fractional cell axis.
+ * @param positions Cartesian particle positions.
+ * @param sources Tensor sources carried by the particles.
+ * @param mesh Destination mesh, cleared before assignment.
+ * @throws std::invalid_argument If field counts or mesh size do not match.
+ * @throws std::length_error If the required mesh size exceeds ``size_t``.
+ *
+ * The mesh is cleared before assignment. The operation performs no allocation.
+ * Each tensor component occupies one consecutive grid of ``shape.point_count()``
+ * values.
+ */
+// clang-format renders this constrained function signature poorly.
+// clang-format off
+template <MeshInterpolation Interpolation,
+          detail::TensorFieldArgument PositionField,
+          detail::TensorFieldArgument SourceField,
+          MeshBuffer Buffer>
+    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
+             std::floating_point<typename std::remove_cvref_t<SourceField>::value_type>)
+void scatter_to_mesh(const Interpolation& interpolation,
+                     const PeriodicCell& cell,
+                     const GridShape& shape,
+                     const PositionField& positions,
+                     const SourceField& sources,
+                     Buffer& mesh)
+// clang-format on
+{
+    using source_field_type = std::remove_cvref_t<SourceField>;
+    if (positions.size() != sources.size())
+    {
+        throw std::invalid_argument("Position and source counts must match");
+    }
+
+    const std::size_t point_count = shape.point_count();
+    if (mesh.size() != detail::required_mesh_size<SourceField>(point_count))
+    {
+        throw std::invalid_argument("Source mesh size does not match the field and grid");
+    }
+    mesh.clear();
+    if (positions.empty())
+    {
+        return;
+    }
+
+    const auto source_offsets = detail::logical_offsets<0, source_field_type::rank>(sources[0]);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        const auto source = sources[particle];
+        interpolation.for_each_point(cell,
+                                     shape,
+                                     positions[particle],
+                                     [&](std::size_t point, double weight)
+                                     {
+                                         for (std::size_t component = 0;
+                                              component < source_field_type::tensor_size;
+                                              ++component)
+                                         {
+                                             mesh.real(component * point_count + point) +=
+                                                 weight * source.data()[source_offsets[component]];
+                                         }
+                                     });
+    }
+}
+
+/**
+ * @brief Interpolate a component-major real mesh back to particle results.
+ * @tparam Interpolation Particle interpolation policy.
+ * @tparam PositionField Owning field or field view of Cartesian positions.
+ * @tparam Buffer Readable component-major mesh storage.
+ * @tparam ResultField Mutable owning field or field view for tensor results.
+ * @param interpolation Particle interpolation policy.
+ * @param cell Periodic simulation cell.
+ * @param shape Number of mesh points along each fractional cell axis.
+ * @param positions Cartesian particle positions.
+ * @param mesh Source mesh.
+ * @param results Particle results overwritten by interpolation.
+ * @throws std::invalid_argument If field counts or mesh size do not match.
+ * @throws std::length_error If the required mesh size exceeds ``size_t``.
+ *
+ * Existing result values are overwritten. The operation performs no
+ * allocation and uses the same particle weights as ``scatter_to_mesh``.
+ */
+// clang-format renders this constrained function signature poorly.
+// clang-format off
+template <MeshInterpolation Interpolation,
+          detail::TensorFieldArgument PositionField,
+          MeshBuffer Buffer,
+          detail::TensorFieldArgument ResultField>
+    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
+             std::floating_point<typename std::remove_cvref_t<ResultField>::value_type>)
+void gather_from_mesh(const Interpolation& interpolation,
+                      const PeriodicCell& cell,
+                      const GridShape& shape,
+                      const PositionField& positions,
+                      const Buffer& mesh,
+                      ResultField&& results)
+// clang-format on
+{
+    using result_field_type = std::remove_cvref_t<ResultField>;
+    if (positions.size() != results.size())
+    {
+        throw std::invalid_argument("Position and result counts must match");
+    }
+
+    const std::size_t point_count = shape.point_count();
+    if (mesh.size() != detail::required_mesh_size<ResultField>(point_count))
+    {
+        throw std::invalid_argument("Result mesh size does not match the field and grid");
+    }
+    if (positions.empty())
+    {
+        return;
+    }
+
+    const auto result_offsets = detail::logical_offsets<0, result_field_type::rank>(results[0]);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        auto result = results[particle];
+        for (std::size_t component = 0; component < result_field_type::tensor_size; ++component)
+        {
+            result.data()[result_offsets[component]] = 0.0;
+        }
+        interpolation.for_each_point(
+            cell,
+            shape,
+            positions[particle],
+            [&](std::size_t point, double weight)
+            {
+                for (std::size_t component = 0; component < result_field_type::tensor_size;
+                     ++component)
+                {
+                    result.data()[result_offsets[component]] +=
+                        weight * mesh.real(component * point_count + point);
+                }
+            });
+    }
+}
+
+}  // namespace libewald

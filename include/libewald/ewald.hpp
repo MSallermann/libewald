@@ -3,6 +3,8 @@
 #include <libewald/ewald_sum.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/fft.hpp>
+#include <libewald/grid.hpp>
+#include <libewald/mesh_interpolation.hpp>
 #include <libewald/particle_mesh_sum.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
@@ -10,7 +12,6 @@
 
 namespace libewald
 {
-
 /**
  * @brief Print a greeting for a basic binding test.
  * @return The value 42.
