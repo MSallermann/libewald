@@ -2,8 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <libewald/ewald_sum.hpp>
-#include <libewald/kernels/coulomb.hpp>
-#include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <numbers>
 
@@ -21,11 +21,11 @@ libewald::PeriodicCell reciprocal_unit_cell(double side_length = 2.0 * std::numb
 
 TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
 {
-    const auto                          initial_cell = reciprocal_unit_cell();
-    const auto                          updated_cell = reciprocal_unit_cell(4.0 * std::numbers::pi);
-    const libewald::CoulombChargeKernel kernel(0.7);
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
-    constexpr libewald::EwaldCutoffs                            cutoffs{
+    const auto initial_cell = reciprocal_unit_cell();
+    const auto updated_cell = reciprocal_unit_cell(4.0 * std::numbers::pi);
+    const libewald::CoulombPotentialKernel                         kernel(0.7);
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    constexpr libewald::EwaldCutoffs                               cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
@@ -40,9 +40,9 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
     libewald::EwaldPlan plan(initial_cell, kernel, cutoffs);
     plan.update_cell(updated_cell);
 
-    libewald::EwaldWorkspace<libewald::CoulombChargeKernel> workspace(2, 1);
-    libewald::TensorField<double>                           prepared_result(2);
-    const libewald::AllPairsNeighborList                    all_pairs(positions.size());
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> workspace(2, 1);
+    libewald::TensorField<double>                              prepared_result(2);
+    const libewald::AllPairsNeighborList                       all_pairs(positions.size());
     libewald::ewald_sum_into(plan,
                              positions,
                              charges,
@@ -70,10 +70,10 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
 
 TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]")
 {
-    constexpr double                                            alpha = 0.7;
-    const auto                                                  cell  = reciprocal_unit_cell();
-    const libewald::CoulombChargeKernel                         kernel(alpha);
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+    constexpr double                                               alpha = 0.7;
+    const auto                                                     cell  = reciprocal_unit_cell();
+    const libewald::CoulombPotentialKernel                         kernel(alpha);
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 0.5 * std::numbers::pi;
@@ -104,9 +104,9 @@ TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]"
 
 TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_sum]")
 {
-    constexpr double                   alpha = 0.8;
-    const auto                         cell  = reciprocal_unit_cell();
-    const libewald::DipoleDipoleKernel kernel(alpha);
+    constexpr double                  alpha = 0.8;
+    const auto                        cell  = reciprocal_unit_cell();
+    const libewald::DipoleFieldKernel kernel(alpha);
 
     libewald::TensorField<double, 3> positions(1);
     positions(0, 0) = 0.3;
@@ -115,7 +115,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
     double                                     source_storage[4]{1.0, 2.0, -1.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 1, {4, 1});
 
-    libewald::DipoleDipoleKernel::zero_mode_context_type zero_mode_context;
+    libewald::DipoleFieldKernel::zero_mode_context_type zero_mode_context;
     for (std::size_t component = 0; component < 3; ++component)
     {
         zero_mode_context.total_dipole(component) = dipoles(0, component);

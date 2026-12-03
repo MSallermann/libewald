@@ -22,7 +22,7 @@
 #include <libewald/ewald_plan.hpp>
 #include <libewald/ewald_sum.hpp>
 #include <libewald/execution.hpp>
-#include <libewald/kernels/coulomb.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <libewald/tensor_field.hpp>
@@ -390,7 +390,7 @@ template <class Field>
 
 template <std::size_t Order>
 Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
-                            const libewald::CoulombChargeKernel&    kernel,
+                            const libewald::CoulombPotentialKernel& kernel,
                             const libewald::EwaldCutoffs&           cutoffs,
                             const libewald::TensorField<double, 3>& positions,
                             const libewald::TensorField<double>&    charges,
@@ -404,9 +404,10 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
 {
     using Interpolation = libewald::BSplineMeshInterpolation<Order>;
     using Plan          = libewald::
-        ParticleMeshPlan<libewald::CoulombChargeKernel, libewald::FftwBackend, Interpolation>;
-    using Workspace = libewald::
-        ParticleMeshWorkspace<libewald::CoulombChargeKernel, libewald::FftwBackend, Interpolation>;
+        ParticleMeshPlan<libewald::CoulombPotentialKernel, libewald::FftwBackend, Interpolation>;
+    using Workspace = libewald::ParticleMeshWorkspace<libewald::CoulombPotentialKernel,
+                                                      libewald::FftwBackend,
+                                                      Interpolation>;
 
     const libewald::GridShape     grid{mesh_size, mesh_size, mesh_size};
     const Plan                    plan(cell,
@@ -419,8 +420,8 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
                                        Interpolation{});
     Workspace                     workspace(plan, executor.concurrency());
     libewald::TensorField<double> result(positions.size());
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode{};
-    const auto                                                  timing = time_call(
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode{};
+    const auto                                                     timing = time_call(
         [&]
         {
             libewald::particle_mesh_ewald_sum_into(plan,
@@ -526,8 +527,8 @@ void print_row(const Row& row)
 
 int run(const Options& options)
 {
-    const libewald::CoulombChargeKernel kernel(options.alpha);
-    const libewald::EwaldCutoffs        cutoffs{
+    const libewald::CoulombPotentialKernel kernel(options.alpha);
+    const libewald::EwaldCutoffs           cutoffs{
         .real_space       = options.real_cutoff,
         .reciprocal_space = options.reciprocal_cutoff,
     };
@@ -556,12 +557,12 @@ int run(const Options& options)
         const auto                   charges = make_charges(count, options.seed);
         libewald::VerletNeighborList neighbors;
         neighbors.rebuild(cell, positions, options.real_cutoff, options.neighbor_skin, executor);
-        const libewald::EwaldPlan                               direct_plan(cell, kernel, cutoffs);
-        libewald::EwaldWorkspace<libewald::CoulombChargeKernel> direct_workspace(
+        const libewald::EwaldPlan direct_plan(cell, kernel, cutoffs);
+        libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> direct_workspace(
             count, executor.concurrency());
-        libewald::TensorField<double>                               direct_result(count);
-        const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode{};
-        const auto                                                  direct_timing = time_call(
+        libewald::TensorField<double>                                  direct_result(count);
+        const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode{};
+        const auto                                                     direct_timing = time_call(
             [&]
             {
                 libewald::ewald_sum_into(direct_plan,

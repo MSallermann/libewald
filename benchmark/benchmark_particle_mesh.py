@@ -213,7 +213,7 @@ def main() -> None:
     """Run the direct-versus-mesh timing sweep and write CSV rows and a plot."""
     args = parse_arguments()
     cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
-    kernel = libewald.CoulombChargeKernel(args.alpha)
+    kernel = libewald.CoulombPotentialKernel(args.alpha)
     rows: list[dict[str, object]] = []
     thread_count = os.environ.get("OMP_NUM_THREADS", "runtime default")
 

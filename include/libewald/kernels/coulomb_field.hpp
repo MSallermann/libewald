@@ -21,8 +21,6 @@ namespace libewald
 template <std::size_t DerivativeOrder>
 using CoulombFieldKernel = MultipoleKernel<0, DerivativeOrder>;
 
-/// @brief Order-zero scalar-charge Coulomb field kernel.
-using CoulombField = CoulombFieldKernel<0>;
 /// @brief Order-one scalar-charge Coulomb field gradient kernel.
 using CoulombFieldGradientKernel = CoulombFieldKernel<1>;
 

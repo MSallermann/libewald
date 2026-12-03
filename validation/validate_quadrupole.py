@@ -47,7 +47,7 @@ def dipole_finite_difference(
     )
     fields = libewald.ewald_sum(
         cell,
-        libewald.DipoleDipoleKernel(alpha),
+        libewald.DipoleFieldKernel(alpha),
         positions,
         dipoles,
         real_space_cutoff,
@@ -78,7 +78,7 @@ def main() -> None:
     quadrupoles = np.stack([np.zeros((3, 3)), source_quadrupole])
     gradients = libewald.ewald_sum(
         cell,
-        libewald.QuadrupoleQuadrupoleKernel(alpha),
+        libewald.QuadrupoleFieldGradientKernel(alpha),
         positions,
         quadrupoles,
         real_space_cutoff,

@@ -4,7 +4,7 @@
 #include <libewald/backends/fftw.hpp>
 #include <libewald/ewald_sum.hpp>
 #include <libewald/execution.hpp>
-#include <libewald/kernels/coulomb.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <numbers>
@@ -36,9 +36,9 @@ class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpola
 TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligned particles",
           "[particle_mesh_ewald_sum]")
 {
-    const auto                          cell = particle_mesh_ewald_cell();
-    const libewald::CoulombChargeKernel kernel(0.7);
-    libewald::TensorField<double, 3>    positions(2);
+    const auto                             cell = particle_mesh_ewald_cell();
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    libewald::TensorField<double, 3>       positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
     libewald::TensorField<double> charges(2);
     charges(0) = 1.0;
@@ -47,9 +47,9 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
-    const libewald::OpenMPExecutor                              parallel(2);
-    const libewald::AllPairsNeighborList                        all_pairs(positions.size());
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    const libewald::OpenMPExecutor                                 parallel(2);
+    const libewald::AllPairsNeighborList                           all_pairs(positions.size());
 
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
@@ -116,9 +116,9 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
 TEST_CASE("Allocating particle-mesh Ewald entry point uses cubic B-splines by default",
           "[particle_mesh_ewald_sum]")
 {
-    const auto                          cell = particle_mesh_ewald_cell();
-    const libewald::CoulombChargeKernel kernel(0.7);
-    libewald::TensorField<double, 3>    positions(2);
+    const auto                             cell = particle_mesh_ewald_cell();
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    libewald::TensorField<double, 3>       positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
     libewald::TensorField<double> charges(2);
     charges(0) = 1.0;
@@ -127,8 +127,8 @@ TEST_CASE("Allocating particle-mesh Ewald entry point uses cubic B-splines by de
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
-    constexpr libewald::GridShape                               grid{.x = 5, .y = 5, .z = 5};
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+    constexpr libewald::GridShape                                  grid{.x = 5, .y = 5, .z = 5};
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
 
     const auto allocating_result = libewald::particle_mesh_ewald_sum(cell,
                                                                      kernel,

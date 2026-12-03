@@ -41,7 +41,7 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
 
     reference = libewald.ewald_sum(
         cell,
-        libewald.CoulombChargeKernel(0.7),
+        libewald.CoulombPotentialKernel(0.7),
         positions,
         charges,
         real_space_cutoff=2.0,
@@ -49,7 +49,7 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
     )
     filtered = libewald.ewald_sum(
         cell,
-        libewald.CoulombChargeKernel(0.7),
+        libewald.CoulombPotentialKernel(0.7),
         positions,
         charges,
         real_space_cutoff=2.0,
@@ -65,7 +65,7 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
 
 def test_prepared_ewald_reuses_caller_owned_output():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombChargeKernel(0.7)
+    kernel = libewald.CoulombPotentialKernel(0.7)
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
     charges = np.array([1.0, -1.0])
     output_storage = np.full((2, 2), np.nan)
@@ -94,7 +94,7 @@ def test_prepared_ewald_reuses_caller_owned_output():
 
 def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombChargeKernel(0.7)
+    kernel = libewald.CoulombPotentialKernel(0.7)
 
     positions_buffer = memoryview(
         array("d", [0.0, 0.0, 0.0, 0.5 * np.pi, 0.0, 0.0])
@@ -136,7 +136,7 @@ def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
 def test_dipole_ewald_sum_includes_vacuum_zero_mode():
     alpha = 0.8
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.DipoleDipoleKernel(alpha)
+    kernel = libewald.DipoleFieldKernel(alpha)
     positions = np.array([[0.3, -0.2, 0.4]])
     dipoles = np.array([[1.0, 2.0, -1.0]])
     context = libewald.CoulombFieldZeroModeContext(
@@ -238,7 +238,7 @@ def test_yukawa_ewald_sum_includes_finite_zero_mode():
 def test_quadrupole_ewald_sum_accepts_rank_two_sources():
     alpha = 0.8
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.QuadrupoleQuadrupoleKernel(alpha)
+    kernel = libewald.QuadrupoleFieldGradientKernel(alpha)
     positions = np.array([[0.3, -0.2, 0.4]])
     quadrupole_storage = np.zeros((1, 3, 4))
     quadrupoles = quadrupole_storage[:, :, :3]
@@ -262,7 +262,7 @@ def test_quadrupole_ewald_sum_accepts_rank_two_sources():
 def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
     alpha = 0.7
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombChargeKernel(alpha)
+    kernel = libewald.CoulombPotentialKernel(alpha)
     position_storage = np.zeros((2, 4))
     position_storage[1, 0] = 2.0 * np.pi / 5.0
     positions = position_storage[:, :3]
@@ -327,7 +327,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
         volume=cell.volume,
         external_permittivity=1.0,
     )
-    dipole_kernel = libewald.DipoleDipoleKernel(0.8)
+    dipole_kernel = libewald.DipoleFieldKernel(0.8)
 
     dipole_result = libewald.particle_mesh_ewald_sum(
         cell,
@@ -371,7 +371,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     )
     quadrupole_result = libewald.particle_mesh_ewald_sum(
         cell,
-        libewald.QuadrupoleQuadrupoleKernel(0.8),
+        libewald.QuadrupoleFieldGradientKernel(0.8),
         positions,
         quadrupoles,
         real_space_cutoff=0.5,

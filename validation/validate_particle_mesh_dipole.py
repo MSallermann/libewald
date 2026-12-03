@@ -135,7 +135,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
     """Compare direct and mesh dipole fields over grids and spline orders."""
     positions, dipoles = make_configuration(args)
     cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
-    kernel = libewald.DipoleDipoleKernel(args.alpha)
+    kernel = libewald.DipoleFieldKernel(args.alpha)
     zero_mode = libewald.CoulombFieldZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=cell.volume,

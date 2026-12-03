@@ -1,14 +1,14 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/kernels/coulomb.hpp>
-#include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
 #include <libewald/zero_mode.hpp>
 #include <numbers>
 
 TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]")
 {
-    const libewald::CoulombChargeKernel                         kernel(0.7);
-    const libewald::CoulombChargeKernel::zero_mode_context_type context;
+    const libewald::CoulombPotentialKernel                         kernel(0.7);
+    const libewald::CoulombPotentialKernel::zero_mode_context_type context;
 
     const auto contribution = libewald::zero_mode(kernel, context, 3);
     REQUIRE(contribution.size() == 3);
@@ -20,8 +20,8 @@ TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]"
 
 TEST_CASE("Dipole zero mode is a uniform boundary-dependent field", "[zero_mode]")
 {
-    const libewald::DipoleDipoleKernel                   kernel(0.8);
-    libewald::DipoleDipoleKernel::zero_mode_context_type context;
+    const libewald::DipoleFieldKernel                   kernel(0.8);
+    libewald::DipoleFieldKernel::zero_mode_context_type context;
     context.total_dipole(0)       = 1.0;
     context.total_dipole(1)       = -2.0;
     context.total_dipole(2)       = 0.5;
@@ -42,8 +42,8 @@ TEST_CASE("Dipole zero mode is a uniform boundary-dependent field", "[zero_mode]
 
 TEST_CASE("Zero mode can produce an empty result field", "[zero_mode]")
 {
-    const libewald::CoulombChargeKernel                         kernel(0.7);
-    const libewald::CoulombChargeKernel::zero_mode_context_type context;
+    const libewald::CoulombPotentialKernel                         kernel(0.7);
+    const libewald::CoulombPotentialKernel::zero_mode_context_type context;
 
     const auto contribution = libewald::zero_mode(kernel, context, 0);
     REQUIRE(contribution.empty());

@@ -69,7 +69,7 @@ def main() -> None:
 
     coulomb = libewald.ewald_sum(
         cell,
-        libewald.CoulombChargeKernel(alpha),
+        libewald.CoulombPotentialKernel(alpha),
         positions,
         charges,
         real_space_cutoff=6.0,

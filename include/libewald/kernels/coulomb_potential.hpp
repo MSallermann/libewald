@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file coulomb.hpp
+ * @file coulomb_potential.hpp
  * @brief Ewald kernel for Coulomb interactions between scalar charges.
  */
 
@@ -14,9 +14,8 @@
 
 namespace libewald
 {
-
 /**
- * @brief Gaussian Ewald splitting of the Coulomb charge kernel.
+ * @brief Gaussian Ewald splitting of the Coulomb potential kernel.
  *
  * The full kernel is ``1 / r``. For splitting parameter ``alpha``, this class
  * provides the real-space kernel
@@ -36,12 +35,12 @@ namespace libewald
  * convention requires a neutral periodic cell or a separately defined uniform
  * neutralizing background.
  */
-class CoulombChargeKernel
+class CoulombPotentialKernel
 {
    public:
     /// Three-dimensional displacement or reciprocal vector.
     using coordinate_type = Tensor<double, 3>;
-    /// Scalar point charge.
+    /// Scalar point charge source.
     using source_type = Tensor<double>;
     /// Scalar electrostatic potential.
     using result_type = Tensor<double>;
@@ -67,7 +66,7 @@ class CoulombChargeKernel
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      * @pre ``alpha > 0``; checked by an assertion in debug builds.
      */
-    explicit CoulombChargeKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
+    explicit CoulombPotentialKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
 
     /**
      * @brief Return the Gaussian splitting parameter.
@@ -147,6 +146,6 @@ class CoulombChargeKernel
     double alpha_;
 };
 
-static_assert(EwaldKernel<CoulombChargeKernel>);
+static_assert(EwaldKernel<CoulombPotentialKernel>);
 
 }  // namespace libewald

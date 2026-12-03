@@ -34,7 +34,7 @@ def coulomb_finite_difference(
     charges = np.array([0.0, 0.0, 1.0 / step, -1.0 / step])
     potentials = libewald.ewald_sum(
         cell,
-        libewald.CoulombChargeKernel(alpha),
+        libewald.CoulombPotentialKernel(alpha),
         positions,
         charges,
         real_space_cutoff,
@@ -66,7 +66,7 @@ def main() -> None:
     )
     fields = libewald.ewald_sum(
         cell,
-        libewald.DipoleDipoleKernel(alpha),
+        libewald.DipoleFieldKernel(alpha),
         positions,
         dipoles,
         real_space_cutoff,

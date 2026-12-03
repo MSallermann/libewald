@@ -5,10 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <libewald/ewald.hpp>
-#include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/coulomb_field.hpp>
-#include <libewald/kernels/dipole_dipole.hpp>
-#include <libewald/kernels/quadrupole_quadrupole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/quadrupole_field.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -222,6 +222,143 @@ py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3>
 py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3, 3>& values)
 {
     return matrix_field_to_numpy(values);
+}
+
+void require_same_size(std::size_t      first,
+                       std::size_t      second,
+                       std::string_view first_name,
+                       std::string_view second_name)
+{
+    if (first != second)
+    {
+        throw py::value_error(std::string(first_name) + " and " + std::string(second_name) +
+                              " must contain the same number of particles");
+    }
+}
+
+py::array_t<double> charge_energy_from_buffers(const py::buffer& charges,
+                                               const py::buffer& potentials)
+{
+    const auto charge_info     = checked_buffer(charges, "charges");
+    const auto potential_info  = checked_buffer(potentials, "potentials");
+    const auto charge_field    = scalar_field_from_buffer(charge_info, "charges");
+    const auto potential_field = scalar_field_from_buffer(potential_info, "potentials");
+    require_same_size(charge_field.size(), potential_field.size(), "charges", "potentials");
+
+    py::array_t<double> result(static_cast<py::ssize_t>(charge_field.size()));
+    auto                output = result.mutable_unchecked<1>();
+    {
+        py::gil_scoped_release release;
+        for (std::size_t particle = 0; particle < charge_field.size(); ++particle)
+        {
+            output(static_cast<py::ssize_t>(particle)) =
+                libewald::charge_energy(charge_field(particle), potential_field(particle));
+        }
+    }
+    return result;
+}
+
+py::array_t<double> charge_force_from_buffers(const py::buffer& charges, const py::buffer& fields)
+{
+    const auto charge_info    = checked_buffer(charges, "charges");
+    const auto field_info     = checked_buffer(fields, "fields");
+    const auto charge_field   = scalar_field_from_buffer(charge_info, "charges");
+    const auto electric_field = vector_field_from_buffer(field_info, "fields");
+    require_same_size(charge_field.size(), electric_field.size(), "charges", "fields");
+
+    py::array_t<double> result(py::array::ShapeContainer{
+        static_cast<py::ssize_t>(charge_field.size()), static_cast<py::ssize_t>(3)});
+    auto                output = result.mutable_unchecked<2>();
+    {
+        py::gil_scoped_release release;
+        for (std::size_t particle = 0; particle < charge_field.size(); ++particle)
+        {
+            const auto force =
+                libewald::charge_force(charge_field(particle), electric_field[particle]);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
+                    force(axis);
+            }
+        }
+    }
+    return result;
+}
+
+py::array_t<double> dipole_energy_from_buffers(const py::buffer& dipoles, const py::buffer& fields)
+{
+    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
+    const auto field_info     = checked_buffer(fields, "fields");
+    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
+    const auto electric_field = vector_field_from_buffer(field_info, "fields");
+    require_same_size(dipole_field.size(), electric_field.size(), "dipoles", "fields");
+
+    py::array_t<double> result(static_cast<py::ssize_t>(dipole_field.size()));
+    auto                output = result.mutable_unchecked<1>();
+    {
+        py::gil_scoped_release release;
+        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
+        {
+            output(static_cast<py::ssize_t>(particle)) =
+                libewald::dipole_energy(dipole_field[particle], electric_field[particle]);
+        }
+    }
+    return result;
+}
+
+py::array_t<double> dipole_force_from_buffers(const py::buffer& dipoles,
+                                              const py::buffer& field_gradients)
+{
+    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
+    const auto gradient_info  = checked_buffer(field_gradients, "field_gradients");
+    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
+    const auto gradient_field = matrix_field_from_buffer(gradient_info, "field_gradients");
+    require_same_size(dipole_field.size(), gradient_field.size(), "dipoles", "field_gradients");
+
+    py::array_t<double> result(py::array::ShapeContainer{
+        static_cast<py::ssize_t>(dipole_field.size()), static_cast<py::ssize_t>(3)});
+    auto                output = result.mutable_unchecked<2>();
+    {
+        py::gil_scoped_release release;
+        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
+        {
+            const auto force =
+                libewald::dipole_force(dipole_field[particle], gradient_field[particle]);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
+                    force(axis);
+            }
+        }
+    }
+    return result;
+}
+
+py::array_t<double> dipole_torque_from_buffers(const py::buffer& dipoles, const py::buffer& fields)
+{
+    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
+    const auto field_info     = checked_buffer(fields, "fields");
+    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
+    const auto electric_field = vector_field_from_buffer(field_info, "fields");
+    require_same_size(dipole_field.size(), electric_field.size(), "dipoles", "fields");
+
+    py::array_t<double> result(py::array::ShapeContainer{
+        static_cast<py::ssize_t>(dipole_field.size()), static_cast<py::ssize_t>(3)});
+    auto                output = result.mutable_unchecked<2>();
+    {
+        py::gil_scoped_release release;
+        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
+        {
+            const auto torque =
+                libewald::dipole_torque(dipole_field[particle], electric_field[particle]);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
+                    torque(axis);
+            }
+        }
+    }
+    return result;
 }
 
 template <class Kernel, class SourceField>
@@ -736,6 +873,42 @@ PYBIND11_MODULE(_core, module)
 
     module.def("hello", &libewald::hello, "Print a greeting and return 42.");
 
+    module.def(
+        "charge_energy",
+        [](const py::buffer& charges, const py::buffer& potentials)
+        { return charge_energy_from_buffers(charges, potentials); },
+        py::arg("charges"),
+        py::arg("potentials"),
+        R"doc(Return the per-particle charge-potential energy ``q * phi``.)doc");
+    module.def(
+        "charge_force",
+        [](const py::buffer& charges, const py::buffer& fields)
+        { return charge_force_from_buffers(charges, fields); },
+        py::arg("charges"),
+        py::arg("fields"),
+        R"doc(Return the per-particle translational force ``q * E``.)doc");
+    module.def(
+        "dipole_energy",
+        [](const py::buffer& dipoles, const py::buffer& fields)
+        { return dipole_energy_from_buffers(dipoles, fields); },
+        py::arg("dipoles"),
+        py::arg("fields"),
+        R"doc(Return the per-particle dipole energy ``-p dot E``.)doc");
+    module.def(
+        "dipole_force",
+        [](const py::buffer& dipoles, const py::buffer& field_gradients)
+        { return dipole_force_from_buffers(dipoles, field_gradients); },
+        py::arg("dipoles"),
+        py::arg("field_gradients"),
+        R"doc(Return the per-particle translational force from a field gradient.)doc");
+    module.def(
+        "dipole_torque",
+        [](const py::buffer& dipoles, const py::buffer& fields)
+        { return dipole_torque_from_buffers(dipoles, fields); },
+        py::arg("dipoles"),
+        py::arg("fields"),
+        R"doc(Return the per-particle torque ``p cross E``.)doc");
+
     py::class_<libewald::PeriodicCell>(module, "PeriodicCell", R"doc(
 Geometry of a three-dimensional periodic simulation cell.
 
@@ -841,12 +1014,12 @@ writes into the caller-provided ``out`` buffer, whose shape must match the
 kernel result field. The position and source buffers may be strided.
 )doc")
         .def(py::init(
-                 [](const libewald::PeriodicCell&        cell,
-                    const libewald::CoulombChargeKernel& kernel,
-                    double                               real_space_cutoff,
-                    double                               reciprocal_space_cutoff,
-                    std::size_t                          particle_capacity,
-                    std::size_t                          threads)
+                 [](const libewald::PeriodicCell&           cell,
+                    const libewald::CoulombPotentialKernel& kernel,
+                    double                                  real_space_cutoff,
+                    double                                  reciprocal_space_cutoff,
+                    std::size_t                             particle_capacity,
+                    std::size_t                             threads)
                  {
                      return PreparedEwald(
                          cell,
@@ -885,12 +1058,12 @@ kernel result field. The position and source buffers may be strided.
              py::arg("particle_capacity"),
              py::arg("threads") = 0)
         .def(py::init(
-                 [](const libewald::PeriodicCell&       cell,
-                    const libewald::DipoleDipoleKernel& kernel,
-                    double                              real_space_cutoff,
-                    double                              reciprocal_space_cutoff,
-                    std::size_t                         particle_capacity,
-                    std::size_t                         threads)
+                 [](const libewald::PeriodicCell&      cell,
+                    const libewald::DipoleFieldKernel& kernel,
+                    double                             real_space_cutoff,
+                    double                             reciprocal_space_cutoff,
+                    std::size_t                        particle_capacity,
+                    std::size_t                        threads)
                  {
                      return PreparedEwald(
                          cell,
@@ -907,12 +1080,12 @@ kernel result field. The position and source buffers may be strided.
              py::arg("particle_capacity"),
              py::arg("threads") = 0)
         .def(py::init(
-                 [](const libewald::PeriodicCell& cell,
-                    const libewald::CoulombField& kernel,
-                    double                        real_space_cutoff,
-                    double                        reciprocal_space_cutoff,
-                    std::size_t                   particle_capacity,
-                    std::size_t                   threads)
+                 [](const libewald::PeriodicCell&          cell,
+                    const libewald::CoulombFieldKernel<0>& kernel,
+                    double                                 real_space_cutoff,
+                    double                                 reciprocal_space_cutoff,
+                    std::size_t                            particle_capacity,
+                    std::size_t                            threads)
                  {
                      return PreparedEwald(
                          cell,
@@ -951,12 +1124,12 @@ kernel result field. The position and source buffers may be strided.
              py::arg("particle_capacity"),
              py::arg("threads") = 0)
         .def(py::init(
-                 [](const libewald::PeriodicCell&               cell,
-                    const libewald::QuadrupoleQuadrupoleKernel& kernel,
-                    double                                      real_space_cutoff,
-                    double                                      reciprocal_space_cutoff,
-                    std::size_t                                 particle_capacity,
-                    std::size_t                                 threads)
+                 [](const libewald::PeriodicCell&                  cell,
+                    const libewald::QuadrupoleFieldGradientKernel& kernel,
+                    double                                         real_space_cutoff,
+                    double                                         reciprocal_space_cutoff,
+                    std::size_t                                    particle_capacity,
+                    std::size_t                                    threads)
                  {
                      return PreparedEwald(
                          cell,
@@ -988,29 +1161,42 @@ kernel result field. The position and source buffers may be strided.
             py::arg("neighbor_list")     = py::none())
         .def("update_cell", &PreparedEwald::update_cell, py::arg("cell"));
 
-    py::class_<libewald::CoulombChargeKernel>(
-        module, "CoulombChargeKernel", "Gaussian Ewald splitting for scalar charges.")
+    py::class_<libewald::CoulombPotentialKernel>(
+        module, "CoulombPotentialKernel", "Gaussian Ewald splitting for scalar charges.")
         .def(py::init(
                  [](double alpha)
                  {
                      validate_alpha(alpha);
-                     return libewald::CoulombChargeKernel(alpha);
+                     return libewald::CoulombPotentialKernel(alpha);
                  }),
              py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombChargeKernel::alpha);
+        .def_property_readonly("alpha", &libewald::CoulombPotentialKernel::alpha);
 
-    py::class_<libewald::DipoleDipoleKernel>(
-        module, "DipoleDipoleKernel", "Gaussian Ewald splitting for point dipoles.")
+    py::class_<libewald::DipoleFieldKernel>(
+        module, "DipoleFieldKernel", "Gaussian Ewald splitting for point dipoles.")
         .def(py::init(
                  [](double alpha)
                  {
                      validate_alpha(alpha);
-                     return libewald::DipoleDipoleKernel(alpha);
+                     return libewald::DipoleFieldKernel(alpha);
                  }),
              py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::DipoleDipoleKernel::alpha);
+        .def_property_readonly("alpha", &libewald::DipoleFieldKernel::alpha);
 
-    py::class_<libewald::CoulombField>(
+    py::class_<libewald::DipoleFieldGradientKernel>(
+        module,
+        "DipoleFieldGradientKernel",
+        "Gaussian Ewald splitting for the Cartesian gradient of a dipole field.")
+        .def(py::init(
+                 [](double alpha)
+                 {
+                     validate_alpha(alpha);
+                     return libewald::DipoleFieldGradientKernel(alpha);
+                 }),
+             py::arg("alpha"))
+        .def_property_readonly("alpha", &libewald::DipoleFieldGradientKernel::alpha);
+
+    py::class_<libewald::CoulombFieldKernel<0>>(
         module,
         "CoulombFieldKernel",
         "Gaussian Ewald splitting for the electric field generated by scalar charges.")
@@ -1018,10 +1204,10 @@ kernel result field. The position and source buffers may be strided.
                  [](double alpha)
                  {
                      validate_alpha(alpha);
-                     return libewald::CoulombField(alpha);
+                     return libewald::CoulombFieldKernel<0>(alpha);
                  }),
              py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombField::alpha);
+        .def_property_readonly("alpha", &libewald::CoulombFieldKernel<0>::alpha);
 
     py::class_<libewald::CoulombFieldGradientKernel>(
         module,
@@ -1036,16 +1222,18 @@ kernel result field. The position and source buffers may be strided.
              py::arg("alpha"))
         .def_property_readonly("alpha", &libewald::CoulombFieldGradientKernel::alpha);
 
-    py::class_<libewald::QuadrupoleQuadrupoleKernel>(
-        module, "QuadrupoleQuadrupoleKernel", "Gaussian Ewald splitting for Cartesian quadrupoles.")
+    py::class_<libewald::QuadrupoleFieldGradientKernel>(
+        module,
+        "QuadrupoleFieldGradientKernel",
+        "Gaussian Ewald splitting for Cartesian quadrupoles.")
         .def(py::init(
                  [](double alpha)
                  {
                      validate_alpha(alpha);
-                     return libewald::QuadrupoleQuadrupoleKernel(alpha);
+                     return libewald::QuadrupoleFieldGradientKernel(alpha);
                  }),
              py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::QuadrupoleQuadrupoleKernel::alpha);
+        .def_property_readonly("alpha", &libewald::QuadrupoleFieldGradientKernel::alpha);
 
     py::class_<libewald::YukawaChargeKernel>(
         module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
@@ -1128,15 +1316,15 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "ewald_sum",
-        [](const libewald::PeriodicCell&        cell,
-           const libewald::CoulombChargeKernel& kernel,
-           const py::buffer&                    positions,
-           const py::buffer&                    charges,
-           double                               real_space_cutoff,
-           double                               reciprocal_space_cutoff,
-           const py::object&                    neighbor_list)
+        [](const libewald::PeriodicCell&           cell,
+           const libewald::CoulombPotentialKernel& kernel,
+           const py::buffer&                       positions,
+           const py::buffer&                       charges,
+           double                                  real_space_cutoff,
+           double                                  reciprocal_space_cutoff,
+           const py::object&                       neighbor_list)
         {
-            const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+            const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
             return scalar_ewald_sum_from_buffers(cell,
                                                  kernel,
                                                  positions,
@@ -1189,14 +1377,14 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "ewald_sum",
-        [](const libewald::PeriodicCell&       cell,
-           const libewald::DipoleDipoleKernel& kernel,
-           const py::buffer&                   positions,
-           const py::buffer&                   dipoles,
-           double                              real_space_cutoff,
-           double                              reciprocal_space_cutoff,
-           const CoulombFieldZeroModeContext&  zero_mode_context,
-           const py::object&                   neighbor_list)
+        [](const libewald::PeriodicCell&      cell,
+           const libewald::DipoleFieldKernel& kernel,
+           const py::buffer&                  positions,
+           const py::buffer&                  dipoles,
+           double                             real_space_cutoff,
+           double                             reciprocal_space_cutoff,
+           const CoulombFieldZeroModeContext& zero_mode_context,
+           const py::object&                  neighbor_list)
         {
             // Keep each exported buffer acquired while the GIL is released and
             // the C++ views borrow its storage.
@@ -1231,14 +1419,14 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "ewald_sum",
-        [](const libewald::PeriodicCell&      cell,
-           const libewald::CoulombField&      kernel,
-           const py::buffer&                  positions,
-           const py::buffer&                  charges,
-           double                             real_space_cutoff,
-           double                             reciprocal_space_cutoff,
-           const CoulombFieldZeroModeContext& zero_mode_context,
-           const py::object&                  neighbor_list)
+        [](const libewald::PeriodicCell&          cell,
+           const libewald::CoulombFieldKernel<0>& kernel,
+           const py::buffer&                      positions,
+           const py::buffer&                      charges,
+           double                                 real_space_cutoff,
+           double                                 reciprocal_space_cutoff,
+           const CoulombFieldZeroModeContext&     zero_mode_context,
+           const py::object&                      neighbor_list)
         {
             const auto position_buffer = checked_buffer(positions, "positions");
             const auto charge_buffer   = checked_buffer(charges, "charges");
@@ -1268,6 +1456,46 @@ kernel result field. The position and source buffers may be strided.
         py::arg("zero_mode_context"),
         py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the Coulomb electric field and return shape ``(N, 3)``.)doc");
+
+    module.def(
+        "ewald_sum",
+        [](const libewald::PeriodicCell&              cell,
+           const libewald::DipoleFieldGradientKernel& kernel,
+           const py::buffer&                          positions,
+           const py::buffer&                          dipoles,
+           double                                     real_space_cutoff,
+           double                                     reciprocal_space_cutoff,
+           const CoulombFieldZeroModeContext&         zero_mode_context,
+           const py::object&                          neighbor_list)
+        {
+            const auto position_buffer = checked_buffer(positions, "positions");
+            const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
+            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+            const auto dipole_field    = vector_field_from_buffer(dipole_buffer, "dipoles");
+
+            libewald::TensorField<double, 3, 3> result;
+            {
+                py::gil_scoped_release release;
+                result = ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               dipole_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               zero_mode_context,
+                                               optional_neighbor_list(neighbor_list));
+            }
+            return matrix_field_to_numpy(result);
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("dipoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("zero_mode_context"),
+        py::arg("neighbor_list") = py::none(),
+        R"doc(Evaluate the dipole field gradient and return shape ``(N, 3, 3)``.)doc");
 
     module.def(
         "ewald_sum",
@@ -1310,20 +1538,20 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "ewald_sum",
-        [](const libewald::PeriodicCell&               cell,
-           const libewald::QuadrupoleQuadrupoleKernel& kernel,
-           const py::buffer&                           positions,
-           const py::buffer&                           quadrupoles,
-           double                                      real_space_cutoff,
-           double                                      reciprocal_space_cutoff,
-           const py::object&                           neighbor_list)
+        [](const libewald::PeriodicCell&                  cell,
+           const libewald::QuadrupoleFieldGradientKernel& kernel,
+           const py::buffer&                              positions,
+           const py::buffer&                              quadrupoles,
+           double                                         real_space_cutoff,
+           double                                         reciprocal_space_cutoff,
+           const py::object&                              neighbor_list)
         {
             const auto position_buffer   = checked_buffer(positions, "positions");
             const auto quadrupole_buffer = checked_buffer(quadrupoles, "quadrupoles");
             const auto position_field    = vector_field_from_buffer(position_buffer, "positions");
             const auto quadrupole_field =
                 matrix_field_from_buffer(quadrupole_buffer, "quadrupoles");
-            const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
+            const libewald::QuadrupoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
 
             libewald::TensorField<double, 3, 3> result;
             {
@@ -1351,18 +1579,18 @@ kernel result field. The position and source buffers may be strided.
 #ifdef LIBEWALD_HAS_FFTW
     module.def(
         "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&        cell,
-           const libewald::CoulombChargeKernel& kernel,
-           const py::buffer&                    positions,
-           const py::buffer&                    charges,
-           double                               real_space_cutoff,
-           double                               reciprocal_space_cutoff,
-           libewald::GridShape                  grid,
-           std::size_t                          spline_order,
-           std::size_t                          fft_threads,
-           const py::object&                    neighbor_list)
+        [](const libewald::PeriodicCell&           cell,
+           const libewald::CoulombPotentialKernel& kernel,
+           const py::buffer&                       positions,
+           const py::buffer&                       charges,
+           double                                  real_space_cutoff,
+           double                                  reciprocal_space_cutoff,
+           libewald::GridShape                     grid,
+           std::size_t                             spline_order,
+           std::size_t                             fft_threads,
+           const py::object&                       neighbor_list)
         {
-            const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+            const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
             return scalar_particle_mesh_ewald_sum_from_buffers(
                 cell,
                 kernel,
@@ -1432,17 +1660,17 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&       cell,
-           const libewald::DipoleDipoleKernel& kernel,
-           const py::buffer&                   positions,
-           const py::buffer&                   dipoles,
-           double                              real_space_cutoff,
-           double                              reciprocal_space_cutoff,
-           libewald::GridShape                 grid,
-           const CoulombFieldZeroModeContext&  zero_mode_context,
-           std::size_t                         spline_order,
-           std::size_t                         fft_threads,
-           const py::object&                   neighbor_list)
+        [](const libewald::PeriodicCell&      cell,
+           const libewald::DipoleFieldKernel& kernel,
+           const py::buffer&                  positions,
+           const py::buffer&                  dipoles,
+           double                             real_space_cutoff,
+           double                             reciprocal_space_cutoff,
+           libewald::GridShape                grid,
+           const CoulombFieldZeroModeContext& zero_mode_context,
+           std::size_t                        spline_order,
+           std::size_t                        fft_threads,
+           const py::object&                  neighbor_list)
         {
             return vector_particle_mesh_ewald_sum_from_buffers(
                 cell,
@@ -1473,17 +1701,17 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&      cell,
-           const libewald::CoulombField&      kernel,
-           const py::buffer&                  positions,
-           const py::buffer&                  charges,
-           double                             real_space_cutoff,
-           double                             reciprocal_space_cutoff,
-           libewald::GridShape                grid,
-           const CoulombFieldZeroModeContext& zero_mode_context,
-           std::size_t                        spline_order,
-           std::size_t                        fft_threads,
-           const py::object&                  neighbor_list)
+        [](const libewald::PeriodicCell&          cell,
+           const libewald::CoulombFieldKernel<0>& kernel,
+           const py::buffer&                      positions,
+           const py::buffer&                      charges,
+           double                                 real_space_cutoff,
+           double                                 reciprocal_space_cutoff,
+           libewald::GridShape                    grid,
+           const CoulombFieldZeroModeContext&     zero_mode_context,
+           std::size_t                            spline_order,
+           std::size_t                            fft_threads,
+           const py::object&                      neighbor_list)
         {
             return scalar_particle_mesh_ewald_sum_from_buffers(
                 cell,
@@ -1554,18 +1782,18 @@ kernel result field. The position and source buffers may be strided.
 
     module.def(
         "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&               cell,
-           const libewald::QuadrupoleQuadrupoleKernel& kernel,
-           const py::buffer&                           positions,
-           const py::buffer&                           quadrupoles,
-           double                                      real_space_cutoff,
-           double                                      reciprocal_space_cutoff,
-           libewald::GridShape                         grid,
-           std::size_t                                 spline_order,
-           std::size_t                                 fft_threads,
-           const py::object&                           neighbor_list)
+        [](const libewald::PeriodicCell&                  cell,
+           const libewald::QuadrupoleFieldGradientKernel& kernel,
+           const py::buffer&                              positions,
+           const py::buffer&                              quadrupoles,
+           double                                         real_space_cutoff,
+           double                                         reciprocal_space_cutoff,
+           libewald::GridShape                            grid,
+           std::size_t                                    spline_order,
+           std::size_t                                    fft_threads,
+           const py::object&                              neighbor_list)
         {
-            const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
+            const libewald::QuadrupoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
             return matrix_particle_mesh_ewald_sum_from_buffers(
                 cell,
                 kernel,

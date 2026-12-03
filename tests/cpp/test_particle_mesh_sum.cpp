@@ -2,8 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/coulomb_field.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/particle_mesh_sum.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <numbers>
@@ -47,10 +47,10 @@ static_assert(libewald::MeshInterpolation<UnitWindowTrilinearInterpolation>);
 
 TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particle_mesh]")
 {
-    const auto                          cell = mesh_test_cell();
-    const libewald::CoulombChargeKernel kernel(0.7);
-    const auto                          positions = grid_aligned_positions();
-    libewald::TensorField<double>       charges(3);
+    const auto                             cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                             positions = grid_aligned_positions();
+    libewald::TensorField<double>          charges(3);
     charges(0) = 1.0;
     charges(1) = -0.25;
     charges(2) = 0.75;
@@ -83,9 +83,9 @@ TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh
     {
         updated_lattice(axis, axis) = 4.0 * std::numbers::pi;
     }
-    const libewald::PeriodicCell        updated_cell(updated_lattice);
-    const libewald::CoulombChargeKernel kernel(0.7);
-    libewald::TensorField<double, 3>    positions(3);
+    const libewald::PeriodicCell           updated_cell(updated_lattice);
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    libewald::TensorField<double, 3>       positions(3);
     positions(1, 0) = 4.0 * std::numbers::pi / 5.0;
     positions(1, 1) = 8.0 * std::numbers::pi / 5.0;
     positions(2, 0) = 12.0 * std::numbers::pi / 5.0;
@@ -156,10 +156,10 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
 
 TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]")
 {
-    const auto                          cell = mesh_test_cell();
-    const libewald::CoulombChargeKernel kernel(0.7);
-    const auto                          positions = grid_aligned_positions();
-    libewald::TensorField<double>       charges(3);
+    const auto                             cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                             positions = grid_aligned_positions();
+    libewald::TensorField<double>          charges(3);
     charges(0) = 1.0;
     charges(1) = -0.25;
     charges(2) = 0.75;
@@ -188,8 +188,8 @@ TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]
 
 TEST_CASE("Particle-mesh plans reject a grid that aliases retained modes", "[particle_mesh]")
 {
-    const auto                          cell = mesh_test_cell();
-    const libewald::CoulombChargeKernel kernel(0.7);
+    const auto                             cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel kernel(0.7);
 
     REQUIRE_THROWS_AS(libewald::ParticleMeshPlan(cell,
                                                  kernel,

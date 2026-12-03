@@ -1,8 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <libewald/kernels/coulomb.hpp>
-#include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/real_space_sum.hpp>
 #include <stdexcept>
@@ -23,7 +23,7 @@ libewald::PeriodicCell cubic_cell(double side_length)
 
 TEST_CASE("Real-space sum accumulates Coulomb pair contributions", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombChargeKernel;
+    using Kernel      = libewald::CoulombPotentialKernel;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.7);
 
@@ -43,7 +43,7 @@ TEST_CASE("Real-space sum accumulates Coulomb pair contributions", "[real_space_
 
 TEST_CASE("Real-space sum excludes only the central self interaction", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombChargeKernel;
+    using Kernel      = libewald::CoulombPotentialKernel;
     const auto   cell = cubic_cell(2.0);
     const Kernel kernel(0.5);
 
@@ -58,7 +58,7 @@ TEST_CASE("Real-space sum excludes only the central self interaction", "[real_sp
 
 TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_space_sum]")
 {
-    using Kernel      = libewald::DipoleDipoleKernel;
+    using Kernel      = libewald::DipoleFieldKernel;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.6);
 
@@ -85,7 +85,7 @@ TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_s
 
 TEST_CASE("Real-space sum validates its input sizes and cutoff", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombChargeKernel;
+    using Kernel      = libewald::CoulombPotentialKernel;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.7);
 

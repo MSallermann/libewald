@@ -1,15 +1,15 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/kernels/coulomb.hpp>
-#include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
 #include <libewald/self_correction.hpp>
 #include <numbers>
 
 TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_correction]")
 {
-    constexpr double                    alpha = 0.7;
-    const libewald::CoulombChargeKernel kernel(alpha);
-    libewald::TensorField<double>       charges(2);
+    constexpr double                       alpha = 0.7;
+    const libewald::CoulombPotentialKernel kernel(alpha);
+    libewald::TensorField<double>          charges(2);
     charges(0) = 2.0;
     charges(1) = -3.0;
 
@@ -23,9 +23,9 @@ TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_corre
 
 TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]")
 {
-    constexpr double                   alpha = 0.8;
-    const libewald::DipoleDipoleKernel kernel(alpha);
-    double                             source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
+    constexpr double                  alpha = 0.8;
+    const libewald::DipoleFieldKernel kernel(alpha);
+    double                            source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 2, {4, 1});
 
     const auto   correction = libewald::self_correction(kernel, dipoles);
@@ -43,8 +43,8 @@ TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]
 
 TEST_CASE("Self correction preserves an empty field", "[self_correction]")
 {
-    const libewald::CoulombChargeKernel kernel(0.7);
-    const libewald::TensorField<double> charges;
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    const libewald::TensorField<double>    charges;
 
     const auto correction = libewald::self_correction(kernel, charges);
     REQUIRE(correction.empty());

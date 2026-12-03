@@ -2,7 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/ewald_sum.hpp>
-#include <libewald/kernels/coulomb.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/real_space_sum.hpp>
 #include <numbers>
@@ -39,8 +39,8 @@ class TwoParticleNeighbors
 
 TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor_list]")
 {
-    const auto                          cell = cubic_cell(10.0);
-    const libewald::CoulombChargeKernel kernel(0.7);
+    const auto                             cell = cubic_cell(10.0);
+    const libewald::CoulombPotentialKernel kernel(0.7);
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 1.0;
@@ -60,9 +60,9 @@ TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor
 
 TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]")
 {
-    const auto                          cell = cubic_cell(10.0);
-    const libewald::CoulombChargeKernel kernel(0.7);
-    libewald::TensorField<double, 3>    positions(2);
+    const auto                             cell = cubic_cell(10.0);
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    libewald::TensorField<double, 3>       positions(2);
     positions(1, 0) = 1.0;
 
     libewald::VerletNeighborList neighbors;
@@ -91,10 +91,10 @@ TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]
 
 TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[neighbor_list]")
 {
-    const auto                          cell = cubic_cell(2.0);
-    const libewald::CoulombChargeKernel kernel(0.5);
-    libewald::TensorField<double, 3>    positions(1);
-    libewald::TensorField<double>       charges(1);
+    const auto                             cell = cubic_cell(2.0);
+    const libewald::CoulombPotentialKernel kernel(0.5);
+    libewald::TensorField<double, 3>       positions(1);
+    libewald::TensorField<double>          charges(1);
     charges(0) = 1.0;
 
     libewald::VerletNeighborList neighbors;
@@ -110,9 +110,9 @@ TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[nei
 
 TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list]")
 {
-    const auto                          cell = cubic_cell(2.0 * std::numbers::pi);
-    const libewald::CoulombChargeKernel kernel(0.7);
-    constexpr libewald::EwaldCutoffs    cutoffs{
+    const auto                             cell = cubic_cell(2.0 * std::numbers::pi);
+    const libewald::CoulombPotentialKernel kernel(0.7);
+    constexpr libewald::EwaldCutoffs       cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
@@ -125,12 +125,12 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
 
     libewald::VerletNeighborList neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, libewald::OpenMPExecutor{2});
-    libewald::EwaldPlan                                         plan(cell, kernel, cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombChargeKernel>     workspace(2, 1);
-    libewald::TensorField<double>                               filtered(2);
-    libewald::TensorField<double>                               direct(2);
-    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
-    const libewald::AllPairsNeighborList                        all_pairs(positions.size());
+    libewald::EwaldPlan                                            plan(cell, kernel, cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel>     workspace(2, 1);
+    libewald::TensorField<double>                                  filtered(2);
+    libewald::TensorField<double>                                  direct(2);
+    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    const libewald::AllPairsNeighborList                           all_pairs(positions.size());
 
     libewald::ewald_sum_into(plan,
                              positions,

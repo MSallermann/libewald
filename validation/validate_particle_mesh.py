@@ -141,7 +141,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
     """Compare identical reciprocal cutoffs over meshes, orders, and translations."""
     positions, charges = make_configuration(args)
     cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
-    kernel = libewald.CoulombChargeKernel(args.alpha)
+    kernel = libewald.CoulombPotentialKernel(args.alpha)
 
     def direct_sum(points: np.ndarray) -> np.ndarray:
         return libewald.ewald_sum(
