@@ -8,15 +8,59 @@
 
 namespace
 {
-
-libewald::PeriodicCell reciprocal_unit_cell()
+libewald::PeriodicCell reciprocal_unit_cell(double side_length = 2.0 * std::numbers::pi)
 {
     libewald::PeriodicCell::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        lattice(axis, axis) = 2.0 * std::numbers::pi;
+        lattice(axis, axis) = side_length;
     }
     return libewald::PeriodicCell(lattice);
+}
+
+TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
+{
+    const auto                          initial_cell = reciprocal_unit_cell();
+    const auto                          updated_cell = reciprocal_unit_cell(4.0 * std::numbers::pi);
+    const libewald::CoulombChargeKernel kernel(0.7);
+    const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+    constexpr libewald::EwaldCutoffs                            cutoffs{
+        .real_space       = 2.0,
+        .reciprocal_space = 1.01,
+    };
+
+    libewald::TensorField<double, 3> positions(2);
+    positions(0, 0) = 0.4;
+    positions(1, 0) = 1.1;
+    libewald::TensorField<double> charges(2);
+    charges(0) = 1.0;
+    charges(1) = -1.0;
+
+    libewald::EwaldPlan plan(initial_cell, kernel, cutoffs);
+    plan.update_cell(updated_cell);
+
+    libewald::EwaldWorkspace<libewald::CoulombChargeKernel> workspace(2, 1);
+    libewald::TensorField<double>                           prepared_result(2);
+    libewald::ewald_sum_into(plan,
+                             positions,
+                             charges,
+                             prepared_result.view(),
+                             zero_mode_context,
+                             workspace,
+                             libewald::SerialExecutor{});
+    const auto rebuilt_result =
+        libewald::ewald_sum(updated_cell, kernel, positions, charges, cutoffs, zero_mode_context);
+
+    REQUIRE(plan.cell().volume() == Catch::Approx(updated_cell.volume()));
+    REQUIRE(plan.reciprocal_vectors().size() ==
+            libewald::reciprocal_space_vectors(updated_cell, cutoffs.reciprocal_space).size());
+    REQUIRE(plan.real_space_translations().size() ==
+            libewald::real_space_lattice_translations(updated_cell, cutoffs.real_space).size());
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(prepared_result(particle) ==
+                Catch::Approx(rebuilt_result(particle)).epsilon(2.0e-13));
+    }
 }
 
 }  // namespace

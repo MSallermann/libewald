@@ -90,6 +90,7 @@ template <detail::RealSpaceSummationKernel Kernel,
     using coordinate_type = typename Kernel::coordinate_type;
     using result_type     = typename Kernel::result_type;
     detail::field_for_tensor_t<result_type> results(positions.size());
+    const auto translations = real_space_lattice_translations(cell, cutoff);
 
     for (std::size_t target = 0; target < positions.size(); ++target)
     {
@@ -102,9 +103,10 @@ template <detail::RealSpaceSummationKernel Kernel,
                 displacement(axis) = positions[target](axis) - positions[source](axis);
             }
 
-            for_each_real_space_vector(
+            for_each_cached_real_space_vector(
                 cell,
                 displacement,
+                translations,
                 cutoff,
                 [&](const auto& image)
                 {

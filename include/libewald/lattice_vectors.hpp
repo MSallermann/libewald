@@ -153,6 +153,88 @@ inline void for_each_real_space_vector(const PeriodicCell&              cell,
 }
 
 /**
+ * @brief Generate candidate lattice translations for repeated real-space sums.
+ * @param cell Periodic cell defining the real-space lattice.
+ * @param cutoff Positive finite spherical real-space cutoff.
+ * @return Lattice translations that cover every image of a displacement whose
+ * centered fractional coordinates lie in ``[-1/2, 1/2)``. The caller must
+ * still apply the spherical cutoff to the translated displacement.
+ *
+ * The bounds are independent of the particle positions. Building them once
+ * avoids repeating the integer-bound calculation in every particle pair.
+ */
+[[nodiscard]] inline std::vector<PeriodicCell::vector_type> real_space_lattice_translations(
+    const PeriodicCell& cell, double cutoff)
+{
+    detail::validate_cutoff(cutoff);
+
+    std::array<std::int64_t, 3> lower{};
+    std::array<std::int64_t, 3> upper{};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        const auto&  inverse   = cell.inverse_lattice();
+        const double dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
+        const double radius    = cutoff * dual_norm;
+        // A centered fractional coordinate is in [-1/2, 1/2), so these are
+        // the union of all per-displacement bounds used by the direct path.
+        lower[axis] = detail::checked_ceil(-0.5 - radius);
+        upper[axis] = detail::checked_floor(0.5 + radius);
+    }
+
+    std::vector<PeriodicCell::vector_type> result;
+    for (std::int64_t index_0 = lower[0]; index_0 <= upper[0]; ++index_0)
+    {
+        for (std::int64_t index_1 = lower[1]; index_1 <= upper[1]; ++index_1)
+        {
+            for (std::int64_t index_2 = lower[2]; index_2 <= upper[2]; ++index_2)
+            {
+                result.push_back(
+                    detail::integer_combination(cell.lattice(), index_0, index_1, index_2));
+            }
+        }
+    }
+    return result;
+}
+
+/**
+ * @brief Visit real-space images using precomputed lattice translations.
+ * @tparam Callback Callable accepting a Cartesian image vector.
+ * @param cell Periodic cell defining the real-space lattice.
+ * @param displacement Cartesian pair displacement.
+ * @param translations Candidate translations from
+ * ``real_space_lattice_translations``.
+ * @param cutoff Positive finite spherical real-space cutoff.
+ * @param callback Invoked once for each vector inside the cutoff.
+ *
+ * This function is intended for prepared repeated evaluations. It performs
+ * the position-dependent centering once, then only tests translated vectors
+ * against the spherical cutoff.
+ */
+template <class Callback>
+inline void for_each_cached_real_space_vector(
+    const PeriodicCell&                           cell,
+    const PeriodicCell::vector_type&              displacement,
+    const std::vector<PeriodicCell::vector_type>& translations,
+    double                                        cutoff,
+    const Callback&                               callback)
+{
+    detail::validate_cutoff(cutoff);
+    const auto centered = detail::centered_displacement(cell, displacement);
+    for (const auto& translation : translations)
+    {
+        auto vector = centered;
+        for (std::size_t component = 0; component < 3; ++component)
+        {
+            vector(component) += translation(component);
+        }
+        if (detail::vector_norm(vector) <= cutoff)
+        {
+            callback(vector);
+        }
+    }
+}
+
+/**
  * @brief Generate periodic images of a pair displacement inside a cutoff.
  * @param cell Periodic cell defining the real-space lattice.
  * @param displacement Cartesian pair displacement; it need not already be wrapped.

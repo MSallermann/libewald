@@ -75,6 +75,49 @@ TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particl
     }
 }
 
+TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh]")
+{
+    const auto                          initial_cell = mesh_test_cell();
+    libewald::PeriodicCell::matrix_type updated_lattice;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        updated_lattice(axis, axis) = 4.0 * std::numbers::pi;
+    }
+    const libewald::PeriodicCell        updated_cell(updated_lattice);
+    const libewald::CoulombChargeKernel kernel(0.7);
+    libewald::TensorField<double, 3>    positions(3);
+    positions(1, 0) = 4.0 * std::numbers::pi / 5.0;
+    positions(1, 1) = 8.0 * std::numbers::pi / 5.0;
+    positions(2, 0) = 12.0 * std::numbers::pi / 5.0;
+    positions(2, 2) = 16.0 * std::numbers::pi / 5.0;
+    libewald::TensorField<double> charges(3);
+    charges(0) = 1.0;
+    charges(1) = -0.25;
+    charges(2) = 0.75;
+
+    constexpr double                cutoff = 1.01;
+    libewald::ParticleMeshPlan      plan(initial_cell,
+                                         kernel,
+                                         libewald::ParticleMeshParameters{
+                                             .grid                    = {.x = 5, .y = 5, .z = 5},
+                                             .reciprocal_space_cutoff = cutoff,
+                                         },
+                                         libewald::FftwBackend{},
+                                         UnitWindowTrilinearInterpolation{});
+    libewald::ParticleMeshWorkspace workspace(plan);
+    plan.update_cell(updated_cell);
+
+    libewald::TensorField<double> mesh(positions.size());
+    libewald::particle_mesh_reciprocal_sum_into(plan, positions, charges, mesh.view(), workspace);
+    const auto direct =
+        libewald::reciprocal_space_sum(updated_cell, kernel, positions, charges, cutoff);
+    REQUIRE(plan.cell().volume() == Catch::Approx(updated_cell.volume()));
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(mesh(particle) == Catch::Approx(direct(particle)).margin(1.0e-12));
+    }
+}
+
 TEST_CASE("Particle mesh accepts an independently replaceable interpolation policy",
           "[particle_mesh]")
 {

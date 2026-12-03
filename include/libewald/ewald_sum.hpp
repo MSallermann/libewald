@@ -17,6 +17,7 @@
 #include <libewald/tensor_field.hpp>
 #include <libewald/zero_mode.hpp>
 #include <stdexcept>
+#include <vector>
 
 namespace libewald
 {
@@ -66,6 +67,7 @@ template <class Kernel,
 void accumulate_real_space(const PeriodicCell&                                   cell,
                            const Kernel&                                         kernel,
                            double                                                cutoff,
+                           const std::vector<PeriodicCell::vector_type>&         translations,
                            const PositionField&                                  positions,
                            const SourceField&                                    sources,
                            field_view_for_tensor_t<typename Kernel::result_type> results,
@@ -95,9 +97,10 @@ void accumulate_real_space(const PeriodicCell&                                  
                     displacement(axis) = positions[target](axis) - positions[source](axis);
                 }
 
-                for_each_real_space_vector(
+                for_each_cached_real_space_vector(
                     cell,
                     displacement,
+                    translations,
                     cutoff,
                     [&](const auto& image)
                     {
@@ -295,6 +298,7 @@ void ewald_sum_into(const EwaldPlan<Kernel>&                                    
     detail::accumulate_real_space(plan.cell(),
                                   plan.kernel(),
                                   plan.real_space_cutoff(),
+                                  plan.real_space_translations(),
                                   positions,
                                   sources,
                                   results,

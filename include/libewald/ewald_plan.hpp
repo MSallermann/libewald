@@ -35,37 +35,45 @@ struct EwaldCutoffs
 };
 
 /**
- * @brief Immutable data shared by repeated Ewald evaluations.
+ * @brief Prepared data shared by repeated Ewald evaluations.
  * @tparam Kernel Analytical Ewald kernel type.
  *
  * Constructing a plan validates the cutoffs and generates the reciprocal
- * vectors once. Reuse the plan while the cell, kernel parameters, and cutoffs
- * remain unchanged.
+ * vectors and real-space lattice translations once. Reuse the plan while the
+ * kernel parameters and cutoffs remain unchanged; call ``update_cell`` when
+ * the simulation cell changes.
  */
 template <EwaldKernel Kernel>
 class EwaldPlan
 {
    public:
-    /// @brief Construct a plan and precompute its reciprocal vectors.
+    /// @brief Construct a plan and precompute its lattice-vector data.
     EwaldPlan(PeriodicCell cell, Kernel kernel, EwaldCutoffs cutoffs)
         : cell_(cell),
           kernel_(std::move(kernel)),
           real_space_cutoff_(cutoffs.real_space),
           reciprocal_space_cutoff_(cutoffs.reciprocal_space),
-          reciprocal_vectors_(reciprocal_space_vectors(cell_, reciprocal_space_cutoff_))
+          reciprocal_vectors_(reciprocal_space_vectors(cell_, reciprocal_space_cutoff_)),
+          real_space_translations_(real_space_lattice_translations(cell_, real_space_cutoff_))
     {
-        detail::validate_cutoff(real_space_cutoff_);
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            const auto&  inverse = cell_.inverse_lattice();
-            const double dual_norm =
-                std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
-            const double maximum_index = 0.5 + real_space_cutoff_ * dual_norm;
-            // A centered fractional displacement lies in [-1/2, 1/2), so
-            // these extreme bounds cover every pair evaluated in parallel.
-            static_cast<void>(detail::checked_ceil(maximum_index));
-            static_cast<void>(detail::checked_floor(-maximum_index));
-        }
+    }
+
+    /**
+     * @brief Replace the periodic cell and rebuild cell-dependent data.
+     * @param cell New periodic simulation cell.
+     *
+     * The kernel, cutoffs, and plan object remain unchanged. Reciprocal vectors
+     * and real-space translation candidates are regenerated for the new cell.
+     * Existing workspaces remain valid when their particle and worker
+     * capacities are unchanged.
+     */
+    void update_cell(PeriodicCell cell)
+    {
+        auto reciprocal_vectors      = reciprocal_space_vectors(cell, reciprocal_space_cutoff_);
+        auto real_space_translations = real_space_lattice_translations(cell, real_space_cutoff_);
+        cell_                        = std::move(cell);
+        reciprocal_vectors_          = std::move(reciprocal_vectors);
+        real_space_translations_     = std::move(real_space_translations);
     }
 
     /// @brief Return the periodic cell.
@@ -84,6 +92,12 @@ class EwaldPlan
     {
         return reciprocal_vectors_;
     }
+    /// @brief Return the precomputed candidate real-space lattice translations.
+    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& real_space_translations()
+        const noexcept
+    {
+        return real_space_translations_;
+    }
 
    private:
     PeriodicCell                           cell_;
@@ -91,6 +105,7 @@ class EwaldPlan
     double                                 real_space_cutoff_;
     double                                 reciprocal_space_cutoff_;
     std::vector<PeriodicCell::vector_type> reciprocal_vectors_;
+    std::vector<PeriodicCell::vector_type> real_space_translations_;
 };
 
 }  // namespace libewald

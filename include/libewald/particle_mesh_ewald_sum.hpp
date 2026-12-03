@@ -41,8 +41,9 @@ namespace libewald
  * @f]
  *
  * The reciprocal mesh evaluation overwrites ``results`` first. The real-space,
- * self, and zero-mode terms are then accumulated into it. No libewald-owned
- * storage is allocated or resized during the call.
+ * self, and zero-mode terms are then accumulated into it. The FFT workspace
+ * is not resized during the call; real-space lattice translations are built
+ * once from the supplied cutoff and reused for all particle pairs.
  */
 // clang-format currently produces an unreadable constrained function signature.
 // clang-format off
@@ -73,8 +74,16 @@ void particle_mesh_ewald_sum_into(
     }
 
     particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace, executor);
-    detail::accumulate_real_space(
-        plan.cell(), plan.kernel(), real_space_cutoff, positions, sources, results, executor);
+    const auto real_space_translations =
+        real_space_lattice_translations(plan.cell(), real_space_cutoff);
+    detail::accumulate_real_space(plan.cell(),
+                                  plan.kernel(),
+                                  real_space_cutoff,
+                                  real_space_translations,
+                                  positions,
+                                  sources,
+                                  results,
+                                  executor);
     detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
 }
 

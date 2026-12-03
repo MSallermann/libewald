@@ -53,7 +53,7 @@ inline void validate_grid_covers_cutoff(const PeriodicCell& cell,
 }  // namespace detail
 
 /**
- * @brief Immutable FFT particle-mesh plan for one cell and analytical kernel.
+ * @brief Prepared FFT particle-mesh plan for one cell and analytical kernel.
  * @tparam Kernel Kernel accepted by the direct reciprocal-space evaluator.
  * @tparam FftBackend Adapter satisfying ``HostFftBackend``.
  * @tparam Interpolation Particle assignment and interpolation policy.
@@ -94,9 +94,6 @@ class ParticleMeshPlan
           kernel_(std::move(kernel)),
           parameters_(parameters),
           point_count_(parameters.grid.point_count()),
-          reciprocal_operators_(point_count_),
-          reciprocal_corrections_(point_count_),
-          active_modes_(point_count_, false),
           interpolation_(std::move(interpolation)),
           fft_backend_(std::move(fft_backend)),
           forward_plan_(fft_backend_.make_plan(
@@ -104,46 +101,18 @@ class ParticleMeshPlan
           backward_plan_(fft_backend_.make_plan(
               parameters.grid, Kernel::result_type::size, FftDirection::backward))
     {
-        detail::validate_grid_covers_cutoff(
-            cell_, parameters_.grid, parameters_.reciprocal_space_cutoff);
-
-        for (std::size_t x = 0; x < parameters_.grid.x; ++x)
-        {
-            for (std::size_t y = 0; y < parameters_.grid.y; ++y)
-            {
-                for (std::size_t z = 0; z < parameters_.grid.z; ++z)
-                {
-                    const GridFrequency frequency =
-                        detail::grid_frequency(parameters_.grid, x, y, z);
-                    if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0)
-                    {
-                        continue;
-                    }
-
-                    const auto wavevector = detail::integer_combination(
-                        cell_.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
-                    if (detail::vector_norm(wavevector) > parameters_.reciprocal_space_cutoff)
-                    {
-                        continue;
-                    }
-
-                    const double window =
-                        interpolation_.fourier_window(frequency, parameters_.grid);
-                    const double correction = 1.0 / (window * window);
-                    if (!std::isfinite(window) || !std::isfinite(correction) || correction <= 0.0)
-                    {
-                        throw std::invalid_argument(
-                            "Mesh interpolation window is not invertible at an active mode");
-                    }
-
-                    const std::size_t point        = detail::grid_offset(parameters_.grid, x, y, z);
-                    reciprocal_operators_[point]   = kernel_.reciprocal_space(wavevector);
-                    reciprocal_corrections_[point] = correction;
-                    active_modes_[point]           = true;
-                }
-            }
-        }
+        rebuild_cell_dependent_data(cell_);
     }
+
+    /**
+     * @brief Replace the periodic cell and rebuild cell-dependent operators.
+     * @param cell New periodic simulation cell.
+     *
+     * The FFT plans, mesh shape, interpolation policy, and workspace buffers
+     * remain valid. Only reciprocal wavevectors and their analytical operators
+     * are regenerated.
+     */
+    void update_cell(PeriodicCell cell) { rebuild_cell_dependent_data(cell); }
 
     /** @brief Return the periodic simulation cell. */
     [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
@@ -184,6 +153,56 @@ class ParticleMeshPlan
     [[nodiscard]] const fft_plan_type& backward_plan() const noexcept { return backward_plan_; }
 
    private:
+    void rebuild_cell_dependent_data(const PeriodicCell& cell)
+    {
+        detail::validate_grid_covers_cutoff(
+            cell, parameters_.grid, parameters_.reciprocal_space_cutoff);
+
+        std::vector<reciprocal_operator_type> reciprocal_operators(point_count_);
+        std::vector<double>                   reciprocal_corrections(point_count_);
+        std::vector<bool>                     active_modes(point_count_, false);
+        for (std::size_t x = 0; x < parameters_.grid.x; ++x)
+        {
+            for (std::size_t y = 0; y < parameters_.grid.y; ++y)
+            {
+                for (std::size_t z = 0; z < parameters_.grid.z; ++z)
+                {
+                    const GridFrequency frequency =
+                        detail::grid_frequency(parameters_.grid, x, y, z);
+                    if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0)
+                    {
+                        continue;
+                    }
+
+                    const auto wavevector = detail::integer_combination(
+                        cell.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
+                    if (detail::vector_norm(wavevector) > parameters_.reciprocal_space_cutoff)
+                    {
+                        continue;
+                    }
+
+                    const double window =
+                        interpolation_.fourier_window(frequency, parameters_.grid);
+                    const double correction = 1.0 / (window * window);
+                    if (!std::isfinite(window) || !std::isfinite(correction) || correction <= 0.0)
+                    {
+                        throw std::invalid_argument(
+                            "Mesh interpolation window is not invertible at an active mode");
+                    }
+
+                    const std::size_t point       = detail::grid_offset(parameters_.grid, x, y, z);
+                    reciprocal_operators[point]   = kernel_.reciprocal_space(wavevector);
+                    reciprocal_corrections[point] = correction;
+                    active_modes[point]           = true;
+                }
+            }
+        }
+        cell_                   = cell;
+        reciprocal_operators_   = std::move(reciprocal_operators);
+        reciprocal_corrections_ = std::move(reciprocal_corrections);
+        active_modes_           = std::move(active_modes);
+    }
+
     PeriodicCell                          cell_;
     Kernel                                kernel_;
     ParticleMeshParameters                parameters_;
