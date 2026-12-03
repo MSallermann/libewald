@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/dipole_field.hpp>
@@ -109,6 +110,38 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
                         Catch::Approx(direct(particle, row, column)).margin(1.0e-12));
             }
         }
+    }
+}
+
+TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]")
+{
+    const auto                          cell = mesh_test_cell();
+    const libewald::CoulombChargeKernel kernel(0.7);
+    const auto                          positions = grid_aligned_positions();
+    libewald::TensorField<double>       charges(3);
+    charges(0) = 1.0;
+    charges(1) = -0.25;
+    charges(2) = 0.75;
+
+    constexpr double                 cutoff = 1.01;
+    const libewald::ParticleMeshPlan plan(cell,
+                                          kernel,
+                                          libewald::ParticleMeshParameters{
+                                              .grid                    = {.x = 5, .y = 5, .z = 5},
+                                              .reciprocal_space_cutoff = cutoff,
+                                          },
+                                          libewald::FftwBackend{},
+                                          libewald::CubicBSplineMeshInterpolation{});
+
+    const auto        shape  = plan.parameters().grid;
+    const double      window = plan.interpolation().fourier_window({.x = 1, .y = 0, .z = 0}, shape);
+    const std::size_t mode   = shape.y * shape.z;
+    REQUIRE(plan.reciprocal_correction(mode) == Catch::Approx(1.0 / (window * window)));
+
+    const auto result = libewald::particle_mesh_reciprocal_sum(plan, positions, charges);
+    for (std::size_t particle = 0; particle < result.size(); ++particle)
+    {
+        REQUIRE(std::isfinite(result(particle)));
     }
 }
 

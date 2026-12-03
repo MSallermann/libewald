@@ -98,3 +98,89 @@ TEST_CASE("Trilinear interpolation reports its Fourier assignment window", "[mes
 
     REQUIRE(window == Catch::Approx(sinc * sinc));
 }
+
+TEST_CASE("Second-order B-spline interpolation equals trilinear interpolation",
+          "[mesh_interpolation]")
+{
+    const auto                       cell = unit_cell();
+    constexpr libewald::GridShape    shape{.x = 5, .y = 6, .z = 7};
+    libewald::TensorField<double, 3> positions(1);
+    positions(0, 0) = 0.13;
+    positions(0, 1) = 0.42;
+    positions(0, 2) = 0.77;
+    libewald::TensorField<double> sources(1);
+    sources(0) = 2.5;
+    TestMeshBuffer trilinear_mesh(shape.point_count());
+    TestMeshBuffer spline_mesh(shape.point_count());
+
+    libewald::scatter_to_mesh(
+        libewald::TrilinearMeshInterpolation{}, cell, shape, positions, sources, trilinear_mesh);
+    libewald::scatter_to_mesh(
+        libewald::BSplineMeshInterpolation<2>{}, cell, shape, positions, sources, spline_mesh);
+
+    for (std::size_t point = 0; point < shape.point_count(); ++point)
+    {
+        REQUIRE(spline_mesh.real(point) == Catch::Approx(trilinear_mesh.real(point)));
+    }
+}
+
+TEST_CASE("Cubic B-spline interpolation uses centered periodic weights", "[mesh_interpolation]")
+{
+    const auto                       cell = unit_cell();
+    constexpr libewald::GridShape    shape{.x = 8, .y = 8, .z = 8};
+    libewald::TensorField<double, 3> positions(1);
+    libewald::TensorField<double>    sources(1);
+    sources(0) = 216.0;
+    TestMeshBuffer mesh(shape.point_count());
+
+    libewald::scatter_to_mesh(
+        libewald::CubicBSplineMeshInterpolation{}, cell, shape, positions, sources, mesh);
+
+    double total = 0.0;
+    for (std::size_t point = 0; point < mesh.size(); ++point)
+    {
+        total += mesh.real(point);
+    }
+    REQUIRE(total == Catch::Approx(sources(0)));
+    REQUIRE(mesh.real(0) == Catch::Approx(64.0));
+    REQUIRE(mesh.real((7 * shape.y) * shape.z) == Catch::Approx(16.0));
+    REQUIRE(mesh.real((7 * shape.y + 7) * shape.z + 7) == Catch::Approx(1.0));
+}
+
+TEST_CASE("Cubic B-spline interpolation reports its Fourier assignment window",
+          "[mesh_interpolation]")
+{
+    constexpr libewald::GridShape shape{.x = 7, .y = 8, .z = 9};
+    const double                  argument = std::numbers::pi / static_cast<double>(shape.x);
+    const double                  sinc     = std::sin(argument) / argument;
+
+    const double window =
+        libewald::CubicBSplineMeshInterpolation{}.fourier_window({.x = 1, .y = 0, .z = 0}, shape);
+
+    REQUIRE(window == Catch::Approx(sinc * sinc * sinc * sinc));
+}
+
+TEST_CASE("Cubic B-spline gather preserves a constant mesh", "[mesh_interpolation]")
+{
+    const auto                       cell = unit_cell();
+    constexpr libewald::GridShape    shape{.x = 5, .y = 6, .z = 7};
+    libewald::TensorField<double, 3> positions(2);
+    positions(0, 0) = 0.13;
+    positions(0, 1) = 0.42;
+    positions(0, 2) = 0.77;
+    positions(1, 0) = -0.02;
+    positions(1, 1) = 1.31;
+    positions(1, 2) = 2.54;
+    TestMeshBuffer mesh(shape.point_count());
+    for (std::size_t point = 0; point < mesh.size(); ++point)
+    {
+        mesh.real(point) = 3.25;
+    }
+    libewald::TensorField<double> results(positions.size());
+
+    libewald::gather_from_mesh(
+        libewald::CubicBSplineMeshInterpolation{}, cell, shape, positions, mesh, results);
+
+    REQUIRE(results(0) == Catch::Approx(3.25));
+    REQUIRE(results(1) == Catch::Approx(3.25));
+}
