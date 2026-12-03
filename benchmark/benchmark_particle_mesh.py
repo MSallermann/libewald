@@ -30,15 +30,15 @@ def parse_arguments() -> argparse.Namespace:
         "--particle-counts",
         type=int,
         nargs="+",
-        default=[32, 64, 128],
+        default=[32, 64, 128, 256, 512, 1024],
         help="particle counts to benchmark",
     )
     parser.add_argument(
-        "--mesh-sizes",
-        type=int,
+        "--mesh-multipliers",
+        type=float,
         nargs="+",
-        default=[16, 24, 32],
-        help="cubic mesh sizes",
+        default=[2.0, 3.0, 4.0],
+        help="multipliers of the per-cell Nyquist-minimum mesh",
     )
     parser.add_argument(
         "--spline-orders",
@@ -98,8 +98,8 @@ def parse_arguments() -> argparse.Namespace:
 
     if any(count < 2 for count in args.particle_counts):
         parser.error("particle counts must be at least 2")
-    if any(size < 2 for size in args.mesh_sizes):
-        parser.error("mesh sizes must be at least 2")
+    if any(not np.isfinite(multiplier) or multiplier < 1.0 for multiplier in args.mesh_multipliers):
+        parser.error("mesh multipliers must be finite and at least 1")
     if any(order < 1 or order > 8 for order in args.spline_orders):
         parser.error("spline orders must be between 1 and 8")
     if args.repeats < 1 or args.warmups < 0:
@@ -117,18 +117,13 @@ def parse_arguments() -> argparse.Namespace:
         if not np.isfinite(getattr(args, name)) or getattr(args, name) <= 0.0:
             parser.error(f"--{name.replace('_', '-')} must be positive and finite")
     args.particle_counts = sorted(set(args.particle_counts))
-    args.mesh_sizes = sorted(set(args.mesh_sizes))
+    args.mesh_multipliers = sorted(set(args.mesh_multipliers))
     args.spline_orders = sorted(set(args.spline_orders))
 
     reference_count = min(args.particle_counts)
     largest_cell_length = args.cell_length * (
         max(args.particle_counts) / reference_count
     ) ** (1.0 / 3.0)
-    nyquist = np.pi * min(args.mesh_sizes) / largest_cell_length
-    if args.reciprocal_cutoff >= nyquist:
-        parser.error(
-            f"reciprocal cutoff must be below the smallest grid's Nyquist limit ({nyquist:g})"
-        )
     if args.reciprocal_cutoff < 2.0 * np.pi / largest_cell_length:
         parser.error("reciprocal cutoff must include at least the first nonzero mode")
     return args
@@ -174,6 +169,15 @@ def time_call(function, warmups: int, repeats: int) -> tuple[float, float]:
     return float(np.median(samples)), float(np.min(samples))
 
 
+def scaled_grid(minimum_grid, multiplier: float, libewald):
+    """Scale each Nyquist-minimum mesh extent for one benchmark case."""
+    import math
+
+    return libewald.GridShape(
+        *(max(2, math.ceil(multiplier * extent)) for extent in (minimum_grid.x, minimum_grid.y, minimum_grid.z))
+    )
+
+
 def write_plot(rows: list[dict[str, object]], output: Path) -> None:
     """Write runtime and speedup panels grouped by mesh size."""
     import numpy as np
@@ -197,7 +201,7 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
         for row in rows
         if row["method"] in {"particle_mesh", "particle_mesh_prepared"}
     ]
-    mesh_sizes = sorted({int(row["mesh_size"]) for row in mesh_rows})
+    mesh_multipliers = sorted({float(row["mesh_multiplier"]) for row in mesh_rows})
     spline_orders = sorted({int(row["spline_order"]) for row in mesh_rows})
     direct = {
         int(row["particles"]): float(row["median_seconds"])
@@ -207,7 +211,7 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
     mesh = {
         (
             row["method"],
-            int(row["mesh_size"]),
+            float(row["mesh_multiplier"]),
             int(row["spline_order"]),
             int(row["particles"]),
         ): row
@@ -216,9 +220,9 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
 
     figure, axes = plt.subplots(
         2,
-        len(mesh_sizes),
+        len(mesh_multipliers),
         squeeze=False,
-        figsize=(5.0 * len(mesh_sizes), 8.0),
+        figsize=(5.0 * len(mesh_multipliers), 8.0),
         sharex="col",
         constrained_layout=True,
     )
@@ -226,7 +230,7 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
         np.linspace(0.15, 0.85, max(len(spline_orders), 1))
     )
 
-    for column, mesh_size in enumerate(mesh_sizes):
+    for column, mesh_multiplier in enumerate(mesh_multipliers):
         runtime_axis = axes[0, column]
         speedup_axis = axes[1, column]
         direct_values = [direct[count] for count in particle_counts]
@@ -242,7 +246,7 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
                 ("particle_mesh", "-", "prepared"),
             ):
                 selected = [
-                    mesh[(method, mesh_size, order, count)] for count in particle_counts
+                    mesh[(method, mesh_multiplier, order, count)] for count in particle_counts
                 ]
                 runtime_axis.plot(
                     particle_counts,
@@ -261,7 +265,7 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
                     label=f"order {order} ({label})",
                 )
 
-        runtime_axis.set_title(f"{mesh_size}³ mesh")
+        runtime_axis.set_title(f"{mesh_multiplier:g}× Nyquist-minimum mesh")
         runtime_axis.set_yscale("log")
         runtime_axis.set_ylabel("median runtime [s]")
         runtime_axis.grid(True, which="both", alpha=0.25)
@@ -343,6 +347,7 @@ def main() -> None:
             "method": "direct",
             "particles": count,
             "mesh_size": "",
+            "mesh_multiplier": "",
             "spline_order": "",
             "median_seconds": direct_median,
             "minimum_seconds": direct_minimum,
@@ -356,8 +361,9 @@ def main() -> None:
             flush=True,
         )
 
-        for size in args.mesh_sizes:
-            grid = libewald.GridShape(size, size, size)
+        minimum_grid = libewald.minimum_particle_mesh_grid(cell, args.reciprocal_cutoff)
+        for multiplier in args.mesh_multipliers:
+            grid = scaled_grid(minimum_grid, multiplier, libewald)
             for order in args.spline_orders:
 
                 prepared = libewald.PreparedParticleMesh(
@@ -386,7 +392,8 @@ def main() -> None:
                     {
                         "method": "particle_mesh",
                         "particles": count,
-                        "mesh_size": size,
+                        "mesh_size": grid.x,
+                        "mesh_multiplier": multiplier,
                         "spline_order": order,
                         "median_seconds": median,
                         "minimum_seconds": minimum,
@@ -395,7 +402,7 @@ def main() -> None:
                     }
                 )
                 print(
-                    f" particle_mesh {count:9d} {size:5d} {order:7d}"
+                    f" particle_mesh {count:9d} {grid.x:5d} {order:7d}"
                     f"   {median:11.5e}  {minimum:11.5e}  {speedup:16.3f}",
                     flush=True,
                 )
@@ -408,6 +415,7 @@ def main() -> None:
                 "method",
                 "particles",
                 "mesh_size",
+                "mesh_multiplier",
                 "spline_order",
                 "median_seconds",
                 "minimum_seconds",

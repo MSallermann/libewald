@@ -57,7 +57,15 @@ def write_plot(input_path: Path, output_path: Path) -> None:
         raise ValueError("benchmark CSV must contain direct and particle_mesh rows")
 
     particle_counts = sorted({int(row["particles"]) for row in direct_rows})
-    mesh_sizes = sorted({int(row["mesh_size"]) for row in mesh_rows})
+    has_multipliers = all(
+        row.get("mesh_multiplier", "") not in {"", None} for row in mesh_rows
+    )
+    mesh_keys = sorted(
+        {
+            float(row["mesh_multiplier"] if has_multipliers else row["mesh_size"])
+            for row in mesh_rows
+        }
+    )
     spline_orders = sorted({int(row["spline_order"]) for row in mesh_rows})
     direct = {
         int(row["particles"]): float(row["median_seconds"]) for row in direct_rows
@@ -65,7 +73,7 @@ def write_plot(input_path: Path, output_path: Path) -> None:
     mesh = {
         (
             row["method"],
-            int(row["mesh_size"]),
+            float(row["mesh_multiplier"] if has_multipliers else row["mesh_size"]),
             int(row["spline_order"]),
             int(row["particles"]),
         ): row
@@ -77,9 +85,9 @@ def write_plot(input_path: Path, output_path: Path) -> None:
 
     figure, axes = plt.subplots(
         2,
-        len(mesh_sizes),
+        len(mesh_keys),
         squeeze=False,
-        figsize=(5.0 * len(mesh_sizes), 8.0),
+        figsize=(5.0 * len(mesh_keys), 8.0),
         sharex="col",
         constrained_layout=True,
     )
@@ -87,7 +95,7 @@ def write_plot(input_path: Path, output_path: Path) -> None:
         np.linspace(0.15, 0.85, max(len(spline_orders), 1))
     )
 
-    for column, mesh_size in enumerate(mesh_sizes):
+    for column, mesh_key in enumerate(mesh_keys):
         runtime_axis = axes[0, column]
         speedup_axis = axes[1, column]
         runtime_axis.plot(
@@ -100,7 +108,7 @@ def write_plot(input_path: Path, output_path: Path) -> None:
         for color, order in zip(colors, spline_orders):
             for method, linestyle, label in methods:
                 selected = [
-                    mesh[(method, mesh_size, order, count)] for count in particle_counts
+                    mesh[(method, mesh_key, order, count)] for count in particle_counts
                 ]
                 runtime_axis.plot(
                     particle_counts,
@@ -119,7 +127,12 @@ def write_plot(input_path: Path, output_path: Path) -> None:
                     label=f"order {order} ({label})",
                 )
 
-        runtime_axis.set_title(f"{mesh_size}³ mesh")
+        title = (
+            f"{mesh_key:g}× Nyquist-minimum mesh"
+            if has_multipliers
+            else f"{int(mesh_key)}³ mesh"
+        )
+        runtime_axis.set_title(title)
         runtime_axis.set_yscale("log")
         runtime_axis.set_ylabel("median runtime [s]")
         runtime_axis.grid(True, which="both", alpha=0.25)

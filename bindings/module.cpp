@@ -1222,6 +1222,13 @@ The columns of ``lattice`` are the real-space lattice vectors.
         .def_readonly("z", &libewald::GridShape::z)
         .def_property_readonly("point_count", &libewald::GridShape::point_count);
 
+    module.def(
+        "minimum_particle_mesh_grid",
+        &libewald::minimum_particle_mesh_grid,
+        py::arg("cell"),
+        py::arg("reciprocal_space_cutoff"),
+        R"doc(Return the smallest Nyquist-safe particle-mesh grid for a cell and cutoff.)doc");
+
     py::class_<libewald::VerletNeighborList>(
         module,
         "VerletNeighborList",

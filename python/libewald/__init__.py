@@ -23,6 +23,7 @@ from ._core import (
     ewald_sum,
     hello,
     particle_mesh_ewald_sum,
+    minimum_particle_mesh_grid,
 )
 
 __all__ = [
@@ -48,4 +49,5 @@ __all__ = [
     "ewald_sum",
     "hello",
     "particle_mesh_ewald_sum",
+    "minimum_particle_mesh_grid",
 ]

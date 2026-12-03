@@ -200,3 +200,19 @@ TEST_CASE("Particle-mesh plans reject a grid that aliases retained modes", "[par
                                                  libewald::FftwBackend{}),
                       std::invalid_argument);
 }
+
+TEST_CASE("Particle-mesh grid helper returns Nyquist-safe extents", "[particle_mesh]")
+{
+    libewald::PeriodicCell::matrix_type lattice;
+    lattice(0, 0) = 2.0 * std::numbers::pi;
+    lattice(1, 1) = 4.0 * std::numbers::pi;
+    lattice(2, 2) = 6.0 * std::numbers::pi;
+    const libewald::PeriodicCell cell(lattice);
+
+    const auto grid = libewald::minimum_particle_mesh_grid(cell, 1.01);
+    REQUIRE(grid == (libewald::GridShape{.x = 3, .y = 5, .z = 7}));
+
+    const auto zero_mode_only = libewald::minimum_particle_mesh_grid(cell, 0.01);
+    REQUIRE(zero_mode_only == (libewald::GridShape{.x = 2, .y = 2, .z = 2}));
+    REQUIRE_THROWS_AS(libewald::minimum_particle_mesh_grid(cell, 0.0), std::invalid_argument);
+}

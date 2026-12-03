@@ -5,8 +5,10 @@
  * @brief FFT-accelerated particle-mesh reciprocal Ewald summation.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <libewald/execution.hpp>
 #include <libewald/fft.hpp>
 #include <libewald/lattice_vectors.hpp>
@@ -14,6 +16,7 @@
 #include <libewald/periodic_cell.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <libewald/tensor_field.hpp>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -28,22 +31,68 @@ struct ParticleMeshParameters
     double    reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
 };
 
+/**
+ * @brief Return the smallest Nyquist-safe mesh for a reciprocal cutoff.
+ * @param cell Periodic simulation cell.
+ * @param reciprocal_space_cutoff Positive reciprocal-space cutoff.
+ * @return Mesh extents that can represent every retained reciprocal mode
+ *         without aliasing.
+ * @throws std::invalid_argument If the cutoff is not positive and finite.
+ * @throws std::length_error If a required mesh extent cannot be represented.
+ *
+ * The returned extents use the conservative per-axis bound
+ * ``|n_i| <= |a_i| cutoff / (2 pi)``, where ``a_i`` is a real-space lattice
+ * vector. They are the minimum odd extents satisfying the bound, except that
+ * an extent of two is returned when only the zero frequency is required.
+ * Production calculations should generally use a larger mesh to reduce
+ * interpolation and reciprocal-space truncation error.
+ */
+[[nodiscard]] inline GridShape minimum_particle_mesh_grid(const PeriodicCell& cell,
+                                                          double reciprocal_space_cutoff)
+{
+    detail::validate_cutoff(reciprocal_space_cutoff);
+    GridShape result{};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        const auto&  lattice = cell.lattice();
+        const double lattice_vector_norm =
+            std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
+        const auto required_frequency = detail::checked_floor(
+            lattice_vector_norm * reciprocal_space_cutoff / (2.0 * std::numbers::pi));
+        const auto maximum_extent = std::numeric_limits<std::size_t>::max();
+        if (required_frequency < 0 || static_cast<std::uintmax_t>(required_frequency) >
+                                          (static_cast<std::uintmax_t>(maximum_extent) - 1U) / 2U)
+        {
+            throw std::length_error("Required FFT grid extent exceeds size_t");
+        }
+        const std::size_t extent         = 2U * static_cast<std::size_t>(required_frequency) + 1U;
+        const std::size_t minimum_extent = 2U;
+        if (axis == 0)
+        {
+            result.x = std::max(extent, minimum_extent);
+        }
+        else if (axis == 1)
+        {
+            result.y = std::max(extent, minimum_extent);
+        }
+        else
+        {
+            result.z = std::max(extent, minimum_extent);
+        }
+    }
+    return result;
+}
+
 namespace detail
 {
 inline void validate_grid_covers_cutoff(const PeriodicCell& cell,
                                         const GridShape&    shape,
                                         double              cutoff)
 {
-    validate_cutoff(cutoff);
+    const auto minimum_grid = minimum_particle_mesh_grid(cell, cutoff);
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        const auto&  lattice = cell.lattice();
-        const double lattice_vector_norm =
-            std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
-        const auto required_frequency =
-            checked_floor(lattice_vector_norm * cutoff / (2.0 * std::numbers::pi));
-        const std::size_t available_frequency = (grid_extent(shape, axis) - 1) / 2;
-        if (required_frequency > static_cast<std::int64_t>(available_frequency))
+        if (grid_extent(shape, axis) < grid_extent(minimum_grid, axis))
         {
             throw std::invalid_argument("FFT grid is too small for the reciprocal cutoff");
         }

@@ -26,7 +26,7 @@
 #include <libewald/neighbor_list.hpp>
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <libewald/tensor_field.hpp>
-#include <numbers>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <ranges>
@@ -42,7 +42,7 @@ using Clock = std::chrono::steady_clock;
 struct Options
 {
     std::vector<std::size_t> particle_counts{32, 64, 128};
-    std::vector<std::size_t> mesh_sizes{16, 24, 32};
+    std::vector<double>      mesh_multipliers{2.0, 3.0, 4.0};
     std::vector<std::size_t> spline_orders{2, 4, 6};
     std::size_t              repeats            = 3;
     std::size_t              warmups            = 1;
@@ -68,6 +68,7 @@ struct Row
     std::string method;
     std::size_t particles         = 0;
     std::size_t mesh_size         = 0;
+    double      mesh_multiplier   = 0.0;
     std::size_t spline_order      = 0;
     double      median_seconds    = 0.0;
     double      minimum_seconds   = 0.0;
@@ -81,7 +82,8 @@ struct Row
 
 Options:
   --particle-counts LIST    Comma-separated counts (default: 32,64,128)
-  --mesh-sizes LIST         Comma-separated cubic mesh sizes (default: 16,24,32)
+  --mesh-multipliers LIST   Comma-separated multiples of the per-cell Nyquist-minimum mesh
+                            (default: 2,3,4)
   --spline-orders LIST      Comma-separated B-spline orders (default: 2,4,6)
   --repeats N               Timed evaluations per case (default: 3)
   --warmups N               Untimed evaluations per case (default: 1)
@@ -148,6 +150,28 @@ template <class Integer>
     return values;
 }
 
+[[nodiscard]] std::vector<double> parse_double_list(std::string_view text, std::string_view option)
+{
+    std::vector<double> values;
+    std::size_t         begin = 0;
+    while (begin < text.size())
+    {
+        const std::size_t separator = text.find(',', begin);
+        const std::size_t end       = separator == std::string_view::npos ? text.size() : separator;
+        if (end == begin)
+        {
+            throw std::invalid_argument("empty value in " + std::string(option));
+        }
+        values.push_back(parse_double(text.substr(begin, end - begin), option));
+        begin = separator == std::string_view::npos ? text.size() : separator + 1;
+    }
+    if (values.empty())
+    {
+        throw std::invalid_argument("empty value for " + std::string(option));
+    }
+    return values;
+}
+
 [[nodiscard]] std::string next_argument(int argc, char** argv, int& index)
 {
     if (index + 1 >= argc)
@@ -173,10 +197,10 @@ template <class Integer>
             options.particle_counts =
                 parse_list<std::size_t>(next_argument(argc, argv, index), argument);
         }
-        else if (argument == "--mesh-sizes")
+        else if (argument == "--mesh-multipliers")
         {
-            options.mesh_sizes =
-                parse_list<std::size_t>(next_argument(argc, argv, index), argument);
+            options.mesh_multipliers =
+                parse_double_list(next_argument(argc, argv, index), argument);
         }
         else if (argument == "--spline-orders")
         {
@@ -248,10 +272,11 @@ template <class Integer>
     {
         throw std::invalid_argument("particle counts must be at least 2");
     }
-    if (options.mesh_sizes.empty() ||
-        std::ranges::any_of(options.mesh_sizes, [](std::size_t size) { return size < 2; }))
+    if (options.mesh_multipliers.empty() ||
+        std::ranges::any_of(options.mesh_multipliers,
+                            [](double multiplier) { return multiplier < 1.0; }))
     {
-        throw std::invalid_argument("mesh sizes must be at least 2");
+        throw std::invalid_argument("mesh multipliers must be at least 1");
     }
     if (options.spline_orders.empty() ||
         std::ranges::any_of(options.spline_orders,
@@ -269,20 +294,25 @@ template <class Integer>
     validate_positive(options.real_cutoff, "real cutoff");
     validate_positive(options.reciprocal_cutoff, "reciprocal cutoff");
     validate_positive(options.neighbor_skin, "neighbor skin");
-    const std::size_t reference_count = *std::ranges::min_element(options.particle_counts);
-    const std::size_t largest_count   = *std::ranges::max_element(options.particle_counts);
-    const double      largest_cell_length =
-        options.cell_length *
-        std::cbrt(static_cast<double>(largest_count) / static_cast<double>(reference_count));
-    const double nyquist = std::numbers::pi *
-                           static_cast<double>(*std::ranges::min_element(options.mesh_sizes)) /
-                           largest_cell_length;
-    if (options.reciprocal_cutoff >= nyquist)
-    {
-        throw std::invalid_argument(
-            "reciprocal cutoff must be below the smallest grid's Nyquist limit");
-    }
     return options;
+}
+
+[[nodiscard]] libewald::GridShape scaled_grid(const libewald::GridShape& minimum_grid,
+                                              double                     multiplier)
+{
+    const auto scale_extent = [multiplier](std::size_t extent)
+    {
+        const double scaled = std::ceil(multiplier * static_cast<double>(extent));
+        if (!std::isfinite(scaled) ||
+            scaled > static_cast<double>(std::numeric_limits<std::size_t>::max()))
+        {
+            throw std::length_error("Scaled FFT grid extent exceeds size_t");
+        }
+        return std::max<std::size_t>(2, static_cast<std::size_t>(scaled));
+    };
+    return {.x = scale_extent(minimum_grid.x),
+            .y = scale_extent(minimum_grid.y),
+            .z = scale_extent(minimum_grid.z)};
 }
 
 [[nodiscard]] libewald::TensorField<double, 3> make_positions(std::size_t   count,
@@ -395,7 +425,8 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
                             const libewald::TensorField<double, 3>& positions,
                             const libewald::TensorField<double>&    charges,
                             const libewald::VerletNeighborList&     neighbors,
-                            std::size_t                             mesh_size,
+                            const libewald::GridShape&              grid,
+                            double                                  mesh_multiplier,
                             std::size_t                             warmups,
                             std::size_t                             repeats,
                             const libewald::OpenMPExecutor&         executor,
@@ -409,7 +440,6 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
                                                       libewald::FftwBackend,
                                                       Interpolation>;
 
-    const libewald::GridShape     grid{mesh_size, mesh_size, mesh_size};
     const Plan                    plan(cell,
                                        kernel,
                                        libewald::ParticleMeshParameters{
@@ -445,7 +475,8 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
     return Row{
         .method            = "particle_mesh",
         .particles         = positions.size(),
-        .mesh_size         = mesh_size,
+        .mesh_size         = grid.x,
+        .mesh_multiplier   = mesh_multiplier,
         .spline_order      = Order,
         .median_seconds    = timing.median,
         .minimum_seconds   = timing.minimum,
@@ -495,20 +526,21 @@ void write_csv(const std::string&      path,
     {
         throw std::runtime_error("could not open benchmark output: " + path);
     }
-    output << "method,particles,mesh_size,spline_order,median_seconds,minimum_seconds,"
-              "speedup_vs_direct,seed,cell_length,alpha,real_cutoff,reciprocal_cutoff,"
-              "neighbor_skin,repeats,warmups,omp_num_threads\n";
+    output
+        << "method,particles,mesh_size,mesh_multiplier,spline_order,median_seconds,minimum_seconds,"
+           "speedup_vs_direct,seed,cell_length,alpha,real_cutoff,reciprocal_cutoff,"
+           "neighbor_skin,repeats,warmups,omp_num_threads\n";
     output << std::setprecision(17);
     for (const auto& row : rows)
     {
         output << row.method << ',' << row.particles << ',';
         if (row.method == "direct")
         {
-            output << ",,";
+            output << ",,,";
         }
         else
         {
-            output << row.mesh_size << ',' << row.spline_order << ',';
+            output << row.mesh_size << ',' << row.mesh_multiplier << ',' << row.spline_order << ',';
         }
         output << row.median_seconds << ',' << row.minimum_seconds << ',' << row.speedup_vs_direct
                << ',' << options.seed << ',' << row.cell_length << ',' << options.alpha << ','
@@ -593,8 +625,11 @@ int run(const Options& options)
         rows.push_back(direct_row);
         print_row(direct_row);
 
-        for (const std::size_t mesh_size : options.mesh_sizes)
+        const auto minimum_grid =
+            libewald::minimum_particle_mesh_grid(cell, options.reciprocal_cutoff);
+        for (const double mesh_multiplier : options.mesh_multipliers)
         {
+            const auto grid = scaled_grid(minimum_grid, mesh_multiplier);
             for (const std::size_t order : options.spline_orders)
             {
                 const Row row = dispatch_order(
@@ -607,7 +642,8 @@ int run(const Options& options)
                                                               positions,
                                                               charges,
                                                               neighbors,
-                                                              mesh_size,
+                                                              grid,
+                                                              mesh_multiplier,
                                                               options.warmups,
                                                               options.repeats,
                                                               executor,

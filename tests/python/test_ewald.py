@@ -317,6 +317,17 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
         )
 
 
+def test_minimum_particle_mesh_grid_covers_reciprocal_cutoff():
+    lattice = np.diag([2.0 * np.pi, 4.0 * np.pi, 6.0 * np.pi])
+    cell = libewald.PeriodicCell(lattice)
+
+    grid = libewald.minimum_particle_mesh_grid(cell, 1.01)
+    assert (grid.x, grid.y, grid.z) == (3, 5, 7)
+
+    with pytest.raises(ValueError):
+        libewald.minimum_particle_mesh_grid(cell, 0.0)
+
+
 def test_prepared_particle_mesh_reuses_output_and_updates_cell():
     alpha = 0.7
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
