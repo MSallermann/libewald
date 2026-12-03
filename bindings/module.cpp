@@ -96,6 +96,18 @@ libewald::PeriodicCell::matrix_type matrix_from_buffer(const py::buffer& values)
     return result;
 }
 
+libewald::TensorView<double, 3, 3> matrix_view_from_info(const py::buffer_info& info,
+                                                         std::string_view       argument_name)
+{
+    if (info.ndim != 2 || info.shape[0] != 3 || info.shape[1] != 3)
+    {
+        throw py::value_error(std::string(argument_name) + " must have shape (3, 3)");
+    }
+    return {static_cast<double*>(info.ptr),
+            {element_stride(info.strides[0], argument_name),
+             element_stride(info.strides[1], argument_name)}};
+}
+
 py::array_t<double> vector_to_numpy(const libewald::Tensor<double, 3>& values)
 {
     py::array_t<double> result(3);
@@ -649,6 +661,11 @@ class PreparedParticleMesh
                               const py::buffer_info&              output,
                               const py::object&                   zero_mode_context,
                               const libewald::VerletNeighborList* neighbors) = 0;
+        virtual void virial(const py::buffer_info&              positions,
+                            const py::buffer_info&              sources,
+                            const py::buffer_info&              output,
+                            const py::object&                   zero_mode_context,
+                            const libewald::VerletNeighborList* neighbors)   = 0;
         virtual void update_cell(const libewald::PeriodicCell& cell)         = 0;
     };
 
@@ -710,6 +727,66 @@ class PreparedParticleMesh
                                                                          workspace_,
                                                                          candidate_neighbors,
                                                                          executor_);
+            };
+
+            py::gil_scoped_release release;
+            if (neighbors != nullptr)
+            {
+                evaluate_with_neighbors(*neighbors);
+            }
+            else
+            {
+                evaluate_with_neighbors(libewald::AllPairsNeighborList(position_field.size()));
+            }
+        }
+
+        void virial(const py::buffer_info&              positions,
+                    const py::buffer_info&              sources,
+                    const py::buffer_info&              output,
+                    const py::object&                   zero_mode_context,
+                    const libewald::VerletNeighborList* neighbors) override
+        {
+            const auto position_field =
+                field_view_from_info<const double, 3>(positions, "positions");
+            const auto source_field = source_traits::from_const_info(sources, "sources");
+            auto       output_view  = matrix_view_from_info(output, "out");
+            const auto context      = particle_mesh_context_from_object<Kernel>(zero_mode_context);
+
+            const auto evaluate_with_neighbors =
+                [&]<class NeighborList>(const NeighborList& candidate_neighbors)
+            {
+                if constexpr (requires {
+                                  libewald::particle_mesh_periodic_virial(plan_,
+                                                                          real_space_cutoff_,
+                                                                          position_field,
+                                                                          source_field,
+                                                                          context,
+                                                                          workspace_,
+                                                                          candidate_neighbors,
+                                                                          executor_);
+                              })
+                {
+                    const auto value = libewald::particle_mesh_periodic_virial(plan_,
+                                                                               real_space_cutoff_,
+                                                                               position_field,
+                                                                               source_field,
+                                                                               context,
+                                                                               workspace_,
+                                                                               candidate_neighbors,
+                                                                               executor_);
+                    for (std::size_t row = 0; row < 3; ++row)
+                    {
+                        for (std::size_t column = 0; column < 3; ++column)
+                        {
+                            output_view(row, column) = value(row, column);
+                        }
+                    }
+                }
+                else
+                {
+                    throw std::runtime_error(
+                        "Analytical particle-mesh virial is unavailable for this kernel");
+                }
             };
 
             py::gil_scoped_release release;
@@ -794,6 +871,26 @@ class PreparedParticleMesh
                                   optional_neighbor_list(neighbor_list));
     }
 
+    void virial(const py::buffer& positions,
+                const py::buffer& sources,
+                const py::buffer& output,
+                const py::object& zero_mode_context,
+                const py::object& neighbor_list)
+    {
+        const auto position_info = checked_buffer(positions, "positions");
+        const auto source_info   = checked_buffer(sources, "sources");
+        const auto output_info   = checked_buffer(output, "out");
+        if (output_info.readonly)
+        {
+            throw py::value_error("out must be writable");
+        }
+        implementation_->virial(position_info,
+                                source_info,
+                                output_info,
+                                zero_mode_context,
+                                optional_neighbor_list(neighbor_list));
+    }
+
     void update_cell(const libewald::PeriodicCell& cell) { implementation_->update_cell(cell); }
 
    private:
@@ -815,6 +912,16 @@ class PreparedParticleMesh
                   const py::buffer&,
                   const py::object&,
                   const py::object&)
+    {
+        throw std::runtime_error(
+            "PreparedParticleMesh requires a libewald build with FFTW enabled");
+    }
+
+    void virial(const py::buffer&,
+                const py::buffer&,
+                const py::buffer&,
+                const py::object&,
+                const py::object&)
     {
         throw std::runtime_error(
             "PreparedParticleMesh requires a libewald build with FFTW enabled");
@@ -1245,7 +1352,8 @@ Prepared allocation-free particle-mesh Ewald evaluator.
 The constructor creates the FFT plans, reciprocal operators, and reusable mesh
 workspace. ``evaluate`` reuses them and writes into the caller-provided ``out``
 buffer, whose shape must match the kernel result field. The position and source
-buffers may be strided. ``update_cell`` rebuilds only cell-dependent reciprocal
+buffers may be strided. ``virial`` writes the analytical 3 x 3 periodic virial
+into a caller-provided buffer. ``update_cell`` rebuilds only cell-dependent reciprocal
 operators; the FFT plans and mesh storage remain reusable.
 )doc");
     bind_prepared_particle_mesh_constructor<libewald::CoulombPotentialKernel>(
@@ -1270,6 +1378,20 @@ operators; the FFT plans and mesh storage remain reusable.
                const py::object&     zero_mode_context,
                const py::object&     neighbor_list)
             { evaluator.evaluate(positions, sources, out, zero_mode_context, neighbor_list); },
+            py::arg("positions"),
+            py::arg("sources"),
+            py::arg("out"),
+            py::arg("zero_mode_context") = py::none(),
+            py::arg("neighbor_list")     = py::none())
+        .def(
+            "virial",
+            [](PreparedParticleMesh& evaluator,
+               const py::buffer&     positions,
+               const py::buffer&     sources,
+               const py::buffer&     out,
+               const py::object&     zero_mode_context,
+               const py::object&     neighbor_list)
+            { evaluator.virial(positions, sources, out, zero_mode_context, neighbor_list); },
             py::arg("positions"),
             py::arg("sources"),
             py::arg("out"),
