@@ -14,6 +14,7 @@ dependencies = ["numpy>=1.23"]
 test = ["pytest>=8"]
 dev = ["pytest>=8", "pre-commit>=3", "pybind11>=2.13", "clang-format>=18", "clang-tidy>=18"]
 docs = ["sphinx>=7", "breathe>=4.35"]
+validation = ["matplotlib>=3.6"]
 
 [tool.scikit-build]
 wheel.packages = ["python/libewald"]

@@ -23,6 +23,17 @@ python -m pip install -e '.[test]'
 python -m pytest
 ```
 
+## Validation
+
+```sh
+python -m pip install -e '.[validation]'
+python validation/validate_particle_mesh.py
+```
+
+Writes a convergence plot (PNG) and measurements (CSV) to `validation/results/`.
+Use `--help` to select mesh sizes, spline orders, and output paths. The dipole
+variant is `python validation/validate_particle_mesh_dipole.py`.
+
 ## Development
 
 ```sh
