@@ -10,6 +10,7 @@
 #include <libewald/ewald_plan.hpp>
 #include <libewald/ewald_workspace.hpp>
 #include <libewald/execution.hpp>
+#include <libewald/neighbor_list.hpp>
 #include <libewald/real_space_sum.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <libewald/self_correction.hpp>
@@ -61,15 +62,17 @@ void clear_results(field_view_for_tensor_t<ResultType> results, const Executor& 
 }
 
 template <class Kernel,
-          TensorFieldArgument PositionField,
-          TensorFieldArgument SourceField,
-          ExecutionPolicy     Executor>
+          TensorFieldArgument   PositionField,
+          TensorFieldArgument   SourceField,
+          RealSpaceNeighborList NeighborList,
+          ExecutionPolicy       Executor>
 void accumulate_real_space(const PeriodicCell&                                   cell,
                            const Kernel&                                         kernel,
                            double                                                cutoff,
                            const std::vector<PeriodicCell::vector_type>&         translations,
                            const PositionField&                                  positions,
                            const SourceField&                                    sources,
+                           const NeighborList&                                   neighbors,
                            field_view_for_tensor_t<typename Kernel::result_type> results,
                            const Executor&                                       executor)
 {
@@ -89,7 +92,7 @@ void accumulate_real_space(const PeriodicCell&                                  
         {
             static_cast<void>(worker);
             auto target_result = results[target];
-            for (std::size_t source = 0; source < sources.size(); ++source)
+            for (const std::size_t source : neighbors.neighbors(target))
             {
                 coordinate_type displacement;
                 for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)
@@ -251,31 +254,73 @@ void accumulate_self_and_zero(const Kernel&                                     
                           }
                       });
 }
+
+template <detail::EwaldSummationKernel Kernel,
+          detail::TensorFieldArgument  PositionField,
+          detail::TensorFieldArgument  SourceField,
+          RealSpaceNeighborList        NeighborList,
+          ExecutionPolicy              Executor>
+    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
+             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
+void ewald_sum_into_with_neighbors(
+    const EwaldPlan<Kernel>&                                      plan,
+    const PositionField&                                          positions,
+    const SourceField&                                            sources,
+    detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+    const typename Kernel::zero_mode_context_type&                zero_mode_context,
+    EwaldWorkspace<Kernel>&                                       workspace,
+    const NeighborList&                                           neighbors,
+    const Executor&                                               executor)
+{
+    validate_ewald_fields<Kernel>(positions, sources, results);
+    if (neighbors.particle_count() != positions.size())
+    {
+        throw std::invalid_argument("Neighbor-list and field particle counts must match");
+    }
+    if (!workspace.supports(positions.size(), executor.concurrency()))
+    {
+        throw std::invalid_argument("Ewald workspace is smaller than the evaluation requires");
+    }
+
+    using result_type = typename Kernel::result_type;
+    clear_results<result_type>(results, executor);
+    accumulate_real_space(plan.cell(),
+                          plan.kernel(),
+                          plan.real_space_cutoff(),
+                          plan.real_space_translations(),
+                          positions,
+                          sources,
+                          neighbors,
+                          results,
+                          executor);
+    accumulate_reciprocal_space(plan, positions, sources, results, workspace, executor);
+    accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
+}
 }  // namespace detail
 
 /**
  * @brief Evaluate a prepared Ewald plan into caller-owned output storage.
- * @tparam Kernel Analytical kernel accepted by all Ewald contributions.
- * @tparam PositionField Owning field or field view matching the coordinate type.
- * @tparam SourceField Owning field or field view matching the source type.
- * @tparam Executor Serial or parallel callback executor.
- * @param plan Immutable cell, kernel, cutoffs, and reciprocal vectors.
+ * @tparam NeighborList Candidate source-index provider satisfying
+ * ``RealSpaceNeighborList``.
+ * @param plan Prepared cell, kernel, cutoffs, and reciprocal vectors.
  * @param positions Cartesian particle positions.
  * @param sources Source tensors carried by the particles.
  * @param results Output field overwritten with the complete result.
  * @param zero_mode_context Kernel-specific global information for the zero mode.
  * @param workspace Caller-owned reciprocal accumulation storage.
+ * @param neighbors Duplicate-free candidate source indices for each target.
  * @param executor Loop executor used by every independent stage.
- * @throws std::invalid_argument If field sizes differ or the workspace is too small.
  *
- * This function does not resize or allocate libewald-owned storage. Prepare
- * ``workspace`` for at least ``positions.size()`` particles and
- * ``executor.concurrency()`` workers before entering a performance-sensitive
- * loop.
+ * The neighbor list must have been built for this cell and real-space cutoff.
+ * Its validity is the caller's responsibility; ``VerletNeighborList`` provides
+ * ``needs_rebuild`` for the built-in skin-based implementation.
+ * Pass ``AllPairsNeighborList(positions.size())`` for the unfiltered direct
+ * path.
  */
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
+          RealSpaceNeighborList        NeighborList,
           ExecutionPolicy              Executor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
@@ -285,26 +330,11 @@ void ewald_sum_into(const EwaldPlan<Kernel>&                                    
                     detail::field_view_for_tensor_t<typename Kernel::result_type> results,
                     const typename Kernel::zero_mode_context_type&                zero_mode_context,
                     EwaldWorkspace<Kernel>&                                       workspace,
+                    const NeighborList&                                           neighbors,
                     const Executor&                                               executor)
 {
-    detail::validate_ewald_fields<Kernel>(positions, sources, results);
-    if (!workspace.supports(positions.size(), executor.concurrency()))
-    {
-        throw std::invalid_argument("Ewald workspace is smaller than the evaluation requires");
-    }
-
-    using result_type = typename Kernel::result_type;
-    detail::clear_results<result_type>(results, executor);
-    detail::accumulate_real_space(plan.cell(),
-                                  plan.kernel(),
-                                  plan.real_space_cutoff(),
-                                  plan.real_space_translations(),
-                                  positions,
-                                  sources,
-                                  results,
-                                  executor);
-    detail::accumulate_reciprocal_space(plan, positions, sources, results, workspace, executor);
-    detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
+    detail::ewald_sum_into_with_neighbors(
+        plan, positions, sources, results, zero_mode_context, workspace, neighbors, executor);
 }
 
 /**
@@ -330,8 +360,15 @@ template <detail::EwaldSummationKernel Kernel,
     const EwaldPlan        plan(cell, kernel, cutoffs);
     EwaldWorkspace<Kernel> workspace(positions.size(), executor.concurrency());
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
-    ewald_sum_into(
-        plan, positions, sources, results.view(), zero_mode_context, workspace, executor);
+    const AllPairsNeighborList                               neighbors(positions.size());
+    ewald_sum_into(plan,
+                   positions,
+                   sources,
+                   results.view(),
+                   zero_mode_context,
+                   workspace,
+                   neighbors,
+                   executor);
     return results;
 }
 

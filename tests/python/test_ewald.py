@@ -27,6 +27,71 @@ def test_periodic_cell_accepts_buffer_protocol_inputs():
     assert cell.volume == pytest.approx(24.0)
 
 
+def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    charges = np.array([1.0, -1.0])
+    neighbors = libewald.VerletNeighborList()
+
+    neighbors.rebuild(cell, positions, cutoff=2.0, skin=0.5, threads=2)
+
+    assert neighbors.particle_count == positions.shape[0]
+    assert neighbors.skin == pytest.approx(0.5)
+    assert not neighbors.needs_rebuild(cell, positions, cutoff=2.0)
+
+    reference = libewald.ewald_sum(
+        cell,
+        libewald.CoulombChargeKernel(0.7),
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+    )
+    filtered = libewald.ewald_sum(
+        cell,
+        libewald.CoulombChargeKernel(0.7),
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        neighbor_list=neighbors,
+    )
+    np.testing.assert_allclose(filtered, reference)
+
+    moved = positions.copy()
+    moved[0, 0] += 0.3
+    assert neighbors.needs_rebuild(cell, moved, cutoff=2.0)
+
+
+def test_prepared_ewald_reuses_caller_owned_output():
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.CoulombChargeKernel(0.7)
+    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    charges = np.array([1.0, -1.0])
+    output_storage = np.full((2, 2), np.nan)
+    output = output_storage[:, 0]
+    evaluator = libewald.PreparedEwald(
+        cell,
+        kernel,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        particle_capacity=2,
+        threads=2,
+    )
+
+    evaluator.evaluate(positions, charges, output)
+    reference = libewald.ewald_sum(
+        cell,
+        kernel,
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+    )
+    np.testing.assert_allclose(output, reference)
+    assert np.isnan(output_storage[:, 1]).all()
+
+
 def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
     kernel = libewald.CoulombChargeKernel(0.7)

@@ -4,6 +4,7 @@
 #include <libewald/ewald_sum.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/coulomb.hpp>
+#include <libewald/neighbor_list.hpp>
 #include <vector>
 
 namespace
@@ -71,6 +72,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     charges(0) = 1.0;
     charges(1) = -0.4;
     charges(2) = -0.6;
+    const libewald::AllPairsNeighborList all_pairs(positions.size());
 
     const libewald::SerialExecutor                          serial;
     libewald::EwaldWorkspace<libewald::CoulombChargeKernel> serial_workspace(positions.size(),
@@ -82,6 +84,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                              serial_result.view(),
                              zero_mode_context,
                              serial_workspace,
+                             all_pairs,
                              serial);
 
     const libewald::OpenMPExecutor                          parallel(2);
@@ -94,6 +97,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                              parallel_result.view(),
                              zero_mode_context,
                              parallel_workspace,
+                             all_pairs,
                              parallel);
 
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
@@ -109,6 +113,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                                                parallel_result.view(),
                                                zero_mode_context,
                                                small_workspace,
+                                               all_pairs,
                                                parallel),
                       std::invalid_argument);
 }

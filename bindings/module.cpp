@@ -10,13 +10,16 @@
 #include <libewald/kernels/dipole_field.hpp>
 #include <libewald/kernels/quadrupole_quadrupole.hpp>
 #include <libewald/kernels/yukawa.hpp>
+#include <libewald/neighbor_list.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor.hpp>
 #include <libewald/tensor_field.hpp>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace py = pybind11;
 
@@ -221,6 +224,47 @@ py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3,
     return matrix_field_to_numpy(values);
 }
 
+template <class Kernel, class SourceField>
+auto ewald_sum_from_fields(const libewald::PeriodicCell&                     cell,
+                           const Kernel&                                     kernel,
+                           const libewald::TensorFieldView<const double, 3>& positions,
+                           const SourceField&                                sources,
+                           double                                            real_space_cutoff,
+                           double                                         reciprocal_space_cutoff,
+                           const typename Kernel::zero_mode_context_type& zero_mode_context,
+                           const libewald::VerletNeighborList*            neighbors)
+    -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
+{
+    const libewald::OpenMPExecutor executor;
+    const libewald::EwaldPlan      plan(
+        cell,
+        kernel,
+        libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                               .reciprocal_space = reciprocal_space_cutoff});
+    libewald::EwaldWorkspace<Kernel> workspace(positions.size(), executor.concurrency());
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> result(positions.size());
+    const auto evaluate = [&]<class NeighborList>(const NeighborList& candidate_neighbors)
+    {
+        libewald::ewald_sum_into(plan,
+                                 positions,
+                                 sources,
+                                 result.view(),
+                                 zero_mode_context,
+                                 workspace,
+                                 candidate_neighbors,
+                                 executor);
+    };
+    if (neighbors != nullptr)
+    {
+        evaluate(*neighbors);
+    }
+    else
+    {
+        evaluate(libewald::AllPairsNeighborList(positions.size()));
+    }
+    return result;
+}
+
 template <class Kernel>
 py::array_t<double> scalar_ewald_sum_from_buffers(
     const libewald::PeriodicCell&                  cell,
@@ -230,7 +274,8 @@ py::array_t<double> scalar_ewald_sum_from_buffers(
     double                                         real_space_cutoff,
     double                                         reciprocal_space_cutoff,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::string_view                               source_argument_name)
+    std::string_view                               source_argument_name,
+    const libewald::VerletNeighborList*            neighbors = nullptr)
 {
     // Keep each exported buffer acquired while the GIL is released and the
     // C++ views borrow its storage.
@@ -242,18 +287,208 @@ py::array_t<double> scalar_ewald_sum_from_buffers(
     libewald::TensorField<double> result;
     {
         py::gil_scoped_release release;
-        result = libewald::ewald_sum(cell,
-                                     kernel,
-                                     position_field,
-                                     source_field,
-                                     libewald::EwaldCutoffs{
-                                         .real_space       = real_space_cutoff,
-                                         .reciprocal_space = reciprocal_space_cutoff,
-                                     },
-                                     zero_mode_context);
+        result = ewald_sum_from_fields(cell,
+                                       kernel,
+                                       position_field,
+                                       source_field,
+                                       real_space_cutoff,
+                                       reciprocal_space_cutoff,
+                                       zero_mode_context,
+                                       neighbors);
     }
     return scalar_field_to_numpy(result);
 }
+
+const libewald::VerletNeighborList* optional_neighbor_list(const py::object& value)
+{
+    if (value.is_none())
+    {
+        return nullptr;
+    }
+    return &value.cast<const libewald::VerletNeighborList&>();
+}
+
+template <class T, std::size_t... Extents>
+auto field_view_from_info(const py::buffer_info& info, std::string_view argument_name)
+    -> libewald::TensorFieldView<T, Extents...>
+{
+    constexpr std::size_t rank = sizeof...(Extents);
+    if (info.ndim != static_cast<py::ssize_t>(rank + 1))
+    {
+        throw py::value_error(std::string(argument_name) + " has an invalid rank");
+    }
+    const std::array<std::size_t, rank> expected_shape{Extents...};
+    for (std::size_t axis = 0; axis < rank; ++axis)
+    {
+        if (info.shape[static_cast<py::ssize_t>(axis + 1)] !=
+            static_cast<py::ssize_t>(expected_shape[axis]))
+        {
+            throw py::value_error(std::string(argument_name) + " has an invalid tensor shape");
+        }
+    }
+
+    typename libewald::TensorFieldView<T, Extents...>::strides_type strides{};
+    strides[0] = element_stride(info.strides[0], argument_name);
+    for (std::size_t axis = 0; axis < rank; ++axis)
+    {
+        strides[axis + 1] =
+            element_stride(info.strides[static_cast<py::ssize_t>(axis + 1)], argument_name);
+    }
+    return {static_cast<T*>(info.ptr), static_cast<std::size_t>(info.shape[0]), strides};
+}
+
+template <class Tensor>
+struct tensor_field_view_traits;
+
+template <std::size_t... Extents>
+struct tensor_field_view_traits<libewald::Tensor<double, Extents...>>
+{
+    using const_view   = libewald::TensorFieldView<const double, Extents...>;
+    using mutable_view = libewald::TensorFieldView<double, Extents...>;
+
+    static const_view from_const_info(const py::buffer_info& info, std::string_view argument_name)
+    {
+        return field_view_from_info<const double, Extents...>(info, argument_name);
+    }
+
+    static mutable_view from_mutable_info(const py::buffer_info& info,
+                                          std::string_view       argument_name)
+    {
+        return field_view_from_info<double, Extents...>(info, argument_name);
+    }
+};
+
+template <class Context>
+Context context_from_object(const py::object& value)
+{
+    if constexpr (std::is_empty_v<Context>)
+    {
+        static_cast<void>(value);
+        return {};
+    }
+    else
+    {
+        if (value.is_none())
+        {
+            throw py::value_error("zero_mode_context is required for this kernel");
+        }
+        return value.cast<const Context&>();
+    }
+}
+
+class PreparedEwald
+{
+    // The constructor selects a kernel-specific Model once; subsequent calls use
+    // the erased interface while retaining the compiled EwaldPlan<Kernel>.
+    struct Concept
+    {
+        virtual ~Concept()                                                   = default;
+        virtual void evaluate(const py::buffer_info&              positions,
+                              const py::buffer_info&              sources,
+                              const py::buffer_info&              output,
+                              const py::object&                   zero_mode_context,
+                              const libewald::VerletNeighborList* neighbors) = 0;
+        virtual void update_cell(const libewald::PeriodicCell& cell)         = 0;
+    };
+
+    template <class Kernel>
+    class Model final : public Concept
+    {
+        using source_traits = tensor_field_view_traits<typename Kernel::source_type>;
+        using result_traits = tensor_field_view_traits<typename Kernel::result_type>;
+
+       public:
+        Model(const libewald::PeriodicCell& cell,
+              const Kernel&                 kernel,
+              libewald::EwaldCutoffs        cutoffs,
+              std::size_t                   particle_capacity,
+              std::size_t                   thread_count)
+            : plan_(cell, kernel, cutoffs),
+              executor_(thread_count),
+              workspace_(particle_capacity, executor_.concurrency())
+        {
+        }
+
+        void evaluate(const py::buffer_info&              positions,
+                      const py::buffer_info&              sources,
+                      const py::buffer_info&              output,
+                      const py::object&                   zero_mode_context,
+                      const libewald::VerletNeighborList* neighbors) override
+        {
+            const auto position_field =
+                field_view_from_info<const double, 3>(positions, "positions");
+            const auto source_field = source_traits::from_const_info(sources, "sources");
+            const auto result_field = result_traits::from_mutable_info(output, "out");
+            const auto context =
+                context_from_object<typename Kernel::zero_mode_context_type>(zero_mode_context);
+            const auto evaluate_with_neighbors =
+                [&]<class NeighborList>(const NeighborList& candidate_neighbors)
+            {
+                libewald::ewald_sum_into(plan_,
+                                         position_field,
+                                         source_field,
+                                         result_field,
+                                         context,
+                                         workspace_,
+                                         candidate_neighbors,
+                                         executor_);
+            };
+            py::gil_scoped_release release;
+            if (neighbors != nullptr)
+            {
+                evaluate_with_neighbors(*neighbors);
+            }
+            else
+            {
+                evaluate_with_neighbors(libewald::AllPairsNeighborList(position_field.size()));
+            }
+        }
+
+        void update_cell(const libewald::PeriodicCell& cell) override { plan_.update_cell(cell); }
+
+       private:
+        libewald::EwaldPlan<Kernel>      plan_;
+        libewald::OpenMPExecutor         executor_;
+        libewald::EwaldWorkspace<Kernel> workspace_;
+    };
+
+   public:
+    template <class Kernel>
+    PreparedEwald(const libewald::PeriodicCell& cell,
+                  const Kernel&                 kernel,
+                  libewald::EwaldCutoffs        cutoffs,
+                  std::size_t                   particle_capacity,
+                  std::size_t                   thread_count)
+        : implementation_(std::make_unique<Model<Kernel>>(
+              cell, kernel, cutoffs, particle_capacity, thread_count))
+    {
+    }
+
+    void evaluate(const py::buffer& positions,
+                  const py::buffer& sources,
+                  const py::buffer& output,
+                  const py::object& zero_mode_context,
+                  const py::object& neighbor_list)
+    {
+        const auto position_info = checked_buffer(positions, "positions");
+        const auto source_info   = checked_buffer(sources, "sources");
+        const auto output_info   = checked_buffer(output, "out");
+        if (output_info.readonly)
+        {
+            throw py::value_error("out must be writable");
+        }
+        implementation_->evaluate(position_info,
+                                  source_info,
+                                  output_info,
+                                  zero_mode_context,
+                                  optional_neighbor_list(neighbor_list));
+    }
+
+    void update_cell(const libewald::PeriodicCell& cell) { implementation_->update_cell(cell); }
+
+   private:
+    std::unique_ptr<Concept> implementation_;
+};
 
 #ifdef LIBEWALD_HAS_FFTW
 template <std::size_t Order = 1, class Kernel, class PositionField, class SourceField>
@@ -266,19 +501,48 @@ auto particle_mesh_ewald_sum_with_spline_order(
     libewald::GridShape                            grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
-    std::size_t fft_threads) -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
+    std::size_t                                    fft_threads,
+    const libewald::VerletNeighborList*            neighbors = nullptr)
+    -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
 {
     if (spline_order == Order)
     {
-        return libewald::particle_mesh_ewald_sum(cell,
-                                                 kernel,
-                                                 positions,
-                                                 sources,
-                                                 cutoffs,
-                                                 grid,
-                                                 zero_mode_context,
-                                                 libewald::FftwBackend{fft_threads},
-                                                 libewald::BSplineMeshInterpolation<Order>{});
+        using Interpolation = libewald::BSplineMeshInterpolation<Order>;
+        using Plan = libewald::ParticleMeshPlan<Kernel, libewald::FftwBackend, Interpolation>;
+        using Workspace =
+            libewald::ParticleMeshWorkspace<Kernel, libewald::FftwBackend, Interpolation>;
+        const libewald::OpenMPExecutor executor;
+        const Plan                     plan(cell,
+                                            kernel,
+                                            libewald::ParticleMeshParameters{
+                                                .grid                    = grid,
+                                                .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                            },
+                                            libewald::FftwBackend{fft_threads},
+                                            Interpolation{});
+        Workspace                      workspace(plan, executor.concurrency());
+        libewald::detail::field_for_tensor_t<typename Kernel::result_type> result(positions.size());
+        const auto evaluate = [&]<class NeighborList>(const NeighborList& candidate_neighbors)
+        {
+            libewald::particle_mesh_ewald_sum_into(plan,
+                                                   cutoffs.real_space,
+                                                   positions,
+                                                   sources,
+                                                   result.view(),
+                                                   zero_mode_context,
+                                                   workspace,
+                                                   candidate_neighbors,
+                                                   executor);
+        };
+        if (neighbors != nullptr)
+        {
+            evaluate(*neighbors);
+        }
+        else
+        {
+            evaluate(libewald::AllPairsNeighborList(positions.size()));
+        }
+        return result;
     }
     if constexpr (Order < 8)
     {
@@ -290,7 +554,8 @@ auto particle_mesh_ewald_sum_with_spline_order(
                                                                     grid,
                                                                     zero_mode_context,
                                                                     spline_order,
-                                                                    fft_threads);
+                                                                    fft_threads,
+                                                                    neighbors);
     }
     throw std::invalid_argument("spline_order must be between 1 and 8");
 }
@@ -306,7 +571,8 @@ py::array_t<double> particle_mesh_ewald_sum_from_fields(
     libewald::GridShape                               grid,
     const typename Kernel::zero_mode_context_type&    zero_mode_context,
     std::size_t                                       spline_order,
-    std::size_t                                       fft_threads)
+    std::size_t                                       fft_threads,
+    const libewald::VerletNeighborList*               neighbors = nullptr)
 {
     if (spline_order < 1 || spline_order > 8)
     {
@@ -327,7 +593,8 @@ py::array_t<double> particle_mesh_ewald_sum_from_fields(
             grid,
             zero_mode_context,
             spline_order,
-            fft_threads);
+            fft_threads,
+            neighbors);
     }
     return result_field_to_numpy(result);
 }
@@ -344,7 +611,8 @@ py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
     std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name)
+    std::string_view                               source_argument_name,
+    const libewald::VerletNeighborList*            neighbors = nullptr)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
     const auto source_buffer   = checked_buffer(sources, source_argument_name);
@@ -359,7 +627,8 @@ py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
                                                grid,
                                                zero_mode_context,
                                                spline_order,
-                                               fft_threads);
+                                               fft_threads,
+                                               neighbors);
 }
 
 template <class Kernel>
@@ -374,7 +643,8 @@ py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
     std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name)
+    std::string_view                               source_argument_name,
+    const libewald::VerletNeighborList*            neighbors = nullptr)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
     const auto source_buffer   = checked_buffer(sources, source_argument_name);
@@ -389,7 +659,8 @@ py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
                                                grid,
                                                zero_mode_context,
                                                spline_order,
-                                               fft_threads);
+                                               fft_threads,
+                                               neighbors);
 }
 
 template <class Kernel>
@@ -404,7 +675,8 @@ py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
     std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name)
+    std::string_view                               source_argument_name,
+    const libewald::VerletNeighborList*            neighbors = nullptr)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
     const auto source_buffer   = checked_buffer(sources, source_argument_name);
@@ -419,7 +691,8 @@ py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
                                                grid,
                                                zero_mode_context,
                                                spline_order,
-                                               fft_threads);
+                                               fft_threads,
+                                               neighbors);
 }
 #endif
 
@@ -514,6 +787,184 @@ The columns of ``lattice`` are the real-space lattice vectors.
         .def_readonly("y", &libewald::GridShape::y)
         .def_readonly("z", &libewald::GridShape::z)
         .def_property_readonly("point_count", &libewald::GridShape::point_count);
+
+    py::class_<libewald::VerletNeighborList>(
+        module,
+        "VerletNeighborList",
+        "Parallel Verlet candidate list for repeated real-space Ewald evaluations.")
+        .def(py::init<>())
+        .def(
+            "rebuild",
+            [](libewald::VerletNeighborList& self,
+               const libewald::PeriodicCell& cell,
+               const py::buffer&             positions,
+               double                        cutoff,
+               double                        skin,
+               std::size_t                   threads)
+            {
+                const auto position_buffer = checked_buffer(positions, "positions");
+                const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+                const libewald::OpenMPExecutor executor(threads);
+                py::gil_scoped_release         release;
+                self.rebuild(cell, position_field, cutoff, skin, executor);
+            },
+            py::arg("cell"),
+            py::arg("positions"),
+            py::arg("cutoff"),
+            py::arg("skin"),
+            py::arg("threads") = 0,
+            R"doc(Build the list from Cartesian positions using parallel OpenMP work.)doc")
+        .def(
+            "needs_rebuild",
+            [](const libewald::VerletNeighborList& self,
+               const libewald::PeriodicCell&       cell,
+               const py::buffer&                   positions,
+               double                              cutoff)
+            {
+                const auto position_buffer = checked_buffer(positions, "positions");
+                const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+                return self.needs_rebuild(cell, position_field, cutoff);
+            },
+            py::arg("cell"),
+            py::arg("positions"),
+            py::arg("cutoff"))
+        .def_property_readonly("particle_count", &libewald::VerletNeighborList::particle_count)
+        .def_property_readonly("skin", &libewald::VerletNeighborList::skin);
+
+    py::class_<PreparedEwald>(module,
+                              "PreparedEwald",
+                              R"doc(
+Prepared allocation-free direct Ewald evaluator.
+
+The constructor allocates the plan and workspace. ``evaluate`` reuses them and
+writes into the caller-provided ``out`` buffer, whose shape must match the
+kernel result field. The position and source buffers may be strided.
+)doc")
+        .def(py::init(
+                 [](const libewald::PeriodicCell&        cell,
+                    const libewald::CoulombChargeKernel& kernel,
+                    double                               real_space_cutoff,
+                    double                               reciprocal_space_cutoff,
+                    std::size_t                          particle_capacity,
+                    std::size_t                          threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0)
+        .def(py::init(
+                 [](const libewald::PeriodicCell&       cell,
+                    const libewald::YukawaChargeKernel& kernel,
+                    double                              real_space_cutoff,
+                    double                              reciprocal_space_cutoff,
+                    std::size_t                         particle_capacity,
+                    std::size_t                         threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0)
+        .def(py::init(
+                 [](const libewald::PeriodicCell&       cell,
+                    const libewald::DipoleDipoleKernel& kernel,
+                    double                              real_space_cutoff,
+                    double                              reciprocal_space_cutoff,
+                    std::size_t                         particle_capacity,
+                    std::size_t                         threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0)
+        .def(py::init(
+                 [](const libewald::PeriodicCell&              cell,
+                    const libewald::DipoleFieldGradientKernel& kernel,
+                    double                                     real_space_cutoff,
+                    double                                     reciprocal_space_cutoff,
+                    std::size_t                                particle_capacity,
+                    std::size_t                                threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0)
+        .def(py::init(
+                 [](const libewald::PeriodicCell&               cell,
+                    const libewald::QuadrupoleQuadrupoleKernel& kernel,
+                    double                                      real_space_cutoff,
+                    double                                      reciprocal_space_cutoff,
+                    std::size_t                                 particle_capacity,
+                    std::size_t                                 threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0)
+        .def(
+            "evaluate",
+            [](PreparedEwald&    evaluator,
+               const py::buffer& positions,
+               const py::buffer& sources,
+               const py::buffer& out,
+               const py::object& zero_mode_context,
+               const py::object& neighbor_list)
+            { evaluator.evaluate(positions, sources, out, zero_mode_context, neighbor_list); },
+            py::arg("positions"),
+            py::arg("sources"),
+            py::arg("out"),
+            py::arg("zero_mode_context") = py::none(),
+            py::arg("neighbor_list")     = py::none())
+        .def("update_cell", &PreparedEwald::update_cell, py::arg("cell"));
 
     py::class_<libewald::CoulombChargeKernel>(
         module, "CoulombChargeKernel", "Gaussian Ewald splitting for scalar charges.")
@@ -645,7 +1096,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            const py::buffer&                    positions,
            const py::buffer&                    charges,
            double                               real_space_cutoff,
-           double                               reciprocal_space_cutoff)
+           double                               reciprocal_space_cutoff,
+           const py::object&                    neighbor_list)
         {
             const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
             return scalar_ewald_sum_from_buffers(cell,
@@ -655,7 +1107,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                  real_space_cutoff,
                                                  reciprocal_space_cutoff,
                                                  zero_mode_context,
-                                                 "charges");
+                                                 "charges",
+                                                 optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -663,6 +1116,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("charges"),
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete Coulomb Ewald sum and return shape ``(N,)``.)doc");
 
     module.def(
@@ -673,7 +1127,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            const py::buffer&                   charges,
            double                              real_space_cutoff,
            double                              reciprocal_space_cutoff,
-           const YukawaZeroModeContext&        zero_mode_context)
+           const YukawaZeroModeContext&        zero_mode_context,
+           const py::object&                   neighbor_list)
         {
             return scalar_ewald_sum_from_buffers(cell,
                                                  kernel,
@@ -682,7 +1137,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                  real_space_cutoff,
                                                  reciprocal_space_cutoff,
                                                  zero_mode_context,
-                                                 "charges");
+                                                 "charges",
+                                                 optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -691,6 +1147,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         py::arg("zero_mode_context"),
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete Yukawa Ewald sum and return shape ``(N,)``.)doc");
 
     module.def(
@@ -701,7 +1158,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            const py::buffer&                   dipoles,
            double                              real_space_cutoff,
            double                              reciprocal_space_cutoff,
-           const DipoleZeroModeContext&        zero_mode_context)
+           const DipoleZeroModeContext&        zero_mode_context,
+           const py::object&                   neighbor_list)
         {
             // Keep each exported buffer acquired while the GIL is released and
             // the C++ views borrow its storage.
@@ -713,15 +1171,14 @@ The columns of ``lattice`` are the real-space lattice vectors.
             libewald::TensorField<double, 3> result;
             {
                 py::gil_scoped_release release;
-                result = libewald::ewald_sum(cell,
-                                             kernel,
-                                             position_field,
-                                             dipole_field,
-                                             libewald::EwaldCutoffs{
-                                                 .real_space       = real_space_cutoff,
-                                                 .reciprocal_space = reciprocal_space_cutoff,
-                                             },
-                                             zero_mode_context);
+                result = ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               dipole_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               zero_mode_context,
+                                               optional_neighbor_list(neighbor_list));
             }
             return vector_field_to_numpy(result);
         },
@@ -732,6 +1189,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         py::arg("zero_mode_context"),
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete dipole Ewald sum and return shape ``(N, 3)``.)doc");
 
     module.def(
@@ -741,7 +1199,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            const py::buffer&                          positions,
            const py::buffer&                          dipoles,
            double                                     real_space_cutoff,
-           double                                     reciprocal_space_cutoff)
+           double                                     reciprocal_space_cutoff,
+           const py::object&                          neighbor_list)
         {
             const auto position_buffer = checked_buffer(positions, "positions");
             const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
@@ -752,15 +1211,14 @@ The columns of ``lattice`` are the real-space lattice vectors.
             libewald::TensorField<double, 3, 3> result;
             {
                 py::gil_scoped_release release;
-                result = libewald::ewald_sum(cell,
-                                             kernel,
-                                             position_field,
-                                             dipole_field,
-                                             libewald::EwaldCutoffs{
-                                                 .real_space       = real_space_cutoff,
-                                                 .reciprocal_space = reciprocal_space_cutoff,
-                                             },
-                                             zero_mode_context);
+                result = ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               dipole_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               zero_mode_context,
+                                               optional_neighbor_list(neighbor_list));
             }
             return matrix_field_to_numpy(result);
         },
@@ -770,6 +1228,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("dipoles"),
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the dipole field gradient and return shape ``(N, 3, 3)``.)doc");
 
     module.def(
@@ -779,7 +1238,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            const py::buffer&                           positions,
            const py::buffer&                           quadrupoles,
            double                                      real_space_cutoff,
-           double                                      reciprocal_space_cutoff)
+           double                                      reciprocal_space_cutoff,
+           const py::object&                           neighbor_list)
         {
             const auto position_buffer   = checked_buffer(positions, "positions");
             const auto quadrupole_buffer = checked_buffer(quadrupoles, "quadrupoles");
@@ -791,15 +1251,14 @@ The columns of ``lattice`` are the real-space lattice vectors.
             libewald::TensorField<double, 3, 3> result;
             {
                 py::gil_scoped_release release;
-                result = libewald::ewald_sum(cell,
-                                             kernel,
-                                             position_field,
-                                             quadrupole_field,
-                                             libewald::EwaldCutoffs{
-                                                 .real_space       = real_space_cutoff,
-                                                 .reciprocal_space = reciprocal_space_cutoff,
-                                             },
-                                             zero_mode_context);
+                result = ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               quadrupole_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               zero_mode_context,
+                                               optional_neighbor_list(neighbor_list));
             }
             return matrix_field_to_numpy(result);
         },
@@ -809,6 +1268,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("quadrupoles"),
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete quadrupole Ewald sum and return shape ``(N, 3, 3)``.)doc");
 
 #ifdef LIBEWALD_HAS_FFTW
@@ -822,20 +1282,23 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                               reciprocal_space_cutoff,
            libewald::GridShape                  grid,
            std::size_t                          spline_order,
-           std::size_t                          fft_threads)
+           std::size_t                          fft_threads,
+           const py::object&                    neighbor_list)
         {
             const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
-            return scalar_particle_mesh_ewald_sum_from_buffers(cell,
-                                                               kernel,
-                                                               positions,
-                                                               charges,
-                                                               real_space_cutoff,
-                                                               reciprocal_space_cutoff,
-                                                               grid,
-                                                               zero_mode_context,
-                                                               spline_order,
-                                                               fft_threads,
-                                                               "charges");
+            return scalar_particle_mesh_ewald_sum_from_buffers(
+                cell,
+                kernel,
+                positions,
+                charges,
+                real_space_cutoff,
+                reciprocal_space_cutoff,
+                grid,
+                zero_mode_context,
+                spline_order,
+                fft_threads,
+                "charges",
+                optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -844,8 +1307,9 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
-        py::arg("spline_order") = 4,
-        py::arg("fft_threads")  = 1,
+        py::arg("spline_order")  = 4,
+        py::arg("fft_threads")   = 1,
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete Coulomb particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -859,19 +1323,22 @@ The columns of ``lattice`` are the real-space lattice vectors.
            libewald::GridShape                 grid,
            const YukawaZeroModeContext&        zero_mode_context,
            std::size_t                         spline_order,
-           std::size_t                         fft_threads)
+           std::size_t                         fft_threads,
+           const py::object&                   neighbor_list)
         {
-            return scalar_particle_mesh_ewald_sum_from_buffers(cell,
-                                                               kernel,
-                                                               positions,
-                                                               charges,
-                                                               real_space_cutoff,
-                                                               reciprocal_space_cutoff,
-                                                               grid,
-                                                               zero_mode_context,
-                                                               spline_order,
-                                                               fft_threads,
-                                                               "charges");
+            return scalar_particle_mesh_ewald_sum_from_buffers(
+                cell,
+                kernel,
+                positions,
+                charges,
+                real_space_cutoff,
+                reciprocal_space_cutoff,
+                grid,
+                zero_mode_context,
+                spline_order,
+                fft_threads,
+                "charges",
+                optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -881,8 +1348,9 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
         py::arg("zero_mode_context"),
-        py::arg("spline_order") = 4,
-        py::arg("fft_threads")  = 1,
+        py::arg("spline_order")  = 4,
+        py::arg("fft_threads")   = 1,
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete Yukawa particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -896,19 +1364,22 @@ The columns of ``lattice`` are the real-space lattice vectors.
            libewald::GridShape                 grid,
            const DipoleZeroModeContext&        zero_mode_context,
            std::size_t                         spline_order,
-           std::size_t                         fft_threads)
+           std::size_t                         fft_threads,
+           const py::object&                   neighbor_list)
         {
-            return vector_particle_mesh_ewald_sum_from_buffers(cell,
-                                                               kernel,
-                                                               positions,
-                                                               dipoles,
-                                                               real_space_cutoff,
-                                                               reciprocal_space_cutoff,
-                                                               grid,
-                                                               zero_mode_context,
-                                                               spline_order,
-                                                               fft_threads,
-                                                               "dipoles");
+            return vector_particle_mesh_ewald_sum_from_buffers(
+                cell,
+                kernel,
+                positions,
+                dipoles,
+                real_space_cutoff,
+                reciprocal_space_cutoff,
+                grid,
+                zero_mode_context,
+                spline_order,
+                fft_threads,
+                "dipoles",
+                optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -918,8 +1389,9 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
         py::arg("zero_mode_context"),
-        py::arg("spline_order") = 4,
-        py::arg("fft_threads")  = 1,
+        py::arg("spline_order")  = 4,
+        py::arg("fft_threads")   = 1,
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete dipole particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -932,20 +1404,23 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                                     reciprocal_space_cutoff,
            libewald::GridShape                        grid,
            std::size_t                                spline_order,
-           std::size_t                                fft_threads)
+           std::size_t                                fft_threads,
+           const py::object&                          neighbor_list)
         {
             const libewald::DipoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
-            return vector_particle_mesh_ewald_sum_from_buffers(cell,
-                                                               kernel,
-                                                               positions,
-                                                               dipoles,
-                                                               real_space_cutoff,
-                                                               reciprocal_space_cutoff,
-                                                               grid,
-                                                               zero_mode_context,
-                                                               spline_order,
-                                                               fft_threads,
-                                                               "dipoles");
+            return vector_particle_mesh_ewald_sum_from_buffers(
+                cell,
+                kernel,
+                positions,
+                dipoles,
+                real_space_cutoff,
+                reciprocal_space_cutoff,
+                grid,
+                zero_mode_context,
+                spline_order,
+                fft_threads,
+                "dipoles",
+                optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -954,8 +1429,9 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
-        py::arg("spline_order") = 4,
-        py::arg("fft_threads")  = 1,
+        py::arg("spline_order")  = 4,
+        py::arg("fft_threads")   = 1,
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate a dipole field gradient with particle-mesh Ewald and B-spline interpolation.)doc");
 
     module.def(
@@ -968,20 +1444,23 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                                      reciprocal_space_cutoff,
            libewald::GridShape                         grid,
            std::size_t                                 spline_order,
-           std::size_t                                 fft_threads)
+           std::size_t                                 fft_threads,
+           const py::object&                           neighbor_list)
         {
             const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
-            return matrix_particle_mesh_ewald_sum_from_buffers(cell,
-                                                               kernel,
-                                                               positions,
-                                                               quadrupoles,
-                                                               real_space_cutoff,
-                                                               reciprocal_space_cutoff,
-                                                               grid,
-                                                               zero_mode_context,
-                                                               spline_order,
-                                                               fft_threads,
-                                                               "quadrupoles");
+            return matrix_particle_mesh_ewald_sum_from_buffers(
+                cell,
+                kernel,
+                positions,
+                quadrupoles,
+                real_space_cutoff,
+                reciprocal_space_cutoff,
+                grid,
+                zero_mode_context,
+                spline_order,
+                fft_threads,
+                "quadrupoles",
+                optional_neighbor_list(neighbor_list));
         },
         py::arg("cell"),
         py::arg("kernel"),
@@ -990,8 +1469,9 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
-        py::arg("spline_order") = 4,
-        py::arg("fft_threads")  = 1,
+        py::arg("spline_order")  = 4,
+        py::arg("fft_threads")   = 1,
+        py::arg("neighbor_list") = py::none(),
         R"doc(Evaluate the complete quadrupole particle-mesh Ewald sum with B-spline interpolation.)doc");
 #else
     module.def(

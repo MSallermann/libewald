@@ -4,6 +4,7 @@
 #include <libewald/ewald_sum.hpp>
 #include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/neighbor_list.hpp>
 #include <numbers>
 
 namespace
@@ -41,12 +42,14 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
 
     libewald::EwaldWorkspace<libewald::CoulombChargeKernel> workspace(2, 1);
     libewald::TensorField<double>                           prepared_result(2);
+    const libewald::AllPairsNeighborList                    all_pairs(positions.size());
     libewald::ewald_sum_into(plan,
                              positions,
                              charges,
                              prepared_result.view(),
                              zero_mode_context,
                              workspace,
+                             all_pairs,
                              libewald::SerialExecutor{});
     const auto rebuilt_result =
         libewald::ewald_sum(updated_cell, kernel, positions, charges, cutoffs, zero_mode_context);

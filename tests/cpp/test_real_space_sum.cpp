@@ -3,6 +3,7 @@
 #include <cmath>
 #include <libewald/kernels/coulomb.hpp>
 #include <libewald/kernels/dipole_dipole.hpp>
+#include <libewald/neighbor_list.hpp>
 #include <libewald/real_space_sum.hpp>
 #include <stdexcept>
 
@@ -32,7 +33,8 @@ TEST_CASE("Real-space sum accumulates Coulomb pair contributions", "[real_space_
     sources(0) = 2.0;
     sources(1) = -3.0;
 
-    const auto result = libewald::real_space_sum(cell, kernel, positions, sources, 1.1);
+    const auto result = libewald::real_space_sum(
+        cell, kernel, positions, sources, 1.1, libewald::AllPairsNeighborList(positions.size()));
     const auto screened_inverse_distance = std::erfc(0.7);
     REQUIRE(result.size() == 2);
     REQUIRE(result(0) == Catch::Approx(-3.0 * screened_inverse_distance));
@@ -49,7 +51,8 @@ TEST_CASE("Real-space sum excludes only the central self interaction", "[real_sp
     libewald::TensorField<double>    sources(1);
     sources(0) = 1.0;
 
-    const auto result = libewald::real_space_sum(cell, kernel, positions, sources, 2.01);
+    const auto result = libewald::real_space_sum(
+        cell, kernel, positions, sources, 2.01, libewald::AllPairsNeighborList(positions.size()));
     REQUIRE(result(0) == Catch::Approx(3.0 * std::erfc(1.0)));
 }
 
@@ -70,7 +73,8 @@ TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_s
     Kernel::coordinate_type displacement;
     displacement(0)     = -1.0;
     const auto expected = libewald::contract(kernel.real_space(displacement), sources[1]);
-    const auto result   = libewald::real_space_sum(cell, kernel, positions, sources, 1.1);
+    const auto result   = libewald::real_space_sum(
+        cell, kernel, positions, sources, 1.1, libewald::AllPairsNeighborList(positions.size()));
 
     for (std::size_t component = 0; component < Kernel::result_type::size; ++component)
     {
@@ -87,10 +91,21 @@ TEST_CASE("Real-space sum validates its input sizes and cutoff", "[real_space_su
 
     libewald::TensorField<double, 3> positions(1);
     libewald::TensorField<double>    sources;
-    REQUIRE_THROWS_AS(libewald::real_space_sum(cell, kernel, positions, sources, 1.0),
+    REQUIRE_THROWS_AS(libewald::real_space_sum(cell,
+                                               kernel,
+                                               positions,
+                                               sources,
+                                               1.0,
+                                               libewald::AllPairsNeighborList(positions.size())),
                       std::invalid_argument);
 
     libewald::TensorField<double, 3> empty_positions;
-    REQUIRE_THROWS_AS(libewald::real_space_sum(cell, kernel, empty_positions, sources, 0.0),
-                      std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        libewald::real_space_sum(cell,
+                                 kernel,
+                                 empty_positions,
+                                 sources,
+                                 0.0,
+                                 libewald::AllPairsNeighborList(empty_positions.size())),
+        std::invalid_argument);
 }

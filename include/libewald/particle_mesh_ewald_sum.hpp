@@ -31,6 +31,7 @@ namespace libewald
  * @param results Output field overwritten with the complete result.
  * @param zero_mode_context Kernel-specific global information for the zero mode.
  * @param workspace Caller-owned FFT mesh storage compatible with ``plan``.
+ * @param neighbors Duplicate-free candidate source indices for each target.
  * @param executor Loop executor used by the real-space, self, and zero stages.
  * @throws std::invalid_argument If the cutoff, fields, or workspace are invalid.
  *
@@ -52,6 +53,7 @@ template <detail::EwaldSummationKernel Kernel,
           MeshInterpolation             Interpolation,
           detail::TensorFieldArgument   PositionField,
           detail::TensorFieldArgument   SourceField,
+          RealSpaceNeighborList         NeighborList,
           ExecutionPolicy               Executor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
@@ -63,11 +65,16 @@ void particle_mesh_ewald_sum_into(
     detail::field_view_for_tensor_t<typename Kernel::result_type>                results,
     const typename Kernel::zero_mode_context_type&                               zero_mode_context,
     ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>&                    workspace,
+    const NeighborList&                                                           neighbors,
     const Executor&                                                              executor)
 // clang-format on
 {
     detail::validate_cutoff(real_space_cutoff);
     detail::validate_ewald_fields<Kernel>(positions, sources, results);
+    if (neighbors.particle_count() != positions.size())
+    {
+        throw std::invalid_argument("Neighbor-list and field particle counts must match");
+    }
     if (!workspace.supports(plan, executor.concurrency()))
     {
         throw std::invalid_argument("Particle-mesh workspace does not match the plan");
@@ -82,6 +89,7 @@ void particle_mesh_ewald_sum_into(
                                   real_space_translations,
                                   positions,
                                   sources,
+                                  neighbors,
                                   results,
                                   executor);
     detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
@@ -142,6 +150,7 @@ template <detail::EwaldSummationKernel Kernel,
     ParticleMeshWorkspace workspace(plan, executor.concurrency());
 
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
+    const AllPairsNeighborList                               neighbors(positions.size());
     particle_mesh_ewald_sum_into(plan,
                                  cutoffs.real_space,
                                  positions,
@@ -149,6 +158,7 @@ template <detail::EwaldSummationKernel Kernel,
                                  results.view(),
                                  zero_mode_context,
                                  workspace,
+                                 neighbors,
                                  executor);
     return results;
 }
