@@ -4,12 +4,16 @@
 #include <libewald/backends/fftw.hpp>
 #include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/lattice_vectors.hpp>
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <libewald/particle_mesh_field.hpp>
 #include <libewald/particle_mesh_sum.hpp>
+#include <libewald/periodic_virial.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <numbers>
 #include <stdexcept>
+#include <tuple>
 
 namespace
 {
@@ -41,6 +45,34 @@ class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpola
     {
         return 1.0;
     }
+};
+
+/** A real-space-only wrapper models an application-provided damped gradient. */
+class ForwardingDipoleGradientKernel
+{
+    using base_type = libewald::DipoleFieldGradientKernel;
+
+   public:
+    using coordinate_type          = base_type::coordinate_type;
+    using source_type              = base_type::source_type;
+    using result_type              = base_type::result_type;
+    using real_space_operator_type = base_type::real_space_operator_type;
+
+    explicit ForwardingDipoleGradientKernel(double alpha) noexcept : base_(alpha) {}
+
+    [[nodiscard]] real_space_operator_type real_space(
+        const coordinate_type& displacement) const noexcept
+    {
+        auto result = base_.real_space(displacement);
+        for (std::size_t component = 0; component < result.size; ++component)
+        {
+            result.data()[component] *= 1.1;
+        }
+        return result;
+    }
+
+   private:
+    base_type base_;
 };
 
 }  // namespace
@@ -354,6 +386,191 @@ TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum"
                     gradient(particle, axis, derivative) ==
                     Catch::Approx(reference_gradient(particle, axis, derivative)).margin(1.0e-12));
             }
+        }
+    }
+}
+
+TEST_CASE("Particle mesh fields and multipole virial share the forward transform",
+          "[particle_mesh][periodic_virial]")
+{
+    const auto cell      = mesh_test_cell();
+    using EnergyKernel   = libewald::DipoleFieldKernel;
+    using GradientKernel = libewald::DipoleFieldGradientKernel;
+    const EnergyKernel               energy_kernel(0.7);
+    const GradientKernel             gradient_kernel(0.7);
+    const auto                       positions = grid_aligned_positions();
+    libewald::TensorField<double, 3> dipoles(positions.size());
+    dipoles(0, 0)                                            = 1.0;
+    dipoles(0, 1)                                            = -0.2;
+    dipoles(1, 0)                                            = -0.4;
+    dipoles(1, 2)                                            = 0.3;
+    dipoles(2, 1)                                            = 0.7;
+    constexpr double                       real_cutoff       = 3.0;
+    constexpr double                       reciprocal_cutoff = 1.01;
+    const libewald::ParticleMeshParameters parameters{
+        .grid                    = {.x = 5, .y = 5, .z = 5},
+        .reciprocal_space_cutoff = reciprocal_cutoff,
+    };
+    libewald::MultipoleZeroModeContext context;
+    context.volume = cell.volume();
+    for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            context.total_dipole(axis) += dipoles(particle, axis);
+        }
+    }
+
+    libewald::ParticleMeshFieldPlan      plan(cell,
+                                              parameters,
+                                              libewald::FftwBackend{},
+                                              libewald::TrilinearMeshInterpolation{},
+                                              energy_kernel,
+                                              gradient_kernel);
+    libewald::ParticleMeshFieldWorkspace workspace(plan);
+    libewald::TensorField<double, 3>     field(positions.size());
+    libewald::TensorField<double, 3, 3>  gradient(positions.size());
+    libewald::ParticleMeshFieldViews<libewald::FftwBackend,
+                                     libewald::TrilinearMeshInterpolation,
+                                     EnergyKernel,
+                                     GradientKernel>
+                                         results{field.view(), gradient.view()};
+    const auto                           contexts = std::tuple{context, context};
+    const libewald::AllPairsNeighborList neighbors(positions.size());
+    const auto translations = libewald::real_space_lattice_translations(cell, real_cutoff);
+    const ForwardingDipoleGradientKernel custom_gradient_kernel(0.7);
+    const auto                           combined_virial =
+        libewald::particle_mesh_field_sum_with_virial_into_with_translations(
+            plan,
+            custom_gradient_kernel,
+            real_cutoff,
+            translations,
+            positions,
+            dipoles,
+            results,
+            contexts,
+            workspace,
+            neighbors,
+            libewald::SerialExecutor{});
+
+    const libewald::ParticleMeshPlan separate_plan(cell,
+                                                   energy_kernel,
+                                                   parameters,
+                                                   libewald::FftwBackend{},
+                                                   libewald::TrilinearMeshInterpolation{});
+    libewald::ParticleMeshWorkspace  separate_workspace(separate_plan);
+    const auto                       separate_virial =
+        libewald::particle_mesh_periodic_virial(separate_plan,
+                                                custom_gradient_kernel,
+                                                real_cutoff,
+                                                positions,
+                                                dipoles,
+                                                context,
+                                                separate_workspace,
+                                                neighbors,
+                                                libewald::SerialExecutor{});
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            REQUIRE(combined_virial(row, column) ==
+                    Catch::Approx(separate_virial(row, column)).margin(1.0e-12));
+        }
+    }
+
+    const auto separate_field =
+        libewald::particle_mesh_ewald_sum(cell,
+                                          energy_kernel,
+                                          positions,
+                                          dipoles,
+                                          libewald::EwaldCutoffs{real_cutoff, reciprocal_cutoff},
+                                          parameters.grid,
+                                          context,
+                                          libewald::FftwBackend{},
+                                          libewald::TrilinearMeshInterpolation{});
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            REQUIRE(field(particle, axis) ==
+                    Catch::Approx(separate_field(particle, axis)).margin(1.0e-12));
+        }
+    }
+}
+
+TEST_CASE("Particle mesh scalar field and virial share the forward transform",
+          "[particle_mesh][periodic_virial]")
+{
+    const auto cell       = mesh_test_cell();
+    using PotentialKernel = libewald::CoulombPotentialKernel;
+    using FieldKernel     = libewald::CoulombFieldKernel<0>;
+    const PotentialKernel         potential_kernel(0.7);
+    const FieldKernel             field_kernel(0.7);
+    const auto                    positions = grid_aligned_positions();
+    libewald::TensorField<double> charges(positions.size());
+    charges(0)                                               = 1.0;
+    charges(1)                                               = -0.25;
+    charges(2)                                               = -0.75;
+    constexpr double                       real_cutoff       = 3.0;
+    constexpr double                       reciprocal_cutoff = 1.01;
+    const libewald::ParticleMeshParameters parameters{
+        .grid                    = {.x = 5, .y = 5, .z = 5},
+        .reciprocal_space_cutoff = reciprocal_cutoff,
+    };
+    libewald::MultipoleZeroModeContext field_context;
+    field_context.volume = cell.volume();
+
+    libewald::ParticleMeshFieldPlan      plan(cell,
+                                              parameters,
+                                              libewald::FftwBackend{},
+                                              libewald::TrilinearMeshInterpolation{},
+                                              potential_kernel,
+                                              field_kernel);
+    libewald::ParticleMeshFieldWorkspace workspace(plan);
+    libewald::TensorField<double>        potential(positions.size());
+    libewald::TensorField<double, 3>     field(positions.size());
+    libewald::ParticleMeshFieldViews<libewald::FftwBackend,
+                                     libewald::TrilinearMeshInterpolation,
+                                     PotentialKernel,
+                                     FieldKernel>
+               results{potential.view(), field.view()};
+    const auto contexts = std::tuple{PotentialKernel::zero_mode_context_type{}, field_context};
+    const libewald::AllPairsNeighborList neighbors(positions.size());
+    const auto translations = libewald::real_space_lattice_translations(cell, real_cutoff);
+    const auto combined_virial =
+        libewald::particle_mesh_field_sum_with_virial_into_with_translations(
+            plan,
+            real_cutoff,
+            translations,
+            positions,
+            charges,
+            results,
+            contexts,
+            workspace,
+            neighbors,
+            libewald::SerialExecutor{});
+
+    const libewald::ParticleMeshPlan separate_plan(cell,
+                                                   potential_kernel,
+                                                   parameters,
+                                                   libewald::FftwBackend{},
+                                                   libewald::TrilinearMeshInterpolation{});
+    libewald::ParticleMeshWorkspace  separate_workspace(separate_plan);
+    const auto                       separate_virial =
+        libewald::particle_mesh_periodic_virial(separate_plan,
+                                                real_cutoff,
+                                                positions,
+                                                charges,
+                                                PotentialKernel::zero_mode_context_type{},
+                                                separate_workspace,
+                                                neighbors,
+                                                libewald::SerialExecutor{});
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            REQUIRE(combined_virial(row, column) ==
+                    Catch::Approx(separate_virial(row, column)).margin(1.0e-12));
         }
     }
 }

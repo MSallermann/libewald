@@ -209,9 +209,10 @@ TEST_CASE("Allocating particle-mesh Ewald entry point uses cubic B-splines by de
 TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
           "[particle_mesh_ewald_sum][periodic_virial]")
 {
-    const auto                        cell = particle_mesh_ewald_cell();
-    const libewald::DipoleFieldKernel kernel(0.7);
-    libewald::TensorField<double, 3>  positions(2);
+    const auto                                cell = particle_mesh_ewald_cell();
+    const libewald::DipoleFieldKernel         kernel(0.7);
+    const libewald::DipoleFieldGradientKernel gradient_kernel(0.7);
+    libewald::TensorField<double, 3>          positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
     libewald::TensorField<double, 3> dipoles(2);
     dipoles(0, 0) = 1.0;
@@ -251,6 +252,7 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
 
     const auto analytic_mesh_virial =
         libewald::particle_mesh_periodic_virial(plan,
+                                                gradient_kernel,
                                                 cutoffs.real_space,
                                                 positions,
                                                 dipoles,
@@ -260,8 +262,13 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
                                                 libewald::SerialExecutor{});
 
     const libewald::EwaldPlan<libewald::DipoleFieldKernel> direct_plan(cell, kernel, cutoffs);
-    const auto direct_virial = libewald::periodic_virial(
-        direct_plan, positions, dipoles, zero_mode, neighbors, libewald::SerialExecutor{});
+    const auto direct_virial = libewald::periodic_virial(direct_plan,
+                                                         gradient_kernel,
+                                                         positions,
+                                                         dipoles,
+                                                         zero_mode,
+                                                         neighbors,
+                                                         libewald::SerialExecutor{});
 
     const auto reference = libewald::periodic_virial_finite_difference(
         cell,
@@ -296,9 +303,10 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
 TEST_CASE("Analytical particle-mesh dipole virial agrees with its finite difference",
           "[particle_mesh_ewald_sum][periodic_virial]")
 {
-    const auto                        cell = triclinic_particle_mesh_cell();
-    const libewald::DipoleFieldKernel kernel(0.7);
-    libewald::TensorField<double, 3>  positions(3);
+    const auto                                cell = triclinic_particle_mesh_cell();
+    const libewald::DipoleFieldKernel         kernel(0.7);
+    const libewald::DipoleFieldGradientKernel gradient_kernel(0.7);
+    libewald::TensorField<double, 3>          positions(3);
     const auto set_position = [&](std::size_t particle, double x, double y, double z)
     {
         libewald::Tensor<double, 3> fractional;
@@ -342,6 +350,7 @@ TEST_CASE("Analytical particle-mesh dipole virial agrees with its finite differe
     const libewald::AllPairsNeighborList neighbors(positions.size());
 
     const auto analytic = libewald::particle_mesh_periodic_virial(plan,
+                                                                  gradient_kernel,
                                                                   cutoffs.real_space,
                                                                   positions,
                                                                   dipoles,
@@ -380,7 +389,9 @@ TEST_CASE("Analytical particle-mesh quadrupole virial agrees with its finite dif
 {
     const auto                                    cell = triclinic_particle_mesh_cell();
     const libewald::QuadrupoleFieldGradientKernel kernel(0.7);
-    libewald::TensorField<double, 3>              positions(2);
+    const libewald::MultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
+                                     gradient_kernel(0.7);
+    libewald::TensorField<double, 3> positions(2);
     const auto set_position = [&](std::size_t particle, double x, double y, double z)
     {
         libewald::Tensor<double, 3> fractional;
@@ -424,6 +435,7 @@ TEST_CASE("Analytical particle-mesh quadrupole virial agrees with its finite dif
     const libewald::AllPairsNeighborList neighbors(positions.size());
 
     const auto analytic = libewald::particle_mesh_periodic_virial(plan,
+                                                                  gradient_kernel,
                                                                   cutoffs.real_space,
                                                                   positions,
                                                                   quadrupoles,

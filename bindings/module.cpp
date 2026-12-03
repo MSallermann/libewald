@@ -755,16 +755,59 @@ class PreparedParticleMesh
             const auto evaluate_with_neighbors =
                 [&]<class NeighborList>(const NeighborList& candidate_neighbors)
             {
-                if constexpr (requires {
-                                  libewald::particle_mesh_periodic_virial(plan_,
-                                                                          real_space_cutoff_,
-                                                                          position_field,
-                                                                          source_field,
-                                                                          context,
-                                                                          workspace_,
-                                                                          candidate_neighbors,
-                                                                          executor_);
-                              })
+                if constexpr (libewald::detail::MultipoleEnergyVirialKernel<Kernel>)
+                {
+                    using GradientKernel = libewald::MultipoleKernel<
+                        libewald::detail::MultipoleKernelTraits<Kernel>::multipole_order,
+                        libewald::detail::MultipoleKernelTraits<Kernel>::multipole_order,
+                        libewald::detail::MultipoleKernelTraits<Kernel>::convention>;
+                    const GradientKernel gradient_kernel(plan_.kernel().alpha());
+                    if constexpr (requires {
+                                      libewald::particle_mesh_periodic_virial(plan_,
+                                                                              gradient_kernel,
+                                                                              real_space_cutoff_,
+                                                                              position_field,
+                                                                              source_field,
+                                                                              context,
+                                                                              workspace_,
+                                                                              candidate_neighbors,
+                                                                              executor_);
+                                  })
+                    {
+                        const auto value =
+                            libewald::particle_mesh_periodic_virial(plan_,
+                                                                    gradient_kernel,
+                                                                    real_space_cutoff_,
+                                                                    position_field,
+                                                                    source_field,
+                                                                    context,
+                                                                    workspace_,
+                                                                    candidate_neighbors,
+                                                                    executor_);
+                        for (std::size_t row = 0; row < 3; ++row)
+                        {
+                            for (std::size_t column = 0; column < 3; ++column)
+                            {
+                                output_view(row, column) = value(row, column);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        throw std::runtime_error(
+                            "Analytical particle-mesh virial is unavailable for this kernel");
+                    }
+                }
+                else if constexpr (requires {
+                                       libewald::particle_mesh_periodic_virial(plan_,
+                                                                               real_space_cutoff_,
+                                                                               position_field,
+                                                                               source_field,
+                                                                               context,
+                                                                               workspace_,
+                                                                               candidate_neighbors,
+                                                                               executor_);
+                                   })
                 {
                     const auto value = libewald::particle_mesh_periodic_virial(plan_,
                                                                                real_space_cutoff_,

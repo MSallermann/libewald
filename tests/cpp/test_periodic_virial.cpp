@@ -50,14 +50,16 @@ TEST_CASE("Quadrupole periodic virial agrees with a cell-strain finite differenc
     }
 
     const libewald::QuadrupoleFieldGradientKernel kernel(0.7);
-    constexpr libewald::EwaldCutoffs              cutoffs{2.5, 4.0};
-    const libewald::EwaldPlan                     plan(cell, kernel, cutoffs);
-    const libewald::MultipoleZeroModeContext      context{};
-    const libewald::AllPairsNeighborList          neighbors(positions.size());
-    const libewald::SerialExecutor                executor;
+    const libewald::MultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
+                                             gradient_kernel(0.7);
+    constexpr libewald::EwaldCutoffs         cutoffs{2.5, 4.0};
+    const libewald::EwaldPlan                plan(cell, kernel, cutoffs);
+    const libewald::MultipoleZeroModeContext context{};
+    const libewald::AllPairsNeighborList     neighbors(positions.size());
+    const libewald::SerialExecutor           executor;
 
-    const auto analytic =
-        libewald::periodic_virial(plan, positions, quadrupoles, context, neighbors, executor);
+    const auto analytic = libewald::periodic_virial(
+        plan, gradient_kernel, positions, quadrupoles, context, neighbors, executor);
     const auto energy = [&](const libewald::PeriodicCell&           strained_cell,
                             const libewald::TensorField<double, 3>& strained_positions)
     {
@@ -272,6 +274,7 @@ TEST_CASE("Dipole periodic virial agrees with a cell-strain finite difference", 
     dipoles(1, 2) = 0.6;
 
     const libewald::DipoleFieldKernel                   kernel(0.7);
+    const libewald::DipoleFieldGradientKernel           gradient_kernel(0.7);
     constexpr libewald::EwaldCutoffs                    cutoffs{2.5, 4.0};
     const libewald::EwaldPlan                           plan(cell, kernel, cutoffs);
     libewald::DipoleFieldKernel::zero_mode_context_type context;
@@ -284,8 +287,8 @@ TEST_CASE("Dipole periodic virial agrees with a cell-strain finite difference", 
     const libewald::AllPairsNeighborList neighbors(positions.size());
     const libewald::SerialExecutor       executor;
 
-    const auto analytic =
-        libewald::periodic_virial(plan, positions, dipoles, context, neighbors, executor);
+    const auto analytic = libewald::periodic_virial(
+        plan, gradient_kernel, positions, dipoles, context, neighbors, executor);
     const auto energy = [&](const libewald::PeriodicCell&           strained_cell,
                             const libewald::TensorField<double, 3>& strained_positions)
     {
