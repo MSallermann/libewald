@@ -337,33 +337,6 @@ py::array_t<double> dipole_force_from_buffers(const py::buffer& dipoles,
     return result;
 }
 
-py::array_t<double> dipole_torque_from_buffers(const py::buffer& dipoles, const py::buffer& fields)
-{
-    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
-    const auto field_info     = checked_buffer(fields, "fields");
-    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
-    const auto electric_field = vector_field_from_buffer(field_info, "fields");
-    require_same_size(dipole_field.size(), electric_field.size(), "dipoles", "fields");
-
-    py::array_t<double> result(py::array::ShapeContainer{
-        static_cast<py::ssize_t>(dipole_field.size()), static_cast<py::ssize_t>(3)});
-    auto                output = result.mutable_unchecked<2>();
-    {
-        py::gil_scoped_release release;
-        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
-        {
-            const auto torque =
-                libewald::dipole_torque(dipole_field[particle], electric_field[particle]);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
-                    torque(axis);
-            }
-        }
-    }
-    return result;
-}
-
 template <class Kernel, class SourceField>
 auto ewald_sum_from_fields(const libewald::PeriodicCell&                     cell,
                            const Kernel&                                     kernel,
@@ -1162,14 +1135,6 @@ PYBIND11_MODULE(_core, module)
         py::arg("dipoles"),
         py::arg("field_gradients"),
         R"doc(Return the per-particle translational force from a field gradient.)doc");
-    module.def(
-        "dipole_torque",
-        [](const py::buffer& dipoles, const py::buffer& fields)
-        { return dipole_torque_from_buffers(dipoles, fields); },
-        py::arg("dipoles"),
-        py::arg("fields"),
-        R"doc(Return the per-particle torque ``p cross E``.)doc");
-
     py::class_<libewald::PeriodicCell>(module, "PeriodicCell", R"doc(
 Geometry of a three-dimensional periodic simulation cell.
 

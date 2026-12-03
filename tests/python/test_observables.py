@@ -29,6 +29,3 @@ def test_dipole_observables():
         libewald.dipole_force(dipoles, gradients),
         [dipoles[0] @ gradients[0], dipoles[1] @ gradients[1]],
     )
-    np.testing.assert_allclose(
-        libewald.dipole_torque(dipoles, fields), np.cross(dipoles, fields)
-    )

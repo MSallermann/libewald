@@ -111,7 +111,7 @@ def main() -> None:
     forces = libewald.charge_force(charges, electric_field) + libewald.dipole_force(
         dipoles, field_gradient
     )
-    torques = libewald.dipole_torque(dipoles, electric_field)
+    torques = np.cross(dipoles, electric_field)
 
     step = 1.0e-5
     positions_plus = positions.copy()

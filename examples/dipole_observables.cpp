@@ -105,6 +105,16 @@ void print_vector(const char* label, const libewald::Tensor<double, 3>& value)
               << "]\n";
 }
 
+template <libewald::detail::TensorArgument Left, libewald::detail::TensorArgument Right>
+libewald::Tensor<double, 3> cross_product(const Left& left, const Right& right)
+{
+    libewald::Tensor<double, 3> result;
+    result(0) = left(1) * right(2) - left(2) * right(1);
+    result(1) = left(2) * right(0) - left(0) * right(2);
+    result(2) = left(0) * right(1) - left(1) * right(0);
+    return result;
+}
+
 }  // namespace
 
 int main()
@@ -181,7 +191,7 @@ int main()
         {
             total_force(axis) = charge_force_value(axis) + dipole_force_value(axis);
         }
-        const auto torque = libewald::dipole_torque(dipoles[particle], electric_field);
+        const auto torque = cross_product(dipoles[particle], electric_field);
 
         std::cout << "particle " << particle << ":\n";
         std::cout << "  charge energy = " << charge_energy << "\n";
@@ -228,7 +238,7 @@ int main()
     const auto   analytic_charge_force = libewald::charge_force(charges(0), total_electric_field);
     const auto   analytic_dipole_force = libewald::dipole_force(dipoles[0], total_field_gradient);
     const double analytic_force        = analytic_charge_force(0) + analytic_dipole_force(0);
-    const auto   analytic_torque       = libewald::dipole_torque(dipoles[0], total_electric_field);
+    const auto   analytic_torque       = cross_product(dipoles[0], total_electric_field);
     std::cout << "total energy = " << total_energy << "\n";
     std::cout << "particle 0 x force: analytic = " << analytic_force
               << ", finite difference = " << finite_difference_force << "\n";
