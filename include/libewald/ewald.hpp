@@ -6,6 +6,7 @@
 #include <libewald/grid.hpp>
 #include <libewald/mesh_interpolation.hpp>
 #include <libewald/neighbor_list.hpp>
+#include <libewald/observables.hpp>
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <libewald/particle_mesh_sum.hpp>
 #ifdef LIBEWALD_HAS_FFTW

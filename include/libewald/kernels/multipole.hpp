@@ -38,6 +38,13 @@ struct MultipoleZeroModeContext
 /// @brief Backward-readable name for the Coulomb-field boundary context.
 using CoulombFieldZeroModeContext = MultipoleZeroModeContext;
 
+/** @brief Sign convention used by a multipole interaction operator. */
+enum class MultipoleKernelConvention
+{
+    physical_field,  ///< Include the electric-field sign for the source rank.
+    raw_derivative   ///< Represent the unsigned Cartesian derivative tensor.
+};
+
 namespace detail
 {
 template <std::size_t... Axes>
@@ -282,18 +289,20 @@ void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
  * @brief Gaussian Ewald kernel for a Cartesian multipole and its derivatives.
  * @tparam MultipoleOrder Rank of each source multipole.
  * @tparam DerivativeOrder Number of spatial derivatives applied to the field.
+ * @tparam Convention Sign convention for the source multipole coupling.
  *
  * The kernel evaluates
  *
  * @f[
  *   T_{a_0\ldots a_m b_0\ldots b_l}(\mathbf r)
- *   = (-1)^{l+1}\partial_{a_0}\cdots\partial_{a_m}
+ *   = C_l\partial_{a_0}\cdots\partial_{a_m}
  *     \partial_{b_0}\cdots\partial_{b_l}\frac{1}{r},
  * @f]
  *
- * where ``l = MultipoleOrder`` and ``m = DerivativeOrder``. The leading axes
- * produce the requested field (or field derivative), and the trailing axes
- * contract with the source multipole.
+ * where ``l = MultipoleOrder``, ``m = DerivativeOrder``, and ``C_l`` is the
+ * source-rank electric-field sign for ``physical_field`` or one for
+ * ``raw_derivative``. The leading axes produce the requested field (or field
+ * derivative), and the trailing axes contract with the source multipole.
  *
  * ``MultipoleOrder == 0`` gives a scalar-charge Coulomb field. ``MultipoleOrder
  * == 1`` gives the field of point dipoles. Higher source ranks use the same
@@ -304,7 +313,9 @@ void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
  * use ``SplitComplexOperator`` while even ranks retain the cheaper real-tensor
  * representation.
  */
-template <std::size_t MultipoleOrder, std::size_t DerivativeOrder = 0>
+template <std::size_t               MultipoleOrder,
+          std::size_t               DerivativeOrder = 0,
+          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field>
 class MultipoleKernel
 {
     static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder + 1;
@@ -351,7 +362,9 @@ class MultipoleKernel
         const coordinate_type& displacement) const noexcept
     {
         auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
-        constexpr double sign = MultipoleOrder % 2 == 0 ? -1.0 : 1.0;
+        constexpr double sign = Convention == MultipoleKernelConvention::raw_derivative
+                                    ? 1.0
+                                    : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -376,7 +389,9 @@ class MultipoleKernel
                                           std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
                                           wavevector_squared;
         constexpr std::size_t phase     = operator_rank % 4;
-        constexpr double      source_sign = MultipoleOrder % 2 == 0 ? -1.0 : 1.0;
+        constexpr double      source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? 1.0
+                                                : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
         if constexpr (operator_rank % 2 == 0)
         {
             reciprocal_space_operator_type result;
@@ -402,7 +417,9 @@ class MultipoleKernel
     [[nodiscard]] self_operator_type self() const noexcept
     {
         auto             result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
-        constexpr double sign   = MultipoleOrder % 2 == 0 ? -1.0 : 1.0;
+        constexpr double sign   = Convention == MultipoleKernelConvention::raw_derivative
+                                      ? 1.0
+                                      : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -444,5 +461,6 @@ class MultipoleKernel
 static_assert(EwaldKernel<MultipoleKernel<0>>);
 static_assert(EwaldKernel<MultipoleKernel<0, 1>>);
 static_assert(EwaldKernel<MultipoleKernel<1>>);
+static_assert(EwaldKernel<MultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>>);
 
 }  // namespace libewald
