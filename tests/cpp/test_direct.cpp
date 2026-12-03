@@ -3,7 +3,7 @@
 #include <cmath>
 #include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <numbers>
 
@@ -106,9 +106,9 @@ TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]"
 
 TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_sum]")
 {
-    constexpr double                  alpha = 0.8;
-    const auto                        cell  = reciprocal_unit_cell();
-    const libewald::DipoleFieldKernel kernel(alpha);
+    constexpr double                      alpha = 0.8;
+    const auto                            cell  = reciprocal_unit_cell();
+    const libewald::MultipoleKernel<1, 0> kernel(alpha);
 
     libewald::TensorField<double, 3> positions(1);
     positions(0, 0) = 0.3;
@@ -117,7 +117,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
     double                                     source_storage[4]{1.0, 2.0, -1.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 1, {4, 1});
 
-    libewald::DipoleFieldKernel::zero_mode_context_type zero_mode_context;
+    libewald::MultipoleKernel<1, 0>::zero_mode_context_type zero_mode_context;
     for (std::size_t component = 0; component < 3; ++component)
     {
         zero_mode_context.total_dipole(component) = dipoles(0, component);

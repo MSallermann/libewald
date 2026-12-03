@@ -6,10 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <libewald/ewald.hpp>
-#include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
-#include <libewald/kernels/quadrupole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -94,18 +92,6 @@ libewald::PeriodicCell::matrix_type matrix_from_buffer(const py::buffer& values)
         }
     }
     return result;
-}
-
-libewald::TensorView<double, 3, 3> matrix_view_from_info(const py::buffer_info& info,
-                                                         std::string_view       argument_name)
-{
-    if (info.ndim != 2 || info.shape[0] != 3 || info.shape[1] != 3)
-    {
-        throw py::value_error(std::string(argument_name) + " must have shape (3, 3)");
-    }
-    return {static_cast<double*>(info.ptr),
-            {element_stride(info.strides[0], argument_name),
-             element_stride(info.strides[1], argument_name)}};
 }
 
 py::array_t<double> vector_to_numpy(const libewald::Tensor<double, 3>& values)
@@ -239,7 +225,11 @@ template <class Kernel>
 auto context_from_object(const py::object& value) -> typename Kernel::zero_mode_context_type
 {
     using context_type = typename Kernel::zero_mode_context_type;
-    if constexpr (std::is_empty_v<context_type>)
+    if constexpr (requires { typename Kernel::base_kernel_type; })
+    {
+        return context_from_object<typename Kernel::base_kernel_type>(value);
+    }
+    else if constexpr (std::is_empty_v<context_type>)
     {
         static_cast<void>(value);
         return {};
@@ -393,12 +383,8 @@ class PreparedParticleMesh
                               const py::buffer_info&              output,
                               const py::object&                   zero_mode_context,
                               const libewald::VerletNeighborList* neighbors) = 0;
-        virtual void virial(const py::buffer_info&              positions,
-                            const py::buffer_info&              sources,
-                            const py::buffer_info&              output,
-                            const py::object&                   zero_mode_context,
-                            const libewald::VerletNeighborList* neighbors)   = 0;
-        virtual void update_cell(const libewald::PeriodicCell& cell)         = 0;
+
+        virtual void update_cell(const libewald::PeriodicCell& cell) = 0;
     };
 
     template <class Kernel, std::size_t SplineOrder>
@@ -455,104 +441,6 @@ class PreparedParticleMesh
                                         workspace_,
                                         candidate_neighbors,
                                         executor_);
-            };
-
-            py::gil_scoped_release release;
-            if (neighbors != nullptr)
-            {
-                evaluate_with_neighbors(*neighbors);
-            }
-            else
-            {
-                evaluate_with_neighbors(libewald::AllPairsNeighborList(position_field.size()));
-            }
-        }
-
-        void virial(const py::buffer_info&              positions,
-                    const py::buffer_info&              sources,
-                    const py::buffer_info&              output,
-                    const py::object&                   zero_mode_context,
-                    const libewald::VerletNeighborList* neighbors) override
-        {
-            const auto position_field =
-                field_view_from_info<const double, 3>(positions, "positions");
-            const auto source_field = source_traits::from_const_info(sources, "sources");
-            auto       output_view  = matrix_view_from_info(output, "out");
-            const auto context      = context_from_object<Kernel>(zero_mode_context);
-
-            const auto evaluate_with_neighbors =
-                [&]<class NeighborList>(const NeighborList& candidate_neighbors)
-            {
-                if constexpr (libewald::detail::MultipoleEnergyVirialKernel<Kernel>)
-                {
-                    using GradientKernel = libewald::MultipoleKernel<
-                        libewald::detail::MultipoleKernelTraits<Kernel>::multipole_order,
-                        libewald::detail::MultipoleKernelTraits<Kernel>::multipole_order,
-                        libewald::detail::MultipoleKernelTraits<Kernel>::convention>;
-                    const GradientKernel gradient_kernel(plan_.kernel().alpha());
-                    if constexpr (requires {
-                                      libewald::periodic_virial(plan_,
-                                                                gradient_kernel,
-                                                                position_field,
-                                                                source_field,
-                                                                context,
-                                                                workspace_,
-                                                                candidate_neighbors,
-                                                                executor_);
-                                  })
-                    {
-                        const auto value = libewald::periodic_virial(plan_,
-                                                                     gradient_kernel,
-                                                                     position_field,
-                                                                     source_field,
-                                                                     context,
-                                                                     workspace_,
-                                                                     candidate_neighbors,
-                                                                     executor_);
-                        for (std::size_t row = 0; row < 3; ++row)
-                        {
-                            for (std::size_t column = 0; column < 3; ++column)
-                            {
-                                output_view(row, column) = value(row, column);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        throw std::runtime_error(
-                            "Analytical particle-mesh virial is unavailable for this kernel");
-                    }
-                }
-                else if constexpr (requires {
-                                       libewald::periodic_virial(plan_,
-                                                                 position_field,
-                                                                 source_field,
-                                                                 context,
-                                                                 workspace_,
-                                                                 candidate_neighbors,
-                                                                 executor_);
-                                   })
-                {
-                    const auto value = libewald::periodic_virial(plan_,
-                                                                 position_field,
-                                                                 source_field,
-                                                                 context,
-                                                                 workspace_,
-                                                                 candidate_neighbors,
-                                                                 executor_);
-                    for (std::size_t row = 0; row < 3; ++row)
-                    {
-                        for (std::size_t column = 0; column < 3; ++column)
-                        {
-                            output_view(row, column) = value(row, column);
-                        }
-                    }
-                }
-                else
-                {
-                    throw std::runtime_error(
-                        "Analytical particle-mesh virial is unavailable for this kernel");
-                }
             };
 
             py::gil_scoped_release release;
@@ -630,26 +518,6 @@ class PreparedParticleMesh
                                   optional_neighbor_list(neighbor_list));
     }
 
-    void virial(const py::buffer& positions,
-                const py::buffer& sources,
-                const py::buffer& output,
-                const py::object& zero_mode_context,
-                const py::object& neighbor_list)
-    {
-        const auto position_info = checked_buffer(positions, "positions");
-        const auto source_info   = checked_buffer(sources, "sources");
-        const auto output_info   = checked_buffer(output, "out");
-        if (output_info.readonly)
-        {
-            throw py::value_error("out must be writable");
-        }
-        implementation_->virial(position_info,
-                                source_info,
-                                output_info,
-                                zero_mode_context,
-                                optional_neighbor_list(neighbor_list));
-    }
-
     void update_cell(const libewald::PeriodicCell& cell) { implementation_->update_cell(cell); }
 
    private:
@@ -671,16 +539,6 @@ class PreparedParticleMesh
                   const py::buffer&,
                   const py::object&,
                   const py::object&)
-    {
-        throw std::runtime_error(
-            "PreparedParticleMesh requires a libewald build with FFTW enabled");
-    }
-
-    void virial(const py::buffer&,
-                const py::buffer&,
-                const py::buffer&,
-                const py::object&,
-                const py::object&)
     {
         throw std::runtime_error(
             "PreparedParticleMesh requires a libewald build with FFTW enabled");
@@ -754,6 +612,25 @@ void bind_prepared_particle_mesh_constructor(py::class_<PreparedParticleMesh>& t
              py::arg("threads")      = 0);
 }
 
+// The adapter uses the same prepared evaluators and caller-owned output buffers.
+template <class Kernel>
+void bind_strain_kernel(py::module_&                      module,
+                        const char*                       name,
+                        py::class_<PreparedEwald>&        direct,
+                        py::class_<PreparedParticleMesh>& mesh)
+{
+    using Derivative = libewald::StrainDerivativeKernel<Kernel>;
+    py::class_<Derivative>(module, name);
+    module.def(
+        "StrainDerivativeKernel",
+        [](const Kernel& kernel) { return Derivative{kernel}; },
+        py::arg("kernel"),
+        "Adapt a kernel to analytical cell-deformation derivatives. The result shape "
+        "appends (3, 3); fractional positions and Cartesian sources stay fixed.");
+    bind_prepared_ewald_constructor<Derivative>(direct);
+    bind_prepared_particle_mesh_constructor<Derivative>(mesh);
+}
+
 void validate_alpha(double alpha)
 {
     if (!(alpha > 0.0) || !std::isfinite(alpha))
@@ -784,6 +661,24 @@ void validate_external_permittivity(double external_permittivity)
     {
         throw py::value_error("external_permittivity must be at least one");
     }
+}
+
+// Python selects among compiled C++ specializations through one public factory.
+// The concrete classes are private implementation types accepted by prepared plans.
+template <std::size_t                         MultipoleOrder,
+          std::size_t                         DerivativeOrder,
+          libewald::MultipoleKernelConvention Convention =
+              libewald::MultipoleKernelConvention::physical_field>
+void bind_multipole_kernel(py::module_& module, const char* name)
+{
+    using Kernel = libewald::MultipoleKernel<MultipoleOrder, DerivativeOrder, Convention>;
+    py::class_<Kernel>(module, name)
+        .def_property_readonly("alpha", &Kernel::alpha)
+        .def_property_readonly("multipole_order",
+                               [](const Kernel&) { return Kernel::multipole_order; })
+        .def_property_readonly("derivative_order",
+                               [](const Kernel&) { return Kernel::derivative_order; })
+        .def_property_readonly("convention", [](const Kernel&) { return Convention; });
 }
 
 }  // namespace
@@ -902,21 +797,23 @@ Prepared allocation-free particle-mesh Ewald evaluator.
 The constructor creates the FFT plans, reciprocal operators, and reusable mesh
 workspace. ``evaluate`` reuses them and writes into the caller-provided ``out``
 buffer, whose shape must match the kernel result field. The position and source
-buffers may be strided. ``virial`` writes the analytical 3 x 3 periodic virial
+buffers may be strided. A StrainDerivativeKernel produces field derivatives
 into a caller-provided buffer. ``update_cell`` rebuilds only cell-dependent reciprocal
 operators; the FFT plans and mesh storage remain reusable.
 )doc");
     bind_prepared_particle_mesh_constructor<libewald::CoulombPotentialKernel>(
         prepared_particle_mesh);
     bind_prepared_particle_mesh_constructor<libewald::YukawaChargeKernel>(prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::DipoleFieldKernel>(prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::CoulombFieldKernel<0>>(
+    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<1, 0>>(
         prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::CoulombFieldGradientKernel>(
+    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<0, 0>>(
         prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::DipoleFieldGradientKernel>(
+    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<0, 1>>(
         prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::QuadrupoleFieldGradientKernel>(
+    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<1, 1>>(
+        prepared_particle_mesh);
+    bind_prepared_particle_mesh_constructor<
+        libewald::MultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>>(
         prepared_particle_mesh);
     prepared_particle_mesh
         .def(
@@ -928,20 +825,6 @@ operators; the FFT plans and mesh storage remain reusable.
                const py::object&     zero_mode_context,
                const py::object&     neighbor_list)
             { evaluator.evaluate(positions, sources, out, zero_mode_context, neighbor_list); },
-            py::arg("positions"),
-            py::arg("sources"),
-            py::arg("out"),
-            py::arg("zero_mode_context") = py::none(),
-            py::arg("neighbor_list")     = py::none())
-        .def(
-            "virial",
-            [](PreparedParticleMesh& evaluator,
-               const py::buffer&     positions,
-               const py::buffer&     sources,
-               const py::buffer&     out,
-               const py::object&     zero_mode_context,
-               const py::object&     neighbor_list)
-            { evaluator.virial(positions, sources, out, zero_mode_context, neighbor_list); },
             py::arg("positions"),
             py::arg("sources"),
             py::arg("out"),
@@ -960,11 +843,13 @@ kernel result field. The position and source buffers may be strided.
 )doc");
     bind_prepared_ewald_constructor<libewald::CoulombPotentialKernel>(prepared_ewald);
     bind_prepared_ewald_constructor<libewald::YukawaChargeKernel>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::DipoleFieldKernel>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::CoulombFieldKernel<0>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::CoulombFieldGradientKernel>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::DipoleFieldGradientKernel>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::QuadrupoleFieldGradientKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::MultipoleKernel<1, 0>>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 0>>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 1>>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::MultipoleKernel<1, 1>>(prepared_ewald);
+    bind_prepared_ewald_constructor<
+        libewald::MultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>>(
+        prepared_ewald);
     prepared_ewald
         .def(
             "evaluate",
@@ -993,68 +878,62 @@ kernel result field. The position and source buffers may be strided.
              py::arg("alpha"))
         .def_property_readonly("alpha", &libewald::CoulombPotentialKernel::alpha);
 
-    py::class_<libewald::DipoleFieldKernel>(
-        module, "DipoleFieldKernel", "Gaussian Ewald splitting for point dipoles.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::DipoleFieldKernel(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::DipoleFieldKernel::alpha);
+    using Convention = libewald::MultipoleKernelConvention;
+    py::enum_<Convention>(module, "MultipoleKernelConvention")
+        .value("physical_field", Convention::physical_field)
+        .value("raw_derivative", Convention::raw_derivative);
 
-    py::class_<libewald::DipoleFieldGradientKernel>(
-        module,
-        "DipoleFieldGradientKernel",
-        "Gaussian Ewald splitting for the Cartesian gradient of a dipole field.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::DipoleFieldGradientKernel(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::DipoleFieldGradientKernel::alpha);
+    bind_multipole_kernel<0, 0>(module, "_MultipoleKernel_0_0");
+    bind_multipole_kernel<0, 1>(module, "_MultipoleKernel_0_1");
+    bind_multipole_kernel<1, 0>(module, "_MultipoleKernel_1_0");
+    bind_multipole_kernel<1, 1>(module, "_MultipoleKernel_1_1");
+    bind_multipole_kernel<2, 1, Convention::raw_derivative>(module, "_MultipoleKernel_2_1_raw");
 
-    py::class_<libewald::CoulombFieldKernel<0>>(
-        module,
-        "CoulombFieldKernel",
-        "Gaussian Ewald splitting for the electric field generated by scalar charges.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::CoulombFieldKernel<0>(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombFieldKernel<0>::alpha);
-
-    py::class_<libewald::CoulombFieldGradientKernel>(
-        module,
-        "CoulombFieldGradientKernel",
-        "Gaussian Ewald splitting for the Cartesian gradient of the Coulomb field.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::CoulombFieldGradientKernel(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombFieldGradientKernel::alpha);
-
-    py::class_<libewald::QuadrupoleFieldGradientKernel>(
-        module,
-        "QuadrupoleFieldGradientKernel",
-        "Gaussian Ewald splitting for Cartesian quadrupoles.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::QuadrupoleFieldGradientKernel(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::QuadrupoleFieldGradientKernel::alpha);
+    module.def(
+        "MultipoleKernel",
+        [](double      alpha,
+           std::size_t multipole_order,
+           std::size_t derivative_order,
+           Convention  convention) -> py::object
+        {
+            validate_alpha(alpha);
+            if (convention == Convention::physical_field)
+            {
+                if (multipole_order == 0 && derivative_order == 0)
+                {
+                    return py::cast(libewald::MultipoleKernel<0, 0>(alpha));
+                }
+                if (multipole_order == 0 && derivative_order == 1)
+                {
+                    return py::cast(libewald::MultipoleKernel<0, 1>(alpha));
+                }
+                if (multipole_order == 1 && derivative_order == 0)
+                {
+                    return py::cast(libewald::MultipoleKernel<1, 0>(alpha));
+                }
+                if (multipole_order == 1 && derivative_order == 1)
+                {
+                    return py::cast(libewald::MultipoleKernel<1, 1>(alpha));
+                }
+            }
+            else if (convention == Convention::raw_derivative && multipole_order == 2 &&
+                     derivative_order == 1)
+            {
+                return py::cast(libewald::MultipoleKernel<2, 1, Convention::raw_derivative>(alpha));
+            }
+            throw py::value_error(
+                "Unsupported multipole specialization: Python supports (multipole_order, "
+                "derivative_order) = (0, 0), (0, 1), (1, 0), (1, 1) with physical_field, "
+                "and (2, 1) with raw_derivative.");
+        },
+        py::arg("alpha"),
+        py::kw_only(),
+        py::arg("multipole_order"),
+        py::arg("derivative_order"),
+        py::arg("convention") = Convention::physical_field,
+        "Create a compiled MultipoleKernel specialization. Sources have multipole_order "
+        "Cartesian axes; results have derivative_order + 1. Supported orders are "
+        "(0, 0), (0, 1), (1, 0), (1, 1) for physical_field and (2, 1) for raw_derivative.");
 
     py::class_<libewald::YukawaChargeKernel>(
         module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
@@ -1070,17 +949,17 @@ kernel result field. The position and source buffers may be strided.
         .def_property_readonly("alpha", &libewald::YukawaChargeKernel::alpha)
         .def_property_readonly("kappa", &libewald::YukawaChargeKernel::kappa);
 
-    using CoulombFieldZeroModeContext = libewald::CoulombFieldZeroModeContext;
-    py::class_<CoulombFieldZeroModeContext>(
+    using MultipoleZeroModeContext = libewald::MultipoleZeroModeContext;
+    py::class_<MultipoleZeroModeContext>(
         module,
-        "CoulombFieldZeroModeContext",
+        "MultipoleZeroModeContext",
         "Dipole moment and boundary conditions for a Coulomb field zero mode.")
         .def(py::init(
                  [](const py::buffer& total_dipole, double volume, double external_permittivity)
                  {
                      validate_volume(volume);
                      validate_external_permittivity(external_permittivity);
-                     return CoulombFieldZeroModeContext{
+                     return MultipoleZeroModeContext{
                          vector_from_buffer(total_dipole, "total_dipole"),
                          volume,
                          external_permittivity};
@@ -1090,23 +969,22 @@ kernel result field. The position and source buffers may be strided.
              py::arg("external_permittivity") = std::numeric_limits<double>::infinity())
         .def_property(
             "total_dipole",
-            [](const CoulombFieldZeroModeContext& context)
+            [](const MultipoleZeroModeContext& context)
             { return vector_to_numpy(context.total_dipole); },
-            [](CoulombFieldZeroModeContext& context, const py::buffer& total_dipole)
+            [](MultipoleZeroModeContext& context, const py::buffer& total_dipole)
             { context.total_dipole = vector_from_buffer(total_dipole, "total_dipole"); })
         .def_property(
             "volume",
-            [](const CoulombFieldZeroModeContext& context) { return context.volume; },
-            [](CoulombFieldZeroModeContext& context, double volume)
+            [](const MultipoleZeroModeContext& context) { return context.volume; },
+            [](MultipoleZeroModeContext& context, double volume)
             {
                 validate_volume(volume);
                 context.volume = volume;
             })
         .def_property(
             "external_permittivity",
-            [](const CoulombFieldZeroModeContext& context)
-            { return context.external_permittivity; },
-            [](CoulombFieldZeroModeContext& context, double external_permittivity)
+            [](const MultipoleZeroModeContext& context) { return context.external_permittivity; },
+            [](MultipoleZeroModeContext& context, double external_permittivity)
             {
                 validate_external_permittivity(external_permittivity);
                 context.external_permittivity = external_permittivity;
@@ -1134,4 +1012,18 @@ kernel result field. The position and source buffers may be strided.
                 validate_volume(volume);
                 context.volume = volume;
             });
+    bind_strain_kernel<libewald::CoulombPotentialKernel>(
+        module, "_CoulombPotentialStrain", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::YukawaChargeKernel>(
+        module, "_YukawaStrain", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::MultipoleKernel<0, 0>>(
+        module, "_MultipoleStrain_0_0", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::MultipoleKernel<0, 1>>(
+        module, "_MultipoleStrain_0_1", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::MultipoleKernel<1, 0>>(
+        module, "_MultipoleStrain_1_0", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::MultipoleKernel<1, 1>>(
+        module, "_MultipoleStrain_1_1", prepared_ewald, prepared_particle_mesh);
+    bind_strain_kernel<libewald::MultipoleKernel<2, 1, Convention::raw_derivative>>(
+        module, "_MultipoleStrain_2_1_raw", prepared_ewald, prepared_particle_mesh);
 }

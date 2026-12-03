@@ -25,12 +25,16 @@ def main() -> None:
         ]
     )
     charges = np.array([0.0, 0.8, -0.2])
-    zero_mode = libewald.CoulombFieldZeroModeContext(
+    zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=(charges[:, None] * positions).sum(axis=0),
         volume=cell.volume,
     )
-    field_kernel = libewald.CoulombFieldKernel(alpha)
-    gradient_kernel = libewald.CoulombFieldGradientKernel(alpha)
+    field_kernel = libewald.MultipoleKernel(
+        alpha, multipole_order=0, derivative_order=0
+    )
+    gradient_kernel = libewald.MultipoleKernel(
+        alpha, multipole_order=0, derivative_order=1
+    )
     real_cutoff = 7.0
     reciprocal_cutoff = 7.0
 

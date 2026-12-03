@@ -41,13 +41,13 @@ def dipole_finite_difference(
             -source_left / step,
         ]
     )
-    zero_mode = libewald.CoulombFieldZeroModeContext(
+    zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=np.sum(dipoles, axis=0),
         volume=cell.volume,
     )
     fields_plan = libewald.PreparedEwald(
         cell,
-        libewald.DipoleFieldKernel(alpha),
+        libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0),
         real_space_cutoff,
         reciprocal_space_cutoff,
         particle_capacity=len(positions),
@@ -83,7 +83,12 @@ def main() -> None:
     quadrupoles = np.stack([np.zeros((3, 3)), source_quadrupole])
     gradients_plan = libewald.PreparedEwald(
         cell,
-        libewald.QuadrupoleFieldGradientKernel(alpha),
+        libewald.MultipoleKernel(
+            alpha,
+            multipole_order=2,
+            derivative_order=1,
+            convention=libewald.MultipoleKernelConvention.raw_derivative,
+        ),
         real_space_cutoff,
         reciprocal_space_cutoff,
         particle_capacity=len(positions),

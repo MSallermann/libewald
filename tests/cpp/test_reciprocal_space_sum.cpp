@@ -1,9 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/summation/reciprocal_space.hpp>
 #include <numbers>
 #include <stdexcept>
@@ -79,8 +78,8 @@ TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors
 TEST_CASE("Reciprocal-space sum contracts tensor-valued dipole structure factors",
           "[reciprocal_space_sum]")
 {
-    const auto                        cell = reciprocal_unit_cell();
-    const libewald::DipoleFieldKernel kernel(0.8);
+    const auto                            cell = reciprocal_unit_cell();
+    const libewald::MultipoleKernel<1, 0> kernel(0.8);
 
     // Use padded field views and a nonzero position to exercise strided input
     // together with both the sine and cosine structure-factor accumulators.
@@ -152,8 +151,8 @@ TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[recipro
 TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_space_sum]")
 {
     const auto cell      = reciprocal_unit_cell();
-    using FieldKernel    = libewald::CoulombFieldKernel<0>;
-    using GradientKernel = libewald::CoulombFieldKernel<1>;
+    using FieldKernel    = libewald::MultipoleKernel<0, 0>;
+    using GradientKernel = libewald::MultipoleKernel<0, 1>;
     const FieldKernel                field_kernel(0.7);
     const GradientKernel             gradient_kernel(0.7);
     libewald::TensorField<double, 3> positions(2);

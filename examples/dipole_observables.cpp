@@ -2,9 +2,8 @@
 #include <iomanip>
 #include <iostream>
 #include <libewald/direct.hpp>
-#include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
 #include <limits>
 #include <numbers>
@@ -119,25 +118,26 @@ int main()
     libewald::TensorField<double> charge_potential(positions.size());
 
     const libewald::EwaldPlan charge_field_plan(
-        cell, libewald::CoulombFieldKernel<0>(0.8), cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombFieldKernel<0>> charge_field_workspace(
+        cell, libewald::MultipoleKernel<0, 0>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 0>> charge_field_workspace(
         positions.size(), executor.concurrency());
     libewald::TensorField<double, 3> charge_field(positions.size());
 
     const libewald::EwaldPlan charge_gradient_plan(
-        cell, libewald::CoulombFieldGradientKernel(0.8), cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombFieldGradientKernel> charge_gradient_workspace(
+        cell, libewald::MultipoleKernel<0, 1>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 1>> charge_gradient_workspace(
         positions.size(), executor.concurrency());
     libewald::TensorField<double, 3, 3> charge_field_gradients(positions.size());
 
-    const libewald::EwaldPlan dipole_field_plan(cell, libewald::DipoleFieldKernel(0.8), cutoffs);
-    libewald::EwaldWorkspace<libewald::DipoleFieldKernel> dipole_field_workspace(
+    const libewald::EwaldPlan dipole_field_plan(
+        cell, libewald::MultipoleKernel<1, 0>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 0>> dipole_field_workspace(
         positions.size(), executor.concurrency());
     libewald::TensorField<double, 3> dipole_field(positions.size());
 
     const libewald::EwaldPlan dipole_gradient_plan(
-        cell, libewald::DipoleFieldGradientKernel(0.8), cutoffs);
-    libewald::EwaldWorkspace<libewald::DipoleFieldGradientKernel> dipole_gradient_workspace(
+        cell, libewald::MultipoleKernel<1, 1>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 1>> dipole_gradient_workspace(
         positions.size(), executor.concurrency());
     libewald::TensorField<double, 3, 3> dipole_field_gradients(positions.size());
 

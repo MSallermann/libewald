@@ -1,7 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/summation/self_correction.hpp>
 #include <numbers>
 
@@ -24,9 +24,9 @@ TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_corre
 
 TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]")
 {
-    constexpr double                  alpha = 0.8;
-    const libewald::DipoleFieldKernel kernel(alpha);
-    double                            source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
+    constexpr double                      alpha = 0.8;
+    const libewald::MultipoleKernel<1, 0> kernel(alpha);
+    double source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 2, {4, 1});
 
     double                               correction_storage[8]{};

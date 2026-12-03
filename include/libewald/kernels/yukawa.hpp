@@ -108,16 +108,12 @@ class YukawaChargeKernel
         return result;
     }
 
-    /**
-     * @brief Return the real-space pair virial operator.
-     *
-     * The returned tensor multiplies ``q_i * q_j`` and includes the
-     * displacement factor from differentiating the short-range pair energy
-     * with respect to a homogeneous cell strain.
-     */
-    [[nodiscard]] Tensor<double, 3, 3> real_space_virial(
-        const coordinate_type& displacement) const noexcept
+    /** @brief Short-range field operator derivative r_b dK/dr_a. */
+    [[nodiscard]] real_space_operator_type real_space_strain(const coordinate_type& displacement,
+                                                             std::size_t            row,
+                                                             std::size_t column) const noexcept
     {
+        assert(row < 3 && column < 3);
         const double radius_squared = squared_norm(displacement);
         assert(radius_squared > 0.0);
         const double radius   = std::sqrt(radius_squared);
@@ -130,14 +126,8 @@ class YukawaChargeKernel
             kappa_ * (first - second) / (2.0 * radius_squared) +
             2.0 * alpha_ * std::numbers::inv_sqrtpi * gaussian / radius_squared;
 
-        Tensor<double, 3, 3> result;
-        for (std::size_t row = 0; row < 3; ++row)
-        {
-            for (std::size_t column = 0; column < 3; ++column)
-            {
-                result(row, column) = radial_force * displacement(row) * displacement(column);
-            }
-        }
+        real_space_operator_type result;
+        result() = -radial_force * displacement(row) * displacement(column);
         return result;
     }
 
@@ -160,16 +150,12 @@ class YukawaChargeKernel
         return result;
     }
 
-    /**
-     * @brief Return the reciprocal-space pair virial operator.
-     *
-     * This is the derivative of the ``1 / V`` weighted reciprocal energy mode
-     * with respect to a homogeneous strain, excluding the common ``1 / (2V)``
-     * structure-factor prefactor applied by the summation routine.
-     */
-    [[nodiscard]] Tensor<double, 3, 3> reciprocal_space_virial(
-        const coordinate_type& wavevector) const noexcept
+    /** @brief Reciprocal field derivative -delta_ab K - k_a dK/dk_b; outer 1/V is supplied by the
+     * plan. */
+    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_strain(
+        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
+        assert(row < 3 && column < 3);
         const double wavevector_squared = squared_norm(wavevector);
         assert(wavevector_squared > 0.0);
         const double denominator = wavevector_squared + kappa_ * kappa_;
@@ -177,16 +163,9 @@ class YukawaChargeKernel
             4.0 * std::numbers::pi * std::exp(-denominator / (4.0 * alpha_ * alpha_)) / denominator;
         const double radial_log_derivative = -1.0 / (2.0 * alpha_ * alpha_) - 2.0 / denominator;
 
-        Tensor<double, 3, 3> result;
-        for (std::size_t row = 0; row < 3; ++row)
-        {
-            for (std::size_t column = 0; column < 3; ++column)
-            {
-                result(row, column) =
-                    (row == column ? operator_value : 0.0) +
-                    operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
-            }
-        }
+        reciprocal_space_operator_type result;
+        result() = -(row == column ? operator_value : 0.0) -
+                   operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
         return result;
     }
 
@@ -228,8 +207,12 @@ class YukawaChargeKernel
         return result;
     }
 
-    /// @brief Return the cell derivative of the self-energy operator.
-    [[nodiscard]] Tensor<double, 3, 3> self_virial() const noexcept { return {}; }
+    /// @brief Self operator is independent of the cell at fixed alpha.
+    [[nodiscard]] self_operator_type self_strain(std::size_t row, std::size_t column) const noexcept
+    {
+        assert(row < 3 && column < 3);
+        return {};
+    }
 
     /**
      * @brief Evaluate the finite reciprocal zero-mode contribution.
@@ -248,27 +231,14 @@ class YukawaChargeKernel
         return result;
     }
 
-    /**
-     * @brief Return the Yukawa zero-mode virial.
-     * @param context Total charge and periodic-cell volume.
-     * @return Isotropic virial of the finite zero-mode energy.
-     */
-    [[nodiscard]] Tensor<double, 3, 3> zero_mode_virial(
-        const zero_mode_context_type& context) const noexcept
+    /// @brief Zero-mode field derivative at fixed total source, including the volume response.
+    [[nodiscard]] result_type zero_mode_strain(const zero_mode_context_type& context,
+                                               std::size_t                   row,
+                                               std::size_t                   column) const noexcept
     {
-        assert(context.volume > 0.0);
-        const double kappa_squared = kappa_ * kappa_;
-        const double zero_operator = 4.0 * std::numbers::pi *
-                                     std::exp(-kappa_squared / (4.0 * alpha_ * alpha_)) /
-                                     kappa_squared;
-        const double zero_energy =
-            0.5 * zero_operator * context.total_charge * context.total_charge / context.volume;
-
-        Tensor<double, 3, 3> result;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            result(axis, axis) = zero_energy;
-        }
+        assert(row < 3 && column < 3);
+        result_type result;
+        if (row == column) result() = -zero_mode(context)();
         return result;
     }
 

@@ -112,8 +112,8 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
 
     positions, dipoles = make_configuration(args)
     cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
-    kernel = libewald.DipoleFieldKernel(args.alpha)
-    zero_mode = libewald.CoulombFieldZeroModeContext(
+    kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
+    zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=cell.volume,
         external_permittivity=args.external_permittivity,

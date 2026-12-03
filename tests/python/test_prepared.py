@@ -125,10 +125,10 @@ def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
 def test_dipole_ewald_sum_includes_vacuum_zero_mode():
     alpha = 0.8
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.DipoleFieldKernel(alpha)
+    kernel = libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0)
     positions = np.array([[0.3, -0.2, 0.4]])
     dipoles = np.array([[1.0, 2.0, -1.0]])
-    context = libewald.CoulombFieldZeroModeContext(
+    context = libewald.MultipoleZeroModeContext(
         total_dipole=memoryview(dipoles.sum(axis=0)),
         volume=cell.volume,
         external_permittivity=1.0,
@@ -154,7 +154,7 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
 
 def test_coulomb_field_gradient_binding_returns_rank_two_field():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombFieldGradientKernel(0.8)
+    kernel = libewald.MultipoleKernel(0.8, multipole_order=0, derivative_order=1)
     positions = np.array([[0.3, -0.2, 0.4]])
     charges = np.array([1.0])
 
@@ -175,10 +175,10 @@ def test_coulomb_field_gradient_binding_returns_rank_two_field():
 
 def test_coulomb_field_binding_returns_vector_field():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombFieldKernel(0.8)
+    kernel = libewald.MultipoleKernel(0.8, multipole_order=0, derivative_order=0)
     positions = np.array([[0.3, -0.2, 0.4]])
     charges = np.array([1.0])
-    context = libewald.CoulombFieldZeroModeContext(
+    context = libewald.MultipoleZeroModeContext(
         total_dipole=np.array([0.3, -0.2, 0.4]),
         volume=cell.volume,
         external_permittivity=1.0,
@@ -237,7 +237,12 @@ def test_yukawa_ewald_sum_includes_finite_zero_mode():
 def test_quadrupole_ewald_sum_accepts_rank_two_sources():
     alpha = 0.8
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.QuadrupoleFieldGradientKernel(alpha)
+    kernel = libewald.MultipoleKernel(
+        alpha,
+        multipole_order=2,
+        derivative_order=1,
+        convention=libewald.MultipoleKernelConvention.raw_derivative,
+    )
     positions = np.array([[0.3, -0.2, 0.4]])
     quadrupole_storage = np.zeros((1, 3, 4))
     quadrupoles = quadrupole_storage[:, :, :3]
@@ -299,9 +304,7 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
         np.testing.assert_allclose(results[spline_order], [expected, -expected])
 
     with pytest.raises(ValueError, match="spline_order"):
-        libewald.PreparedParticleMesh(
-            cell, kernel, 2.0, 1.01, grid, spline_order=9
-        )
+        libewald.PreparedParticleMesh(cell, kernel, 2.0, 1.01, grid, spline_order=9)
 
 
 def test_minimum_particle_mesh_grid_covers_reciprocal_cutoff():
@@ -354,7 +357,9 @@ def test_prepared_particle_mesh_reuses_output_and_updates_cell():
     updated_reference_plan.evaluate(positions, charges, updated_reference)
     np.testing.assert_allclose(output, updated_reference)
 
-    gradient_kernel = libewald.CoulombFieldGradientKernel(alpha)
+    gradient_kernel = libewald.MultipoleKernel(
+        alpha, multipole_order=0, derivative_order=1
+    )
     gradient_evaluator = libewald.PreparedParticleMesh(
         updated_cell,
         gradient_kernel,
@@ -384,12 +389,12 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     grid = libewald.GridShape(3, 3, 3)
     positions = np.array([[0.3, -0.2, 0.4]])
     dipoles = np.array([[1.0, 2.0, -1.0]])
-    dipole_context = libewald.CoulombFieldZeroModeContext(
+    dipole_context = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=cell.volume,
         external_permittivity=1.0,
     )
-    dipole_kernel = libewald.DipoleFieldKernel(0.8)
+    dipole_kernel = libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0)
 
     dipole_result_plan = libewald.PreparedParticleMesh(
         cell, dipole_kernel, 0.5, 0.5, grid, spline_order=3, fft_threads=2
@@ -417,7 +422,9 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     )
     np.testing.assert_allclose(dipole_result, dipole_reference)
 
-    field_gradient_kernel = libewald.CoulombFieldGradientKernel(0.8)
+    field_gradient_kernel = libewald.MultipoleKernel(
+        0.8, multipole_order=0, derivative_order=1
+    )
     charges = np.array([1.0])
     field_gradient_plan = libewald.PreparedParticleMesh(
         cell, field_gradient_kernel, 0.5, 0.5, grid, spline_order=5
@@ -435,7 +442,12 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     quadrupoles = np.array([[[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]])
     quadrupole_result_plan = libewald.PreparedParticleMesh(
         cell,
-        libewald.QuadrupoleFieldGradientKernel(0.8),
+        libewald.MultipoleKernel(
+            0.8,
+            multipole_order=2,
+            derivative_order=1,
+            convention=libewald.MultipoleKernelConvention.raw_derivative,
+        ),
         0.5,
         0.5,
         grid,
@@ -471,3 +483,82 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
         positions, charge, yukawa_reference, zero_mode_context=yukawa_context
     )
     np.testing.assert_allclose(yukawa_result, yukawa_reference)
+
+
+@pytest.mark.parametrize("mesh", [False, True])
+@pytest.mark.parametrize(
+    "kind", ["coulomb", "charge_field", "dipole", "quadrupole", "yukawa"]
+)
+def test_strain_adapter_differentiates_fields_in_prepared_plans(kind, mesh):
+    lattice = np.array([[6.1, 0.4, 0.0], [0.0, 6.4, 0.3], [0.2, 0.0, 6.7]])
+    cell = libewald.PeriodicCell(lattice)
+    positions = np.array([[0.4, 0.7, 0.2], [1.2, 0.1, 0.8]])
+    if kind == "coulomb":
+        kernel = libewald.CoulombPotentialKernel(0.7)
+        sources = np.array([0.8, -0.8])
+        shape = (2,)
+    elif kind == "yukawa":
+        kernel = libewald.YukawaChargeKernel(0.7, 0.6)
+        sources = np.array([0.8, -0.3])
+        shape = (2,)
+    else:
+        order = {"charge_field": 0, "dipole": 1, "quadrupole": 2}[kind]
+        kwargs = dict(multipole_order=order, derivative_order=int(order == 2))
+        if order == 2:
+            kwargs["convention"] = libewald.MultipoleKernelConvention.raw_derivative
+        kernel = libewald.MultipoleKernel(0.7, **kwargs)
+        source_shape = (2,) + (3,) * order
+        sources = np.linspace(-0.4, 0.8, np.prod(source_shape)).reshape(source_shape)
+        if order == 0:
+            sources[1] = -sources[0]
+        shape = (2,) + (3,) * (1 + int(order == 2))
+
+    def context(current_cell, current_positions):
+        if kind == "yukawa":
+            return libewald.YukawaZeroModeContext(sources.sum(), current_cell.volume)
+        if kind in ("coulomb", "quadrupole"):
+            return None
+        moment = (
+            (sources[:, None] * current_positions).sum(axis=0)
+            if kind == "charge_field"
+            else sources.sum(axis=0)
+        )
+        return libewald.MultipoleZeroModeContext(moment, current_cell.volume, 1.0)
+
+    def prepare(value):
+        if mesh:
+            return libewald.PreparedParticleMesh(
+                cell, value, 7.2, 1.3, libewald.GridShape(7, 7, 7), threads=2
+            )
+        return libewald.PreparedEwald(
+            cell, value, 7.2, 1.3, particle_capacity=2, threads=2
+        )
+
+    derivative = prepare(libewald.StrainDerivativeKernel(kernel))
+    original = prepare(kernel)
+    storage = np.full((*shape, 3, 6), np.nan)
+    result = storage[..., ::2]
+    derivative.evaluate(positions, sources, result, context(cell, positions))
+    assert np.isnan(storage[..., 1::2]).all()
+    plus, minus = np.empty(shape), np.empty(shape)
+    step = 2.0e-6
+    for a in range(3):
+        for b in range(3):
+            for sign, output in ((1.0, plus), (-1.0, minus)):
+                deformation = np.eye(3)
+                deformation[a, b] += sign * step
+                strained_cell = libewald.PeriodicCell(deformation @ lattice)
+                strained_positions = positions @ deformation.T
+                original.update_cell(strained_cell)
+                original.evaluate(
+                    strained_positions,
+                    sources,
+                    output,
+                    context(strained_cell, strained_positions),
+                )
+            np.testing.assert_allclose(
+                result[..., a, b], (plus - minus) / (2 * step), atol=3.0e-7
+            )
+    # Repeated evaluation uses the retained plan/workspace and overwrites output.
+    derivative.evaluate(positions, sources, result, context(cell, positions))
+    assert np.isfinite(result).all()

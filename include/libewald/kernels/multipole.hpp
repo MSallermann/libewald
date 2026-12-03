@@ -35,9 +35,6 @@ struct MultipoleZeroModeContext
         std::numeric_limits<double>::infinity();  ///< Relative exterior permittivity.
 };
 
-/// @brief Backward-readable name for the Coulomb-field boundary context.
-using CoulombFieldZeroModeContext = MultipoleZeroModeContext;
-
 /** @brief Sign convention used by a multipole interaction operator. */
 enum class MultipoleKernelConvention
 {
@@ -371,6 +368,29 @@ class MultipoleKernel
     }
 
     /**
+     * @brief Short-range field operator derivative under r' = (I + epsilon) r.
+     *
+     * The additional Cartesian derivative is contracted with r_column.
+     * Source components and alpha stay fixed; no energy contraction is involved.
+     */
+    [[nodiscard]] real_space_operator_type real_space_strain(const coordinate_type& displacement,
+                                                             std::size_t            row,
+                                                             std::size_t column) const noexcept
+    {
+        assert(row < 3 && column < 3);
+        const auto gradient =
+            detail::short_range_cartesian_derivative<operator_rank + 1>(alpha_, displacement);
+        constexpr double         sign = Convention == MultipoleKernelConvention::raw_derivative
+                                            ? 1.0
+                                            : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        real_space_operator_type result;
+        for (std::size_t component = 0; component < result.size; ++component)
+            result.data()[component] =
+                sign * gradient.data()[component * 3 + row] * displacement(column);
+        return result;
+    }
+
+    /**
      * @brief Evaluate the Fourier-transformed long-range derivative operator.
      * @param wavevector Nonzero reciprocal-space vector.
      * @return Real or split-complex reciprocal operator without the volume factor.
@@ -413,17 +433,15 @@ class MultipoleKernel
     /**
      * @brief Return one reciprocal-space operator for a cell-strain component.
      *
-     * The returned operator is the derivative of the volume-weighted
-     * reciprocal operator,
-     * ``delta_ab K + k_a dK/dk_b``. This is the operator needed by the
-     * periodic virial because reciprocal vectors transform as
+     * Returns ``-delta_ab K - k_a dK/dk_b``. The evaluator supplies
+     * the outer 1/V factor. Reciprocal vectors transform as
      * ``k -> (I - epsilon^T) k`` under ``A -> (I + epsilon) A``.
      *
      * @param wavevector Nonzero reciprocal-space vector.
      * @param row Row of the cell-strain component.
      * @param column Column of the cell-strain component.
      */
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_virial(
+    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_strain(
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3);
@@ -480,7 +498,7 @@ class MultipoleKernel
 
                 const double base = coefficient * product;
                 result.data()[component] =
-                    (row == column ? base : 0.0) +
+                    -(row == column ? base : 0.0) -
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
@@ -519,7 +537,7 @@ class MultipoleKernel
 
                 const double base = coefficient * product;
                 result.imaginary.data()[component] =
-                    (row == column ? base : 0.0) +
+                    -(row == column ? base : 0.0) -
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
@@ -542,8 +560,12 @@ class MultipoleKernel
         return result;
     }
 
-    /// @brief Return the cell derivative of the self-energy operator.
-    [[nodiscard]] Tensor<double, 3, 3> self_virial() const noexcept { return {}; }
+    /// @brief Self operator is cell-independent at fixed Cartesian sources and alpha.
+    [[nodiscard]] self_operator_type self_strain(std::size_t row, std::size_t column) const noexcept
+    {
+        assert(row < 3 && column < 3);
+        return {};
+    }
 
     /**
      * @brief Evaluate the reciprocal zero-mode contribution.
@@ -575,35 +597,32 @@ class MultipoleKernel
     }
 
     /**
-     * @brief Return the cell derivative of the boundary zero-mode energy.
-     * @param context Boundary data for the uniform field zero mode.
-     * @return Isotropic dipole-boundary virial, or zero when no field zero mode
-     * exists for this specialization.
+     * @brief Boundary-field response, including its moment and volume dependence.
+     *
+     * For charge sources, total_dipole = sum(q_i r_i) deforms with the positions.
+     * For dipole sources, total_dipole = sum(mu_i) stays fixed in Cartesian axes.
+     * Exterior permittivity stays fixed in both cases. Higher derivatives and
+     * higher multipole ranks have identically zero boundary contributions.
      */
-    [[nodiscard]] Tensor<double, 3, 3> zero_mode_virial(
-        const zero_mode_context_type& context) const noexcept
+    [[nodiscard]] result_type zero_mode_strain(const zero_mode_context_type& context,
+                                               std::size_t                   row,
+                                               std::size_t                   column) const noexcept
     {
-        Tensor<double, 3, 3> result;
-        if constexpr (DerivativeOrder == 0 && MultipoleOrder == 1)
+        assert(row < 3 && column < 3);
+        result_type result;
+        if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
         {
-            assert(context.volume > 0.0);
-            assert(context.external_permittivity >= 1.0);
-            double dipole_squared = 0.0;
+            const auto field = zero_mode(context);
             for (std::size_t axis = 0; axis < 3; ++axis)
             {
-                dipole_squared += context.total_dipole(axis) * context.total_dipole(axis);
+                // d(1/V)/d epsilon_ab = -delta_ab/V.
+                result(axis) = row == column ? -field(axis) : 0.0;
+                if constexpr (MultipoleOrder == 0)
+                {
+                    // dM_c/d epsilon_ab = delta_ca M_b for position-carried charge moments.
+                    if (axis == row) result(axis) += field(column);
+                }
             }
-            const double zero_energy =
-                2.0 * std::numbers::pi * dipole_squared /
-                ((2.0 * context.external_permittivity + 1.0) * context.volume);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                result(axis, axis) = zero_energy;
-            }
-        }
-        else
-        {
-            static_cast<void>(context);
         }
         return result;
     }

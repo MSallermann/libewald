@@ -486,7 +486,7 @@ namespace libewald
 {
 namespace detail
 {
-// Shared by field-only and field-plus-virial evaluations after the reciprocal stage.
+// Add each channel's real-space, self, and zero-mode terms after the shared FFT stage.
 template <class Plan,
           class PositionField,
           class SourceField,

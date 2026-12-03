@@ -106,6 +106,8 @@ endif()
 if(LIBEWALD_BUILD_EXAMPLES)
     add_executable(example_dipole_observables examples/dipole_observables.cpp)
     target_link_libraries(example_dipole_observables PRIVATE libewald::ewald)
+    add_executable(example_coupled_yukawa examples/coupled_yukawa.cpp)
+    target_link_libraries(example_coupled_yukawa PRIVATE libewald::ewald)
 endif()
 
 if(NOT SKBUILD)
@@ -151,7 +153,7 @@ if(BUILD_TESTING)
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_multipole_observables.cpp
         tests/cpp/test_periodic_cell.cpp
-        tests/cpp/test_virial.cpp
+        tests/cpp/test_strain.cpp
         tests/cpp/test_particle_mesh.cpp
         tests/cpp/test_particle_mesh_convergence.cpp
         tests/cpp/test_mesh_reciprocal.cpp

@@ -1,7 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole.hpp>
 #include <libewald/summation/zero_mode.hpp>
 #include <numbers>
 
@@ -21,8 +21,8 @@ TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]"
 
 TEST_CASE("Dipole zero mode is a uniform boundary-dependent field", "[zero_mode]")
 {
-    const libewald::DipoleFieldKernel                   kernel(0.8);
-    libewald::DipoleFieldKernel::zero_mode_context_type context;
+    const libewald::MultipoleKernel<1, 0>                   kernel(0.8);
+    libewald::MultipoleKernel<1, 0>::zero_mode_context_type context;
     context.total_dipole(0)       = 1.0;
     context.total_dipole(1)       = -2.0;
     context.total_dipole(2)       = 0.5;

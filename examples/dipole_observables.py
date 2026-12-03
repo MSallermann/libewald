@@ -21,10 +21,10 @@ def contexts(positions: np.ndarray, charges: np.ndarray, dipoles: np.ndarray):
     charge_dipole = np.sum(charges[:, None] * positions, axis=0)
     dipole_moment = np.sum(dipoles, axis=0)
     return (
-        libewald.CoulombFieldZeroModeContext(
+        libewald.MultipoleZeroModeContext(
             charge_dipole, CELL_VOLUME, external_permittivity=np.inf
         ),
-        libewald.CoulombFieldZeroModeContext(
+        libewald.MultipoleZeroModeContext(
             dipole_moment, CELL_VOLUME, external_permittivity=np.inf
         ),
     )
@@ -36,10 +36,10 @@ class Fields:
     def __init__(self, particle_count: int):
         kernels = (
             libewald.CoulombPotentialKernel(ALPHA),
-            libewald.CoulombFieldKernel(ALPHA),
-            libewald.CoulombFieldGradientKernel(ALPHA),
-            libewald.DipoleFieldKernel(ALPHA),
-            libewald.DipoleFieldGradientKernel(ALPHA),
+            libewald.MultipoleKernel(ALPHA, multipole_order=0, derivative_order=0),
+            libewald.MultipoleKernel(ALPHA, multipole_order=0, derivative_order=1),
+            libewald.MultipoleKernel(ALPHA, multipole_order=1, derivative_order=0),
+            libewald.MultipoleKernel(ALPHA, multipole_order=1, derivative_order=1),
         )
         self.plans = [
             libewald.PreparedEwald(

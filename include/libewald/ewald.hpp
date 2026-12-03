@@ -13,8 +13,8 @@
 #include <libewald/mesh/reciprocal.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/particle_mesh.hpp>
+#include <libewald/strain.hpp>
 #include <libewald/summation/reciprocal_space.hpp>
-#include <libewald/virial.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
