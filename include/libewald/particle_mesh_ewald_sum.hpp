@@ -67,12 +67,12 @@ void particle_mesh_ewald_sum_into(
 {
     detail::validate_cutoff(real_space_cutoff);
     detail::validate_ewald_fields<Kernel>(positions, sources, results);
-    if (!workspace.supports(plan))
+    if (!workspace.supports(plan, executor.concurrency()))
     {
         throw std::invalid_argument("Particle-mesh workspace does not match the plan");
     }
 
-    particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace);
+    particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace, executor);
     detail::accumulate_real_space(
         plan.cell(), plan.kernel(), real_space_cutoff, positions, sources, results, executor);
     detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
@@ -130,7 +130,7 @@ template <detail::EwaldSummationKernel Kernel,
                                 std::move(fft_backend),
                                 std::move(interpolation));
 
-    ParticleMeshWorkspace workspace(plan);
+    ParticleMeshWorkspace workspace(plan, executor.concurrency());
 
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
     particle_mesh_ewald_sum_into(plan,

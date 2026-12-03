@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <libewald/execution.hpp>
 #include <libewald/grid.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor_field.hpp>
@@ -429,6 +430,58 @@ static_assert(MeshInterpolation<BSplineMeshInterpolation<2>>);
 static_assert(MeshInterpolation<CubicBSplineMeshInterpolation>);
 
 /**
+ * @brief Assign a half-open particle range to an existing mesh.
+ * @param interpolation Particle assignment policy.
+ * @param cell Periodic simulation cell.
+ * @param shape Number of mesh points along each fractional cell axis.
+ * @param positions Cartesian particle positions.
+ * @param sources Tensor-valued particle sources.
+ * @param first_particle Inclusive first particle index.
+ * @param last_particle Exclusive last particle index.
+ * @param mesh Mesh accumulated into by this range.
+ *
+ * The caller supplies an independent mesh for each concurrent range so
+ * particle updates never race. The range must be nonempty and the fields and
+ * mesh must already have been validated by the caller.
+ */
+template <MeshInterpolation           Interpolation,
+          detail::TensorFieldArgument PositionField,
+          detail::TensorFieldArgument SourceField,
+          MeshBuffer                  Buffer>
+    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
+             std::floating_point<typename std::remove_cvref_t<SourceField>::value_type>)
+void scatter_to_mesh_range(const Interpolation& interpolation,
+                           const PeriodicCell&  cell,
+                           const GridShape&     shape,
+                           const PositionField& positions,
+                           const SourceField&   sources,
+                           std::size_t          first_particle,
+                           std::size_t          last_particle,
+                           Buffer&              mesh)
+{
+    using source_field_type       = std::remove_cvref_t<SourceField>;
+    const std::size_t point_count = shape.point_count();
+    const auto source_offsets     = detail::logical_offsets<0, source_field_type::rank>(sources[0]);
+    for (std::size_t particle = first_particle; particle < last_particle; ++particle)
+    {
+        const auto source = sources[particle];
+        interpolation.for_each_point(cell,
+                                     shape,
+                                     positions[particle],
+                                     [&](std::size_t point, double weight)
+                                     {
+                                         for (std::size_t component = 0;
+                                              component < source_field_type::tensor_size;
+                                              ++component)
+                                         {
+                                             mesh.real(component * point_count + point) +=
+                                                 weight * source.data()[source_offsets[component]];
+                                         }
+                                     });
+    }
+}
+
+/**
  * @brief Assign tensor-valued particle sources to a component-major mesh.
  * @tparam Interpolation Particle assignment policy.
  * @tparam PositionField Owning field or field view of Cartesian positions.
@@ -463,7 +516,6 @@ void scatter_to_mesh(const Interpolation& interpolation,
                      Buffer& mesh)
 // clang-format on
 {
-    using source_field_type = std::remove_cvref_t<SourceField>;
     if (positions.size() != sources.size())
     {
         throw std::invalid_argument("Position and source counts must match");
@@ -479,25 +531,8 @@ void scatter_to_mesh(const Interpolation& interpolation,
     {
         return;
     }
-
-    const auto source_offsets = detail::logical_offsets<0, source_field_type::rank>(sources[0]);
-    for (std::size_t particle = 0; particle < positions.size(); ++particle)
-    {
-        const auto source = sources[particle];
-        interpolation.for_each_point(cell,
-                                     shape,
-                                     positions[particle],
-                                     [&](std::size_t point, double weight)
-                                     {
-                                         for (std::size_t component = 0;
-                                              component < source_field_type::tensor_size;
-                                              ++component)
-                                         {
-                                             mesh.real(component * point_count + point) +=
-                                                 weight * source.data()[source_offsets[component]];
-                                         }
-                                     });
-    }
+    scatter_to_mesh_range(
+        interpolation, cell, shape, positions, sources, 0, positions.size(), mesh);
 }
 
 /**
@@ -512,6 +547,7 @@ void scatter_to_mesh(const Interpolation& interpolation,
  * @param positions Cartesian particle positions.
  * @param mesh Source mesh.
  * @param results Particle results overwritten by interpolation.
+ * @param executor Loop executor used for independent particle gathers.
  * @throws std::invalid_argument If field counts or mesh size do not match.
  * @throws std::length_error If the required mesh size exceeds ``size_t``.
  *
@@ -523,7 +559,8 @@ void scatter_to_mesh(const Interpolation& interpolation,
 template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           MeshBuffer Buffer,
-          detail::TensorFieldArgument ResultField>
+          detail::TensorFieldArgument ResultField,
+          ExecutionPolicy Executor = SerialExecutor>
     requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
              std::floating_point<typename std::remove_cvref_t<ResultField>::value_type>)
 void gather_from_mesh(const Interpolation& interpolation,
@@ -531,7 +568,8 @@ void gather_from_mesh(const Interpolation& interpolation,
                       const GridShape& shape,
                       const PositionField& positions,
                       const Buffer& mesh,
-                      ResultField&& results)
+                      ResultField&& results,
+                      const Executor& executor = Executor{})
 // clang-format on
 {
     using result_field_type = std::remove_cvref_t<ResultField>;
@@ -551,27 +589,30 @@ void gather_from_mesh(const Interpolation& interpolation,
     }
 
     const auto result_offsets = detail::logical_offsets<0, result_field_type::rank>(results[0]);
-    for (std::size_t particle = 0; particle < positions.size(); ++particle)
-    {
-        auto result = results[particle];
-        for (std::size_t component = 0; component < result_field_type::tensor_size; ++component)
+    executor.for_each(
+        positions.size(),
+        [&](std::size_t particle, std::size_t worker)
         {
-            result.data()[result_offsets[component]] = 0.0;
-        }
-        interpolation.for_each_point(
-            cell,
-            shape,
-            positions[particle],
-            [&](std::size_t point, double weight)
+            static_cast<void>(worker);
+            auto result = results[particle];
+            for (std::size_t component = 0; component < result_field_type::tensor_size; ++component)
             {
-                for (std::size_t component = 0; component < result_field_type::tensor_size;
-                     ++component)
+                result.data()[result_offsets[component]] = 0.0;
+            }
+            interpolation.for_each_point(
+                cell,
+                shape,
+                positions[particle],
+                [&](std::size_t point, double weight)
                 {
-                    result.data()[result_offsets[component]] +=
-                        weight * mesh.real(component * point_count + point);
-                }
-            });
-    }
+                    for (std::size_t component = 0; component < result_field_type::tensor_size;
+                         ++component)
+                    {
+                        result.data()[result_offsets[component]] +=
+                            weight * mesh.real(component * point_count + point);
+                    }
+                });
+        });
 }
 
 }  // namespace libewald

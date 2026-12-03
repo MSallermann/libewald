@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <libewald/execution.hpp>
 #include <libewald/fft.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/mesh_interpolation.hpp>
@@ -211,32 +212,59 @@ class ParticleMeshWorkspace
     /** @brief Complex-buffer type supplied by the backend. */
     using buffer_type = typename FftBackend::buffer_type;
 
-    /** @brief Allocate source and result grids compatible with ``plan``. */
-    explicit ParticleMeshWorkspace(const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan)
+    /**
+     * @brief Allocate source and result grids compatible with ``plan``.
+     * @param plan Particle-mesh plan whose grid and FFT backend are used.
+     * @param worker_count Number of independent scatter buffers to prepare.
+     * Use the executor's concurrency for a parallel evaluation.
+     */
+    explicit ParticleMeshWorkspace(const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan,
+                                   std::size_t worker_count = 1)
         : shape_(plan.parameters().grid),
           source_grid_(plan.fft_backend().make_buffer(plan.forward_plan().required_buffer_size())),
           result_grid_(plan.fft_backend().make_buffer(plan.backward_plan().required_buffer_size()))
     {
+        if (worker_count == 0)
+        {
+            throw std::invalid_argument("Particle-mesh workspace requires at least one worker");
+        }
+        source_partials_.reserve(worker_count);
+        for (std::size_t worker = 0; worker < worker_count; ++worker)
+        {
+            source_partials_.push_back(
+                plan.fft_backend().make_buffer(plan.forward_plan().required_buffer_size()));
+        }
     }
 
-    /** @brief Return whether the workspace dimensions match ``plan``. */
-    [[nodiscard]] bool supports(
-        const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan) const noexcept
+    /**
+     * @brief Return whether the workspace and worker capacity match ``plan``.
+     * @param plan Particle-mesh plan that will consume the workspace.
+     * @param worker_count Number of executor workers needed by the evaluation.
+     */
+    [[nodiscard]] bool supports(const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan,
+                                std::size_t worker_count = 1) const noexcept
     {
         return shape_ == plan.parameters().grid &&
                source_grid_.size() == plan.forward_plan().required_buffer_size() &&
-               result_grid_.size() == plan.backward_plan().required_buffer_size();
+               result_grid_.size() == plan.backward_plan().required_buffer_size() &&
+               worker_count > 0 && worker_count <= source_partials_.size();
     }
 
     /** @brief Borrow the batched source grid. */
     [[nodiscard]] buffer_type& source_grid() noexcept { return source_grid_; }
+    /** @brief Borrow one worker's private source grid. */
+    [[nodiscard]] buffer_type& source_grid(std::size_t worker) noexcept
+    {
+        return source_partials_[worker];
+    }
     /** @brief Borrow the batched result grid. */
     [[nodiscard]] buffer_type& result_grid() noexcept { return result_grid_; }
 
    private:
-    GridShape   shape_;
-    buffer_type source_grid_;
-    buffer_type result_grid_;
+    GridShape                shape_;
+    buffer_type              source_grid_;
+    std::vector<buffer_type> source_partials_;
+    buffer_type              result_grid_;
 };
 
 /**
@@ -257,7 +285,8 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
           HostFftBackend                         FftBackend,
           MeshInterpolation                      Interpolation,
           detail::TensorFieldArgument            PositionField,
-          detail::TensorFieldArgument            SourceField>
+          detail::TensorFieldArgument            SourceField,
+          ExecutionPolicy                        Executor = SerialExecutor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void particle_mesh_reciprocal_sum_into(
@@ -265,7 +294,8 @@ void particle_mesh_reciprocal_sum_into(
     const PositionField&                                                         positions,
     const SourceField&                                                           sources,
     detail::field_view_for_tensor_t<typename Kernel::result_type>                results,
-    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>&                    workspace)
+    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>&                    workspace,
+    const Executor&                                                              executor = Executor{})
 // clang-format on
 {
     using source_type = typename Kernel::source_type;
@@ -275,7 +305,8 @@ void particle_mesh_reciprocal_sum_into(
     {
         throw std::invalid_argument("Position, source, and result counts must match");
     }
-    if (!workspace.supports(plan))
+    const std::size_t worker_count = executor.concurrency();
+    if (!workspace.supports(plan, worker_count))
     {
         throw std::invalid_argument("Particle-mesh workspace does not match the plan");
     }
@@ -287,7 +318,40 @@ void particle_mesh_reciprocal_sum_into(
     const auto shape       = plan.parameters().grid;
     const auto point_count = plan.point_count();
 
-    scatter_to_mesh(plan.interpolation(), plan.cell(), shape, positions, sources, source_grid);
+    executor.for_each(
+        worker_count,
+        [&](std::size_t worker, std::size_t executor_worker)
+        {
+            static_cast<void>(executor_worker);
+            auto& private_grid = workspace.source_grid(worker);
+            private_grid.clear();
+            const std::size_t first_particle = positions.size() * worker / worker_count;
+            const std::size_t last_particle  = positions.size() * (worker + 1) / worker_count;
+            if (first_particle != last_particle)
+            {
+                scatter_to_mesh_range(plan.interpolation(),
+                                      plan.cell(),
+                                      shape,
+                                      positions,
+                                      sources,
+                                      first_particle,
+                                      last_particle,
+                                      private_grid);
+            }
+        });
+    executor.for_each(source_grid.size(),
+                      [&](std::size_t index, std::size_t worker)
+                      {
+                          static_cast<void>(worker);
+                          double real_value = 0.0;
+                          for (std::size_t private_worker = 0; private_worker < worker_count;
+                               ++private_worker)
+                          {
+                              real_value += workspace.source_grid(private_worker).real(index);
+                          }
+                          source_grid.real(index)      = real_value;
+                          source_grid.imaginary(index) = 0.0;
+                      });
     if (positions.empty())
     {
         return;
@@ -295,35 +359,39 @@ void particle_mesh_reciprocal_sum_into(
 
     plan.forward_plan().execute(source_grid);
     const double inverse_volume = 1.0 / plan.cell().volume();
-    for (std::size_t point = 0; point < point_count; ++point)
-    {
-        if (!plan.mode_is_active(point))
+    executor.for_each(
+        point_count,
+        [&](std::size_t point, std::size_t worker)
         {
-            continue;
-        }
+            static_cast<void>(worker);
+            if (!plan.mode_is_active(point))
+            {
+                return;
+            }
 
-        source_type structure_real;
-        source_type structure_imaginary;
-        for (std::size_t component = 0; component < source_type::size; ++component)
-        {
-            const std::size_t grid_index          = component * point_count + point;
-            structure_real.data()[component]      = source_grid.real(grid_index);
-            structure_imaginary.data()[component] = source_grid.imaginary(grid_index);
-        }
+            source_type structure_real;
+            source_type structure_imaginary;
+            for (std::size_t component = 0; component < source_type::size; ++component)
+            {
+                const std::size_t grid_index          = component * point_count + point;
+                structure_real.data()[component]      = source_grid.real(grid_index);
+                structure_imaginary.data()[component] = source_grid.imaginary(grid_index);
+            }
 
-        const auto mode = detail::apply_reciprocal_operator(
-            plan.reciprocal_operator(point), structure_real, structure_imaginary);
-        const double scale = inverse_volume * plan.reciprocal_correction(point);
-        for (std::size_t component = 0; component < result_type::size; ++component)
-        {
-            const std::size_t grid_index      = component * point_count + point;
-            result_grid.real(grid_index)      = scale * mode.real.data()[component];
-            result_grid.imaginary(grid_index) = scale * mode.imaginary.data()[component];
-        }
-    }
+            const auto mode = detail::apply_reciprocal_operator(
+                plan.reciprocal_operator(point), structure_real, structure_imaginary);
+            const double scale = inverse_volume * plan.reciprocal_correction(point);
+            for (std::size_t component = 0; component < result_type::size; ++component)
+            {
+                const std::size_t grid_index      = component * point_count + point;
+                result_grid.real(grid_index)      = scale * mode.real.data()[component];
+                result_grid.imaginary(grid_index) = scale * mode.imaginary.data()[component];
+            }
+        });
     plan.backward_plan().execute(result_grid);
 
-    gather_from_mesh(plan.interpolation(), plan.cell(), shape, positions, result_grid, results);
+    gather_from_mesh(
+        plan.interpolation(), plan.cell(), shape, positions, result_grid, results, executor);
 }
 
 /** @brief Allocating convenience wrapper for ``particle_mesh_reciprocal_sum_into``. */

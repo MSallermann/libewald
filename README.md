@@ -45,6 +45,24 @@ pre-commit run --all-files
 The hook runs clang-format. Reinstall the Python package after changing C++
 code.
 
+## Benchmarking
+
+```sh
+cmake -S . -B build -DLIBEWALD_BUILD_BENCHMARKS=ON
+cmake --build build --target benchmark_particle_mesh --parallel
+build/benchmark_particle_mesh
+python -m pip install -e '.[benchmark]'
+python benchmark/plot_particle_mesh.py benchmark/results/particle_mesh_cpp.csv
+```
+
+This compares prepared direct and particle-mesh C++ evaluations across particle
+counts, mesh sizes, and spline orders. Plans, workspaces, and output fields are
+created before timing starts. The benchmark writes
+`benchmark/results/particle_mesh_cpp.csv`; the separate plotting script writes
+the matching PNG. The simulation cell scales with particle count to keep the
+average particle density fixed. Use `build/benchmark_particle_mesh --help` to
+change the sweep, thread count, or output path.
+
 ## Documentation
 
 ```sh

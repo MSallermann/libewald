@@ -5,4 +5,4 @@ repos:
         name: clang-format
         entry: clang-format -i
         language: system
-        files: '^(include|src|bindings|tests/cpp)/.*\.(cpp|hpp)$'
+        files: '^(include|src|bindings|tests/cpp|benchmark)/.*\.(cpp|hpp)$'

@@ -73,6 +73,22 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
     {
         REQUIRE(mesh_result(particle) == Catch::Approx(direct_result(particle)).margin(1.0e-12));
     }
+
+    const libewald::OpenMPExecutor  parallel(2);
+    libewald::ParticleMeshWorkspace parallel_workspace(plan, parallel.concurrency());
+    libewald::TensorField<double>   parallel_result(positions.size());
+    libewald::particle_mesh_ewald_sum_into(plan,
+                                           cutoffs.real_space,
+                                           positions,
+                                           charges,
+                                           parallel_result.view(),
+                                           zero_mode_context,
+                                           parallel_workspace,
+                                           parallel);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(parallel_result(particle) == Catch::Approx(mesh_result(particle)).margin(1.0e-12));
+    }
 }
 
 TEST_CASE("Allocating particle-mesh Ewald entry point uses cubic B-splines by default",
