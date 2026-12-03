@@ -6,6 +6,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
 
 option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
+option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 include(CTest)
@@ -24,8 +25,16 @@ set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(LIBEWALD_ENABLE_FFTW)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+    find_package(Threads REQUIRED)
+    find_library(FFTW3_THREADS_LIBRARY
+        NAMES fftw3_threads
+        HINTS ${FFTW3_LIBRARY_DIRS})
+    if(NOT FFTW3_THREADS_LIBRARY)
+        message(FATAL_ERROR
+            "LIBEWALD_ENABLE_FFTW requires the FFTW pthreads library (libfftw3_threads)")
+    endif()
     target_sources(ewald PRIVATE src/fft.cpp)
-    target_link_libraries(ewald PUBLIC PkgConfig::FFTW3)
+    target_link_libraries(ewald PUBLIC PkgConfig::FFTW3 ${FFTW3_THREADS_LIBRARY} Threads::Threads)
     target_compile_definitions(ewald PUBLIC LIBEWALD_HAS_FFTW=1)
 endif()
 
@@ -83,6 +92,14 @@ if(LIBEWALD_BUILD_PYTHON)
     pybind11_add_module(_core bindings/module.cpp)
     target_link_libraries(_core PRIVATE libewald::ewald)
     install(TARGETS _core LIBRARY DESTINATION libewald RUNTIME DESTINATION libewald)
+endif()
+
+if(LIBEWALD_BUILD_BENCHMARKS)
+    if(NOT LIBEWALD_ENABLE_FFTW)
+        message(FATAL_ERROR "The C++ particle-mesh benchmark requires LIBEWALD_ENABLE_FFTW=ON")
+    endif()
+    add_executable(benchmark_particle_mesh benchmark/benchmark_particle_mesh.cpp)
+    target_link_libraries(benchmark_particle_mesh PRIVATE libewald::ewald)
 endif()
 
 if(NOT SKBUILD)

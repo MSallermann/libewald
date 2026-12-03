@@ -249,6 +249,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
         grid=grid,
         zero_mode_context=dipole_context,
         spline_order=3,
+        fft_threads=2,
     )
     dipole_reference = libewald.ewald_sum(
         cell,

@@ -265,7 +265,8 @@ auto particle_mesh_ewald_sum_with_spline_order(
     libewald::EwaldCutoffs                         cutoffs,
     libewald::GridShape                            grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::size_t spline_order) -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
+    std::size_t                                    spline_order,
+    std::size_t fft_threads) -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
 {
     if (spline_order == Order)
     {
@@ -276,13 +277,20 @@ auto particle_mesh_ewald_sum_with_spline_order(
                                                  cutoffs,
                                                  grid,
                                                  zero_mode_context,
-                                                 libewald::FftwBackend{},
+                                                 libewald::FftwBackend{fft_threads},
                                                  libewald::BSplineMeshInterpolation<Order>{});
     }
     if constexpr (Order < 8)
     {
-        return particle_mesh_ewald_sum_with_spline_order<Order + 1>(
-            cell, kernel, positions, sources, cutoffs, grid, zero_mode_context, spline_order);
+        return particle_mesh_ewald_sum_with_spline_order<Order + 1>(cell,
+                                                                    kernel,
+                                                                    positions,
+                                                                    sources,
+                                                                    cutoffs,
+                                                                    grid,
+                                                                    zero_mode_context,
+                                                                    spline_order,
+                                                                    fft_threads);
     }
     throw std::invalid_argument("spline_order must be between 1 and 8");
 }
@@ -297,7 +305,8 @@ py::array_t<double> particle_mesh_ewald_sum_from_fields(
     double                                            reciprocal_space_cutoff,
     libewald::GridShape                               grid,
     const typename Kernel::zero_mode_context_type&    zero_mode_context,
-    std::size_t                                       spline_order)
+    std::size_t                                       spline_order,
+    std::size_t                                       fft_threads)
 {
     if (spline_order < 1 || spline_order > 8)
     {
@@ -317,7 +326,8 @@ py::array_t<double> particle_mesh_ewald_sum_from_fields(
             },
             grid,
             zero_mode_context,
-            spline_order);
+            spline_order,
+            fft_threads);
     }
     return result_field_to_numpy(result);
 }
@@ -333,6 +343,7 @@ py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
     libewald::GridShape                            grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
+    std::size_t                                    fft_threads,
     std::string_view                               source_argument_name)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
@@ -347,7 +358,8 @@ py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
                                                reciprocal_space_cutoff,
                                                grid,
                                                zero_mode_context,
-                                               spline_order);
+                                               spline_order,
+                                               fft_threads);
 }
 
 template <class Kernel>
@@ -361,6 +373,7 @@ py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
     libewald::GridShape                            grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
+    std::size_t                                    fft_threads,
     std::string_view                               source_argument_name)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
@@ -375,7 +388,8 @@ py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
                                                reciprocal_space_cutoff,
                                                grid,
                                                zero_mode_context,
-                                               spline_order);
+                                               spline_order,
+                                               fft_threads);
 }
 
 template <class Kernel>
@@ -389,6 +403,7 @@ py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
     libewald::GridShape                            grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     std::size_t                                    spline_order,
+    std::size_t                                    fft_threads,
     std::string_view                               source_argument_name)
 {
     const auto position_buffer = checked_buffer(positions, "positions");
@@ -403,7 +418,8 @@ py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
                                                reciprocal_space_cutoff,
                                                grid,
                                                zero_mode_context,
-                                               spline_order);
+                                               spline_order,
+                                               fft_threads);
 }
 #endif
 
@@ -805,7 +821,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                               real_space_cutoff,
            double                               reciprocal_space_cutoff,
            libewald::GridShape                  grid,
-           std::size_t                          spline_order)
+           std::size_t                          spline_order,
+           std::size_t                          fft_threads)
         {
             const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
             return scalar_particle_mesh_ewald_sum_from_buffers(cell,
@@ -817,6 +834,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                                grid,
                                                                zero_mode_context,
                                                                spline_order,
+                                                               fft_threads,
                                                                "charges");
         },
         py::arg("cell"),
@@ -827,6 +845,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
         py::arg("spline_order") = 4,
+        py::arg("fft_threads")  = 1,
         R"doc(Evaluate the complete Coulomb particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -839,7 +858,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                              reciprocal_space_cutoff,
            libewald::GridShape                 grid,
            const YukawaZeroModeContext&        zero_mode_context,
-           std::size_t                         spline_order)
+           std::size_t                         spline_order,
+           std::size_t                         fft_threads)
         {
             return scalar_particle_mesh_ewald_sum_from_buffers(cell,
                                                                kernel,
@@ -850,6 +870,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                                grid,
                                                                zero_mode_context,
                                                                spline_order,
+                                                               fft_threads,
                                                                "charges");
         },
         py::arg("cell"),
@@ -861,6 +882,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("grid"),
         py::arg("zero_mode_context"),
         py::arg("spline_order") = 4,
+        py::arg("fft_threads")  = 1,
         R"doc(Evaluate the complete Yukawa particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -873,7 +895,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                              reciprocal_space_cutoff,
            libewald::GridShape                 grid,
            const DipoleZeroModeContext&        zero_mode_context,
-           std::size_t                         spline_order)
+           std::size_t                         spline_order,
+           std::size_t                         fft_threads)
         {
             return vector_particle_mesh_ewald_sum_from_buffers(cell,
                                                                kernel,
@@ -884,6 +907,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                                grid,
                                                                zero_mode_context,
                                                                spline_order,
+                                                               fft_threads,
                                                                "dipoles");
         },
         py::arg("cell"),
@@ -895,6 +919,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("grid"),
         py::arg("zero_mode_context"),
         py::arg("spline_order") = 4,
+        py::arg("fft_threads")  = 1,
         R"doc(Evaluate the complete dipole particle-mesh Ewald sum with B-spline interpolation.)doc");
 
     module.def(
@@ -906,7 +931,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                                     real_space_cutoff,
            double                                     reciprocal_space_cutoff,
            libewald::GridShape                        grid,
-           std::size_t                                spline_order)
+           std::size_t                                spline_order,
+           std::size_t                                fft_threads)
         {
             const libewald::DipoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
             return vector_particle_mesh_ewald_sum_from_buffers(cell,
@@ -918,6 +944,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                                grid,
                                                                zero_mode_context,
                                                                spline_order,
+                                                               fft_threads,
                                                                "dipoles");
         },
         py::arg("cell"),
@@ -928,6 +955,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
         py::arg("spline_order") = 4,
+        py::arg("fft_threads")  = 1,
         R"doc(Evaluate a dipole field gradient with particle-mesh Ewald and B-spline interpolation.)doc");
 
     module.def(
@@ -939,7 +967,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
            double                                      real_space_cutoff,
            double                                      reciprocal_space_cutoff,
            libewald::GridShape                         grid,
-           std::size_t                                 spline_order)
+           std::size_t                                 spline_order,
+           std::size_t                                 fft_threads)
         {
             const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
             return matrix_particle_mesh_ewald_sum_from_buffers(cell,
@@ -951,6 +980,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
                                                                grid,
                                                                zero_mode_context,
                                                                spline_order,
+                                                               fft_threads,
                                                                "quadrupoles");
         },
         py::arg("cell"),
@@ -961,6 +991,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("reciprocal_space_cutoff"),
         py::arg("grid"),
         py::arg("spline_order") = 4,
+        py::arg("fft_threads")  = 1,
         R"doc(Evaluate the complete quadrupole particle-mesh Ewald sum with B-spline interpolation.)doc");
 #else
     module.def(

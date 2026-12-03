@@ -47,6 +47,7 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
         .reciprocal_space = 1.01,
     };
     const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+    const libewald::OpenMPExecutor                              parallel(2);
 
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
@@ -54,7 +55,7 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoffs.reciprocal_space,
                                           },
-                                          libewald::FftwBackend{},
+                                          libewald::FftwBackend{parallel.concurrency()},
                                           UnitWindowTrilinearInterpolation{});
     libewald::ParticleMeshWorkspace  workspace(plan);
     libewald::TensorField<double>    mesh_result(positions.size());
@@ -74,7 +75,6 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
         REQUIRE(mesh_result(particle) == Catch::Approx(direct_result(particle)).margin(1.0e-12));
     }
 
-    const libewald::OpenMPExecutor  parallel(2);
     libewald::ParticleMeshWorkspace parallel_workspace(plan, parallel.concurrency());
     libewald::TensorField<double>   parallel_result(positions.size());
     libewald::particle_mesh_ewald_sum_into(plan,

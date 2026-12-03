@@ -21,6 +21,20 @@ std::mutex& fftw_planner_mutex()
     return mutex;
 }
 
+void initialize_fftw_threads()
+{
+    static std::once_flag initialization_flag;
+    std::call_once(
+        initialization_flag,
+        []
+        {
+            if (fftw_init_threads() == 0)
+            {
+                throw std::runtime_error("FFTW could not initialize its threading support");
+            }
+        });
+}
+
 fftw_plan as_fftw_plan(void* plan) noexcept { return static_cast<fftw_plan>(plan); }
 
 fftw_complex* as_fftw_complex(double* data) noexcept
@@ -29,6 +43,14 @@ fftw_complex* as_fftw_complex(double* data) noexcept
 }
 
 }  // namespace
+
+FftwBackend::FftwBackend(std::size_t thread_count) : thread_count_(thread_count)
+{
+    if (thread_count_ == 0 || thread_count_ > static_cast<std::size_t>(INT_MAX))
+    {
+        throw std::invalid_argument("FFTW thread count must be between 1 and INT_MAX");
+    }
+}
 
 FftwBackend::ComplexBuffer::ComplexBuffer(std::size_t complex_value_count)
     : data_(reinterpret_cast<double*>(fftw_alloc_complex(complex_value_count))),
@@ -85,15 +107,25 @@ const double& FftwBackend::ComplexBuffer::imaginary(std::size_t index) const noe
     return data_[2 * index + 1];
 }
 
-FftwBackend::Plan::Plan(GridShape shape, std::size_t batch_size, FftDirection direction)
-    : shape_(shape), batch_size_(batch_size), point_count_(shape.point_count())
+FftwBackend::Plan::Plan(GridShape    shape,
+                        std::size_t  batch_size,
+                        FftDirection direction,
+                        std::size_t  thread_count)
+    : shape_(shape),
+      batch_size_(batch_size),
+      point_count_(shape.point_count()),
+      thread_count_(thread_count)
 {
     if (batch_size_ == 0)
     {
         throw std::invalid_argument("FFT batch size must be positive");
     }
+    if (thread_count_ == 0)
+    {
+        throw std::invalid_argument("FFTW thread count must be positive");
+    }
     if (shape_.x > INT_MAX || shape_.y > INT_MAX || shape_.z > INT_MAX || point_count_ > INT_MAX ||
-        batch_size_ > INT_MAX)
+        batch_size_ > INT_MAX || thread_count_ > INT_MAX)
     {
         throw std::length_error("FFT dimensions exceed the FFTW integer interface");
     }
@@ -113,6 +145,8 @@ FftwBackend::Plan::Plan(GridShape shape, std::size_t batch_size, FftDirection di
     // FFTW planner state is process-global. Serializing plan construction and
     // destruction lets independent libewald plans be prepared safely.
     const std::lock_guard lock(fftw_planner_mutex());
+    initialize_fftw_threads();
+    fftw_plan_with_nthreads(static_cast<int>(thread_count_));
     plan_ = fftw_plan_many_dft(3,
                                dimensions,
                                static_cast<int>(batch_size_),
@@ -145,6 +179,7 @@ FftwBackend::Plan::Plan(Plan&& other) noexcept
     : shape_(other.shape_),
       batch_size_(std::exchange(other.batch_size_, 0)),
       point_count_(std::exchange(other.point_count_, 0)),
+      thread_count_(std::exchange(other.thread_count_, 1)),
       plan_(std::exchange(other.plan_, nullptr))
 {
 }
@@ -158,10 +193,11 @@ FftwBackend::Plan& FftwBackend::Plan::operator=(Plan&& other) noexcept
             const std::lock_guard lock(fftw_planner_mutex());
             fftw_destroy_plan(as_fftw_plan(plan_));
         }
-        shape_       = other.shape_;
-        batch_size_  = std::exchange(other.batch_size_, 0);
-        point_count_ = std::exchange(other.point_count_, 0);
-        plan_        = std::exchange(other.plan_, nullptr);
+        shape_        = other.shape_;
+        batch_size_   = std::exchange(other.batch_size_, 0);
+        point_count_  = std::exchange(other.point_count_, 0);
+        thread_count_ = std::exchange(other.thread_count_, 1);
+        plan_         = std::exchange(other.plan_, nullptr);
     }
     return *this;
 }
@@ -185,7 +221,7 @@ FftwBackend::plan_type FftwBackend::make_plan(GridShape    shape,
                                               std::size_t  batch_size,
                                               FftDirection direction) const
 {
-    return plan_type(shape, batch_size, direction);
+    return plan_type(shape, batch_size, direction, thread_count_);
 }
 
 }  // namespace libewald

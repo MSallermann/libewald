@@ -9,7 +9,7 @@ TEST_CASE("Batched FFTW transforms use component-major grids", "[fft]")
     constexpr libewald::GridShape shape{.x = 2, .y = 2, .z = 2};
     constexpr std::size_t         batch_size  = 2;
     const std::size_t             point_count = shape.point_count();
-    const libewald::FftwBackend   backend;
+    const libewald::FftwBackend   backend(2);
     auto                          values = backend.make_buffer(batch_size * point_count);
     values.real(0)                       = 1.25;
     values.real(point_count)             = -2.5;

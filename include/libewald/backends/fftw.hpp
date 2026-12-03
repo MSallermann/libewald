@@ -18,6 +18,19 @@ namespace libewald
 class FftwBackend
 {
    public:
+    /**
+     * @brief Construct an FFTW backend.
+     * @param thread_count Number of worker threads used by new FFTW plans.
+     *
+     * FFTW plan execution uses the thread count captured during plan creation.
+     * The default is one thread. A backend can be shared by plans with the
+     * same configured count; plan construction remains serialized internally.
+     */
+    explicit FftwBackend(std::size_t thread_count = 1);
+
+    /// @brief Return the number of threads captured by newly created plans.
+    [[nodiscard]] std::size_t thread_count() const noexcept { return thread_count_; }
+
     class Plan;
 
     /** @brief FFTW-aligned interleaved complex storage. */
@@ -63,7 +76,10 @@ class FftwBackend
     {
        public:
         /// @brief Construct an in-place batched 3D transform plan.
-        Plan(GridShape shape, std::size_t batch_size, FftDirection direction);
+        Plan(GridShape    shape,
+             std::size_t  batch_size,
+             FftDirection direction,
+             std::size_t  thread_count = 1);
         ~Plan();
 
         Plan(const Plan&)            = delete;
@@ -91,9 +107,10 @@ class FftwBackend
 
        private:
         GridShape   shape_{};
-        std::size_t batch_size_  = 0;
-        std::size_t point_count_ = 0;
-        void*       plan_        = nullptr;
+        std::size_t batch_size_   = 0;
+        std::size_t point_count_  = 0;
+        std::size_t thread_count_ = 1;
+        void*       plan_         = nullptr;
     };
 
     using buffer_type = ComplexBuffer;  ///< Host-accessible complex storage type.
@@ -105,6 +122,9 @@ class FftwBackend
     [[nodiscard]] plan_type make_plan(GridShape    shape,
                                       std::size_t  batch_size,
                                       FftDirection direction) const;
+
+   private:
+    std::size_t thread_count_ = 1;
 };
 
 static_assert(HostFftBackend<FftwBackend>);

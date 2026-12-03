@@ -444,20 +444,22 @@ static_assert(MeshInterpolation<CubicBSplineMeshInterpolation>);
  * particle updates never race. The range must be nonempty and the fields and
  * mesh must already have been validated by the caller.
  */
-template <MeshInterpolation           Interpolation,
+// clang-format off
+template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
-          MeshBuffer                  Buffer>
+          MeshBuffer Buffer>
     requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
              std::floating_point<typename std::remove_cvref_t<SourceField>::value_type>)
 void scatter_to_mesh_range(const Interpolation& interpolation,
-                           const PeriodicCell&  cell,
-                           const GridShape&     shape,
+                           const PeriodicCell& cell,
+                           const GridShape& shape,
                            const PositionField& positions,
-                           const SourceField&   sources,
-                           std::size_t          first_particle,
-                           std::size_t          last_particle,
-                           Buffer&              mesh)
+                           const SourceField& sources,
+                           std::size_t first_particle,
+                           std::size_t last_particle,
+                           Buffer& mesh)
+// clang-format on
 {
     using source_field_type       = std::remove_cvref_t<SourceField>;
     const std::size_t point_count = shape.point_count();
