@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file mesh_interpolation.hpp
+ * @file interpolation.hpp
  * @brief Particle-to-mesh assignment and mesh-to-particle interpolation.
  */
 
@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <libewald/execution.hpp>
-#include <libewald/grid.hpp>
+#include <libewald/mesh/grid.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor_field.hpp>
 #include <limits>
@@ -562,7 +562,7 @@ template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           MeshBuffer Buffer,
           detail::TensorFieldArgument ResultField,
-          ExecutionPolicy Executor = SerialExecutor>
+          ExecutionPolicy Executor>
     requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
              std::floating_point<typename std::remove_cvref_t<ResultField>::value_type>)
 void gather_from_mesh(const Interpolation& interpolation,
@@ -571,7 +571,7 @@ void gather_from_mesh(const Interpolation& interpolation,
                       const PositionField& positions,
                       const Buffer& mesh,
                       ResultField&& results,
-                      const Executor& executor = Executor{})
+                      const Executor& executor)
 // clang-format on
 {
     using result_field_type = std::remove_cvref_t<ResultField>;

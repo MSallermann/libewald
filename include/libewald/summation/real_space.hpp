@@ -1,14 +1,14 @@
 #pragma once
 
 /**
- * @file real_space_sum.hpp
+ * @file real_space.hpp
  * @brief Direct evaluation of the real-space part of an Ewald sum.
  */
 
 #include <concepts>
 #include <cstddef>
+#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/kernel.hpp>
-#include <libewald/kernel_contraction.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -40,8 +40,6 @@ inline bool is_zero_vector(const PeriodicCell::vector_type& vector) noexcept
 }
 }  // namespace detail
 
-namespace detail
-{
 /**
  * @brief Evaluate the direct real-space Ewald contribution using candidates.
  * @tparam Kernel Analytical Ewald kernel compatible with tensor contraction.
@@ -72,21 +70,21 @@ namespace detail
  * The prime excludes only the ``i == j`` and ``n == 0`` self interaction.
  * Nonzero periodic images of a particle remain part of the sum.
  */
-template <RealSpaceSummationKernel Kernel,
-          TensorFieldArgument      PositionField,
-          TensorFieldArgument      SourceField,
-          RealSpaceNeighborList    NeighborList>
-    requires(field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
-             field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto real_space_sum_with_neighbors(const PeriodicCell&  cell,
-                                                 const Kernel&        kernel,
-                                                 const PositionField& positions,
-                                                 const SourceField&   sources,
-                                                 double               cutoff,
-                                                 const NeighborList&  neighbors)
+template <detail::RealSpaceSummationKernel Kernel,
+          detail::TensorFieldArgument      PositionField,
+          detail::TensorFieldArgument      SourceField,
+          RealSpaceNeighborList            NeighborList>
+    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
+             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
+[[nodiscard]] auto real_space_sum(const PeriodicCell&  cell,
+                                  const Kernel&        kernel,
+                                  const PositionField& positions,
+                                  const SourceField&   sources,
+                                  double               cutoff,
+                                  const NeighborList&  neighbors)
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
-    validate_cutoff(cutoff);
+    detail::validate_cutoff(cutoff);
     if (positions.size() != sources.size())
     {
         throw std::invalid_argument("Position and source counts must match");
@@ -98,8 +96,8 @@ template <RealSpaceSummationKernel Kernel,
 
     using coordinate_type = typename Kernel::coordinate_type;
     using result_type     = typename Kernel::result_type;
-    field_for_tensor_t<result_type> results(positions.size());
-    const auto                      translations = real_space_lattice_translations(cell, cutoff);
+    detail::field_for_tensor_t<result_type> results(positions.size());
+    const auto translations = real_space_lattice_translations(cell, cutoff);
 
     for (std::size_t target = 0; target < positions.size(); ++target)
     {
@@ -119,13 +117,13 @@ template <RealSpaceSummationKernel Kernel,
                 cutoff,
                 [&](const auto& image)
                 {
-                    if (target == source && is_zero_vector(image))
+                    if (target == source && detail::is_zero_vector(image))
                     {
                         return;
                     }
 
-                    const auto contribution =
-                        contract_with_kernel(kernel, kernel.real_space(image), sources[source]);
+                    const auto contribution = detail::contract_with_kernel(
+                        kernel, kernel.real_space(image), sources[source]);
                     for (std::size_t component = 0; component < result_type::size; ++component)
                     {
                         target_result.data()[component] += contribution.data()[component];
@@ -135,40 +133,4 @@ template <RealSpaceSummationKernel Kernel,
     }
     return results;
 }
-}  // namespace detail
-
-/**
- * @brief Evaluate the direct real-space contribution using caller-provided candidates.
- * @param cell Periodic simulation cell.
- * @param kernel Analytical kernel containing the Ewald splitting parameters.
- * @param positions Tensor field of Cartesian particle positions.
- * @param sources Tensor field of source values carried by the particles.
- * @param cutoff Positive finite spherical real-space cutoff.
- * @tparam NeighborList Candidate source-index provider satisfying
- * ``RealSpaceNeighborList``.
- * @param neighbors Duplicate-free candidate source indices for each target.
- *
- * The provider is only a broad-phase filter. Periodic images and the exact
- * spherical cutoff are still handled by libewald.
- * Pass ``AllPairsNeighborList(positions.size())`` for the unfiltered direct
- * path.
- */
-template <detail::RealSpaceSummationKernel Kernel,
-          detail::TensorFieldArgument      PositionField,
-          detail::TensorFieldArgument      SourceField,
-          RealSpaceNeighborList            NeighborList>
-    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
-             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto real_space_sum(const PeriodicCell&  cell,
-                                  const Kernel&        kernel,
-                                  const PositionField& positions,
-                                  const SourceField&   sources,
-                                  double               cutoff,
-                                  const NeighborList&  neighbors)
-    -> detail::field_for_tensor_t<typename Kernel::result_type>
-{
-    return detail::real_space_sum_with_neighbors(
-        cell, kernel, positions, sources, cutoff, neighbors);
-}
-
 }  // namespace libewald

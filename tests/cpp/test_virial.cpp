@@ -1,13 +1,15 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
 #include <libewald/kernels/quadrupole_field.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/periodic_virial.hpp>
+#include <libewald/virial.hpp>
+
+#include "evaluate_reference.hpp"
 
 namespace
 {
@@ -63,7 +65,7 @@ TEST_CASE("Quadrupole periodic virial agrees with a cell-strain finite differenc
     const auto energy = [&](const libewald::PeriodicCell&           strained_cell,
                             const libewald::TensorField<double, 3>& strained_positions)
     {
-        const auto field = libewald::ewald_sum(
+        const auto field = test_support::direct(
             strained_cell, kernel, strained_positions, quadrupoles, cutoffs, context);
         double value = 0.0;
         for (std::size_t particle = 0; particle < quadrupoles.size(); ++particle)
@@ -166,7 +168,7 @@ TEST_CASE("Coulomb periodic virial agrees with a cell-strain finite difference",
     const auto energy = [&](const libewald::PeriodicCell&           strained_cell,
                             const libewald::TensorField<double, 3>& strained_positions)
     {
-        const auto potential = libewald::ewald_sum(
+        const auto potential = test_support::direct(
             strained_cell, kernel, strained_positions, charges, cutoffs, context);
         double value = 0.0;
         for (std::size_t particle = 0; particle < charges.size(); ++particle)
@@ -227,7 +229,7 @@ TEST_CASE("Yukawa periodic virial agrees with a cell-strain finite difference", 
             .total_charge = charges(0) + charges(1),
             .volume       = strained_cell.volume(),
         };
-        const auto potential = libewald::ewald_sum(
+        const auto potential = test_support::direct(
             strained_cell, kernel, strained_positions, charges, cutoffs, strained_context);
         double value = 0.0;
         for (std::size_t particle = 0; particle < charges.size(); ++particle)
@@ -299,7 +301,7 @@ TEST_CASE("Dipole periodic virial agrees with a cell-strain finite difference", 
         {
             strained_context.total_dipole(axis) = context.total_dipole(axis);
         }
-        const auto field = libewald::ewald_sum(
+        const auto field = test_support::direct(
             strained_cell, kernel, strained_positions, dipoles, cutoffs, strained_context);
         double value = 0.0;
         for (std::size_t particle = 0; particle < dipoles.size(); ++particle)

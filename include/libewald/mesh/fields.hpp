@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file particle_mesh_field.hpp
+ * @file fields.hpp
  * @brief Batched particle-mesh fields with shared Fourier work.
  */
 
@@ -9,12 +9,12 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/ewald_sum.hpp>
-#include <libewald/fft.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/lattice_vectors.hpp>
-#include <libewald/mesh_interpolation.hpp>
+#include <libewald/mesh/fft.hpp>
+#include <libewald/mesh/interpolation.hpp>
+#include <libewald/mesh/reciprocal.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/particle_mesh_sum.hpp>
 #include <libewald/tensor_field.hpp>
 #include <limits>
 #include <stdexcept>
@@ -155,11 +155,24 @@ class ParticleMeshFieldPlan
         return detail::result_component_offset<Index, Kernels...>();
     }
 
+    /// @brief Return the real-space cutoff used by complete evaluations.
+    [[nodiscard]] double real_space_cutoff() const noexcept
+    {
+        return parameters_.real_space_cutoff;
+    }
+    /// @brief Return cached periodic translations; rebuilt by update_cell().
+    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& real_space_translations()
+        const noexcept
+    {
+        return real_space_translations_;
+    }
+
    private:
     void rebuild_cell_dependent_data(const PeriodicCell& cell)
     {
         detail::validate_grid_covers_cutoff(
             cell, parameters_.grid, parameters_.reciprocal_space_cutoff);
+        auto translations = real_space_lattice_translations(cell, parameters_.real_space_cutoff);
         std::vector<bool>         active_modes(point_count_, false);
         std::vector<double>       corrections(point_count_, 0.0);
         reciprocal_operator_tuple operators;
@@ -206,23 +219,25 @@ class ParticleMeshFieldPlan
                 }
             }
         }
-        cell_                   = cell;
-        reciprocal_operators_   = std::move(operators);
-        reciprocal_corrections_ = std::move(corrections);
-        active_modes_           = std::move(active_modes);
+        real_space_translations_ = std::move(translations);
+        cell_                    = cell;
+        reciprocal_operators_    = std::move(operators);
+        reciprocal_corrections_  = std::move(corrections);
+        active_modes_            = std::move(active_modes);
     }
 
-    PeriodicCell              cell_;
-    ParticleMeshParameters    parameters_;
-    std::size_t               point_count_;
-    kernel_tuple              kernels_;
-    reciprocal_operator_tuple reciprocal_operators_;
-    std::vector<double>       reciprocal_corrections_;
-    std::vector<bool>         active_modes_;
-    Interpolation             interpolation_;
-    FftBackend                fft_backend_;
-    fft_plan_type             forward_plan_;
-    fft_plan_type             backward_plan_;
+    std::vector<PeriodicCell::vector_type> real_space_translations_;
+    PeriodicCell                           cell_;
+    ParticleMeshParameters                 parameters_;
+    std::size_t                            point_count_;
+    kernel_tuple                           kernels_;
+    reciprocal_operator_tuple              reciprocal_operators_;
+    std::vector<double>                    reciprocal_corrections_;
+    std::vector<bool>                      active_modes_;
+    Interpolation                          interpolation_;
+    FftBackend                             fft_backend_;
+    fft_plan_type                          forward_plan_;
+    fft_plan_type                          backward_plan_;
 };
 
 /** @brief Caller-owned scratch storage for ``ParticleMeshFieldPlan``. */
@@ -283,13 +298,6 @@ class ParticleMeshFieldWorkspace
     buffer_type              result_grid_;
 };
 
-template <HostFftBackend    FftBackend,
-          MeshInterpolation Interpolation,
-          detail::ReciprocalSpaceSummationKernel... Kernels>
-/** @brief Tuple of caller-owned result views, one per field channel. */
-using ParticleMeshFieldViews =
-    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...>;
-
 /**
  * @brief Evaluate several reciprocal mesh fields with one forward and one batched inverse FFT.
  */
@@ -307,12 +315,12 @@ template <HostFftBackend    FftBackend,
                  SourceField,
                  typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
 void particle_mesh_reciprocal_field_sum_into(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-    const PositionField&                                                positions,
-    const SourceField&                                                  sources,
-    ParticleMeshFieldViews<FftBackend, Interpolation, Kernels...>       results,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&  workspace,
-    const Executor&                                                     executor)
+    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
+    const PositionField&                                                          positions,
+    const SourceField&                                                            sources,
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
+    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&            workspace,
+    const Executor&                                                               executor)
 {
     const std::size_t particle_count = positions.size();
     if (sources.size() != particle_count)
@@ -476,6 +484,52 @@ void particle_mesh_reciprocal_field_sum_into(
 
 namespace libewald
 {
+namespace detail
+{
+// Shared by field-only and field-plus-virial evaluations after the reciprocal stage.
+template <class Plan,
+          class PositionField,
+          class SourceField,
+          class Results,
+          class Contexts,
+          class NeighborList,
+          class Executor>
+void accumulate_field_corrections(const Plan&          plan,
+                                  const PositionField& positions,
+                                  const SourceField&   sources,
+                                  Results              results,
+                                  const Contexts&      zero_mode_contexts,
+                                  const NeighborList&  neighbors,
+                                  const Executor&      executor)
+{
+    [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    {
+        (
+            [&]
+            {
+                detail::validate_ewald_fields<
+                    std::remove_cvref_t<decltype(plan.template kernel<Index>())>>(
+                    positions, sources, std::get<Index>(results));
+                detail::accumulate_real_space(plan.cell(),
+                                              plan.template kernel<Index>(),
+                                              plan.real_space_cutoff(),
+                                              plan.real_space_translations(),
+                                              positions,
+                                              sources,
+                                              neighbors,
+                                              std::get<Index>(results),
+                                              executor);
+                detail::accumulate_self_and_zero(plan.template kernel<Index>(),
+                                                 sources,
+                                                 std::get<Index>(results),
+                                                 std::get<Index>(zero_mode_contexts),
+                                                 executor);
+            }(),
+            ...);
+    }(std::make_index_sequence<Plan::channel_count>{});
+}
+}  // namespace detail
+
 /**
  * @brief Evaluate complete particle-mesh Ewald fields for all channels.
  *
@@ -498,89 +552,23 @@ template <HostFftBackend    FftBackend,
              detail::field_matches_tensor<
                  SourceField,
                  typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
-void particle_mesh_field_sum_into_with_translations(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-    double                                                              real_space_cutoff,
-    const std::vector<PeriodicCell::vector_type>&                       real_space_translations,
-    const PositionField&                                                positions,
-    const SourceField&                                                  sources,
-    ParticleMeshFieldViews<FftBackend, Interpolation, Kernels...>       results,
-    const ZeroModeContexts&                                             zero_mode_contexts,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&  workspace,
-    const NeighborList&                                                 neighbors,
-    const Executor&                                                     executor)
+void evaluate_into(
+    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
+    const PositionField&                                                          positions,
+    const SourceField&                                                            sources,
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
+    const ZeroModeContexts&                                            zero_mode_contexts,
+    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>& workspace,
+    const NeighborList&                                                neighbors,
+    const Executor&                                                    executor)
 {
-    detail::validate_cutoff(real_space_cutoff);
     if (neighbors.particle_count() != positions.size())
     {
         throw std::invalid_argument("Neighbor-list and field particle counts must match");
     }
     particle_mesh_reciprocal_field_sum_into(plan, positions, sources, results, workspace, executor);
-    [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        (
-            [&]
-            {
-                detail::validate_ewald_fields<
-                    typename std::tuple_element_t<Index, std::tuple<Kernels...>>>(
-                    positions, sources, std::get<Index>(results));
-                detail::accumulate_real_space(plan.cell(),
-                                              plan.template kernel<Index>(),
-                                              real_space_cutoff,
-                                              real_space_translations,
-                                              positions,
-                                              sources,
-                                              neighbors,
-                                              std::get<Index>(results),
-                                              executor);
-                detail::accumulate_self_and_zero(plan.template kernel<Index>(),
-                                                 sources,
-                                                 std::get<Index>(results),
-                                                 std::get<Index>(zero_mode_contexts),
-                                                 executor);
-            }(),
-            ...);
-    }(std::index_sequence_for<Kernels...>{});
-}
-
-/** @brief Complete multi-channel particle-mesh Ewald evaluation. */
-template <HostFftBackend    FftBackend,
-          MeshInterpolation Interpolation,
-          detail::ReciprocalSpaceSummationKernel... Kernels,
-          detail::TensorFieldArgument PositionField,
-          detail::TensorFieldArgument SourceField,
-          class ZeroModeContexts,
-          RealSpaceNeighborList NeighborList,
-          ExecutionPolicy       Executor>
-    requires(sizeof...(Kernels) > 1 &&
-             detail::field_matches_tensor<
-                 PositionField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::coordinate_type>() &&
-             detail::field_matches_tensor<
-                 SourceField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
-void particle_mesh_field_sum_into(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-    double                                                              real_space_cutoff,
-    const PositionField&                                                positions,
-    const SourceField&                                                  sources,
-    ParticleMeshFieldViews<FftBackend, Interpolation, Kernels...>       results,
-    const ZeroModeContexts&                                             zero_mode_contexts,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&  workspace,
-    const NeighborList&                                                 neighbors,
-    const Executor&                                                     executor)
-{
-    const auto translations = real_space_lattice_translations(plan.cell(), real_space_cutoff);
-    particle_mesh_field_sum_into_with_translations(plan,
-                                                   real_space_cutoff,
-                                                   translations,
-                                                   positions,
-                                                   sources,
-                                                   results,
-                                                   zero_mode_contexts,
-                                                   workspace,
-                                                   neighbors,
-                                                   executor);
+    detail::accumulate_field_corrections(
+        plan, positions, sources, results, zero_mode_contexts, neighbors, executor);
 }
 
 }  // namespace libewald

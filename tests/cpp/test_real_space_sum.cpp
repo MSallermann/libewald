@@ -4,7 +4,7 @@
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/real_space_sum.hpp>
+#include <libewald/summation/real_space.hpp>
 #include <stdexcept>
 
 namespace

@@ -45,15 +45,20 @@ def dipole_finite_difference(
         total_dipole=np.sum(dipoles, axis=0),
         volume=cell.volume,
     )
-    fields = libewald.ewald_sum(
+    fields_plan = libewald.PreparedEwald(
         cell,
         libewald.DipoleFieldKernel(alpha),
-        positions,
-        dipoles,
         real_space_cutoff,
         reciprocal_space_cutoff,
-        zero_mode,
+        particle_capacity=len(positions),
     )
+    fields = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    fields_plan.evaluate(positions, dipoles, fields, zero_mode_context=zero_mode)
     field_derivative = (fields[0] - fields[1]) / step
     return float(np.dot(test_left, field_derivative))
 
@@ -76,14 +81,21 @@ def main() -> None:
     source_quadrupole = np.outer(source_left, source_right)
     positions = np.stack([observation, source_position])
     quadrupoles = np.stack([np.zeros((3, 3)), source_quadrupole])
-    gradients = libewald.ewald_sum(
+    gradients_plan = libewald.PreparedEwald(
         cell,
         libewald.QuadrupoleFieldGradientKernel(alpha),
-        positions,
-        quadrupoles,
         real_space_cutoff,
         reciprocal_space_cutoff,
+        particle_capacity=len(positions),
     )
+    gradients = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    gradients_plan.evaluate(positions, quadrupoles, gradients)
     quadrupole_contraction = float(np.sum(test_quadrupole * gradients[0]))
 
     steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])
@@ -109,8 +121,7 @@ def main() -> None:
     print("  step          value              absolute error")
     for step, value in zip(steps, differences):
         print(
-            f" {step:6.3f}   {value: .12e}"
-            f"   {abs(value - quadrupole_contraction):.6e}"
+            f" {step:6.3f}   {value: .12e}   {abs(value - quadrupole_contraction):.6e}"
         )
 
     richardson = [
@@ -121,8 +132,7 @@ def main() -> None:
     print("  step          value              absolute error")
     for step, value in zip(steps[:-1], richardson):
         print(
-            f" {step:6.3f}   {value: .12e}"
-            f"   {abs(value - quadrupole_contraction):.6e}"
+            f" {step:6.3f}   {value: .12e}   {abs(value - quadrupole_contraction):.6e}"
         )
 
     error = abs(richardson[-1] - quadrupole_contraction)

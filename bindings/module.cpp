@@ -176,254 +176,6 @@ libewald::TensorFieldView<const double> scalar_field_from_buffer(const py::buffe
             {element_stride(info.strides[0], argument_name)}};
 }
 
-py::array_t<double> scalar_field_to_numpy(const libewald::TensorField<double>& values)
-{
-    py::array_t<double> result(static_cast<py::ssize_t>(values.size()));
-    auto                output = result.mutable_unchecked<1>();
-    for (std::size_t particle = 0; particle < values.size(); ++particle)
-    {
-        output(static_cast<py::ssize_t>(particle)) = values(particle);
-    }
-    return result;
-}
-
-py::array_t<double> vector_field_to_numpy(const libewald::TensorField<double, 3>& values)
-{
-    py::array_t<double> result(
-        {static_cast<py::ssize_t>(values.size()), static_cast<py::ssize_t>(3)});
-    auto output = result.mutable_unchecked<2>();
-    for (std::size_t particle = 0; particle < values.size(); ++particle)
-    {
-        for (std::size_t component = 0; component < 3; ++component)
-        {
-            output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(component)) =
-                values(particle, component);
-        }
-    }
-    return result;
-}
-
-py::array_t<double> matrix_field_to_numpy(const libewald::TensorField<double, 3, 3>& values)
-{
-    py::array_t<double> result({static_cast<py::ssize_t>(values.size()),
-                                static_cast<py::ssize_t>(3),
-                                static_cast<py::ssize_t>(3)});
-    auto                output = result.mutable_unchecked<3>();
-    for (std::size_t particle = 0; particle < values.size(); ++particle)
-    {
-        for (std::size_t row = 0; row < 3; ++row)
-        {
-            for (std::size_t column = 0; column < 3; ++column)
-            {
-                output(static_cast<py::ssize_t>(particle),
-                       static_cast<py::ssize_t>(row),
-                       static_cast<py::ssize_t>(column)) = values(particle, row, column);
-            }
-        }
-    }
-    return result;
-}
-
-py::array_t<double> result_field_to_numpy(const libewald::TensorField<double>& values)
-{
-    return scalar_field_to_numpy(values);
-}
-
-py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3>& values)
-{
-    return vector_field_to_numpy(values);
-}
-
-py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3, 3>& values)
-{
-    return matrix_field_to_numpy(values);
-}
-
-void require_same_size(std::size_t      first,
-                       std::size_t      second,
-                       std::string_view first_name,
-                       std::string_view second_name)
-{
-    if (first != second)
-    {
-        throw py::value_error(std::string(first_name) + " and " + std::string(second_name) +
-                              " must contain the same number of particles");
-    }
-}
-
-py::array_t<double> charge_energy_from_buffers(const py::buffer& charges,
-                                               const py::buffer& potentials)
-{
-    const auto charge_info     = checked_buffer(charges, "charges");
-    const auto potential_info  = checked_buffer(potentials, "potentials");
-    const auto charge_field    = scalar_field_from_buffer(charge_info, "charges");
-    const auto potential_field = scalar_field_from_buffer(potential_info, "potentials");
-    require_same_size(charge_field.size(), potential_field.size(), "charges", "potentials");
-
-    py::array_t<double> result(static_cast<py::ssize_t>(charge_field.size()));
-    auto                output = result.mutable_unchecked<1>();
-    {
-        py::gil_scoped_release release;
-        for (std::size_t particle = 0; particle < charge_field.size(); ++particle)
-        {
-            output(static_cast<py::ssize_t>(particle)) =
-                libewald::charge_energy(charge_field(particle), potential_field(particle));
-        }
-    }
-    return result;
-}
-
-py::array_t<double> charge_force_from_buffers(const py::buffer& charges, const py::buffer& fields)
-{
-    const auto charge_info    = checked_buffer(charges, "charges");
-    const auto field_info     = checked_buffer(fields, "fields");
-    const auto charge_field   = scalar_field_from_buffer(charge_info, "charges");
-    const auto electric_field = vector_field_from_buffer(field_info, "fields");
-    require_same_size(charge_field.size(), electric_field.size(), "charges", "fields");
-
-    py::array_t<double> result(py::array::ShapeContainer{
-        static_cast<py::ssize_t>(charge_field.size()), static_cast<py::ssize_t>(3)});
-    auto                output = result.mutable_unchecked<2>();
-    {
-        py::gil_scoped_release release;
-        for (std::size_t particle = 0; particle < charge_field.size(); ++particle)
-        {
-            const auto force =
-                libewald::charge_force(charge_field(particle), electric_field[particle]);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
-                    force(axis);
-            }
-        }
-    }
-    return result;
-}
-
-py::array_t<double> dipole_energy_from_buffers(const py::buffer& dipoles, const py::buffer& fields)
-{
-    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
-    const auto field_info     = checked_buffer(fields, "fields");
-    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
-    const auto electric_field = vector_field_from_buffer(field_info, "fields");
-    require_same_size(dipole_field.size(), electric_field.size(), "dipoles", "fields");
-
-    py::array_t<double> result(static_cast<py::ssize_t>(dipole_field.size()));
-    auto                output = result.mutable_unchecked<1>();
-    {
-        py::gil_scoped_release release;
-        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
-        {
-            output(static_cast<py::ssize_t>(particle)) =
-                libewald::dipole_energy(dipole_field[particle], electric_field[particle]);
-        }
-    }
-    return result;
-}
-
-py::array_t<double> dipole_force_from_buffers(const py::buffer& dipoles,
-                                              const py::buffer& field_gradients)
-{
-    const auto dipole_info    = checked_buffer(dipoles, "dipoles");
-    const auto gradient_info  = checked_buffer(field_gradients, "field_gradients");
-    const auto dipole_field   = vector_field_from_buffer(dipole_info, "dipoles");
-    const auto gradient_field = matrix_field_from_buffer(gradient_info, "field_gradients");
-    require_same_size(dipole_field.size(), gradient_field.size(), "dipoles", "field_gradients");
-
-    py::array_t<double> result(py::array::ShapeContainer{
-        static_cast<py::ssize_t>(dipole_field.size()), static_cast<py::ssize_t>(3)});
-    auto                output = result.mutable_unchecked<2>();
-    {
-        py::gil_scoped_release release;
-        for (std::size_t particle = 0; particle < dipole_field.size(); ++particle)
-        {
-            const auto force =
-                libewald::dipole_force(dipole_field[particle], gradient_field[particle]);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                output(static_cast<py::ssize_t>(particle), static_cast<py::ssize_t>(axis)) =
-                    force(axis);
-            }
-        }
-    }
-    return result;
-}
-
-template <class Kernel, class SourceField>
-auto ewald_sum_from_fields(const libewald::PeriodicCell&                     cell,
-                           const Kernel&                                     kernel,
-                           const libewald::TensorFieldView<const double, 3>& positions,
-                           const SourceField&                                sources,
-                           double                                            real_space_cutoff,
-                           double                                         reciprocal_space_cutoff,
-                           const typename Kernel::zero_mode_context_type& zero_mode_context,
-                           const libewald::VerletNeighborList*            neighbors)
-    -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
-{
-    const libewald::OpenMPExecutor executor;
-    const libewald::EwaldPlan      plan(
-        cell,
-        kernel,
-        libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                               .reciprocal_space = reciprocal_space_cutoff});
-    libewald::EwaldWorkspace<Kernel> workspace(positions.size(), executor.concurrency());
-    libewald::detail::field_for_tensor_t<typename Kernel::result_type> result(positions.size());
-    const auto evaluate = [&]<class NeighborList>(const NeighborList& candidate_neighbors)
-    {
-        libewald::ewald_sum_into(plan,
-                                 positions,
-                                 sources,
-                                 result.view(),
-                                 zero_mode_context,
-                                 workspace,
-                                 candidate_neighbors,
-                                 executor);
-    };
-    if (neighbors != nullptr)
-    {
-        evaluate(*neighbors);
-    }
-    else
-    {
-        evaluate(libewald::AllPairsNeighborList(positions.size()));
-    }
-    return result;
-}
-
-template <class Kernel>
-py::array_t<double> scalar_ewald_sum_from_buffers(
-    const libewald::PeriodicCell&                  cell,
-    const Kernel&                                  kernel,
-    const py::buffer&                              positions,
-    const py::buffer&                              sources,
-    double                                         real_space_cutoff,
-    double                                         reciprocal_space_cutoff,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::string_view                               source_argument_name,
-    const libewald::VerletNeighborList*            neighbors = nullptr)
-{
-    // Keep each exported buffer acquired while the GIL is released and the
-    // C++ views borrow its storage.
-    const auto position_buffer = checked_buffer(positions, "positions");
-    const auto source_buffer   = checked_buffer(sources, source_argument_name);
-    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-    const auto source_field    = scalar_field_from_buffer(source_buffer, source_argument_name);
-
-    libewald::TensorField<double> result;
-    {
-        py::gil_scoped_release release;
-        result = ewald_sum_from_fields(cell,
-                                       kernel,
-                                       position_field,
-                                       source_field,
-                                       real_space_cutoff,
-                                       reciprocal_space_cutoff,
-                                       zero_mode_context,
-                                       neighbors);
-    }
-    return scalar_field_to_numpy(result);
-}
-
 const libewald::VerletNeighborList* optional_neighbor_list(const py::object& value)
 {
     if (value.is_none())
@@ -483,27 +235,8 @@ struct tensor_field_view_traits<libewald::Tensor<double, Extents...>>
     }
 };
 
-template <class Context>
-Context context_from_object(const py::object& value)
-{
-    if constexpr (std::is_empty_v<Context>)
-    {
-        static_cast<void>(value);
-        return {};
-    }
-    else
-    {
-        if (value.is_none())
-        {
-            throw py::value_error("zero_mode_context is required for this kernel");
-        }
-        return value.cast<const Context&>();
-    }
-}
-
 template <class Kernel>
-auto particle_mesh_context_from_object(const py::object& value) ->
-    typename Kernel::zero_mode_context_type
+auto context_from_object(const py::object& value) -> typename Kernel::zero_mode_context_type
 {
     using context_type = typename Kernel::zero_mode_context_type;
     if constexpr (std::is_empty_v<context_type>)
@@ -576,19 +309,18 @@ class PreparedEwald
                 field_view_from_info<const double, 3>(positions, "positions");
             const auto source_field = source_traits::from_const_info(sources, "sources");
             const auto result_field = result_traits::from_mutable_info(output, "out");
-            const auto context =
-                context_from_object<typename Kernel::zero_mode_context_type>(zero_mode_context);
+            const auto context      = context_from_object<Kernel>(zero_mode_context);
             const auto evaluate_with_neighbors =
                 [&]<class NeighborList>(const NeighborList& candidate_neighbors)
             {
-                libewald::ewald_sum_into(plan_,
-                                         position_field,
-                                         source_field,
-                                         result_field,
-                                         context,
-                                         workspace_,
-                                         candidate_neighbors,
-                                         executor_);
+                libewald::evaluate_into(plan_,
+                                        position_field,
+                                        source_field,
+                                        result_field,
+                                        context,
+                                        workspace_,
+                                        candidate_neighbors,
+                                        executor_);
             };
             py::gil_scoped_release release;
             if (neighbors != nullptr)
@@ -691,12 +423,10 @@ class PreparedParticleMesh
                     libewald::ParticleMeshParameters{
                         .grid                    = grid,
                         .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                        .real_space_cutoff       = cutoffs.real_space,
                     },
                     libewald::FftwBackend{fft_threads},
                     interpolation{}),
-              real_space_cutoff_(cutoffs.real_space),
-              real_space_translations_(
-                  libewald::real_space_lattice_translations(cell, cutoffs.real_space)),
               executor_(threads),
               workspace_(plan_, executor_.concurrency())
         {
@@ -712,21 +442,19 @@ class PreparedParticleMesh
                 field_view_from_info<const double, 3>(positions, "positions");
             const auto source_field = source_traits::from_const_info(sources, "sources");
             const auto result_field = result_traits::from_mutable_info(output, "out");
-            const auto context      = particle_mesh_context_from_object<Kernel>(zero_mode_context);
+            const auto context      = context_from_object<Kernel>(zero_mode_context);
 
             const auto evaluate_with_neighbors =
                 [&]<class NeighborList>(const NeighborList& candidate_neighbors)
             {
-                libewald::particle_mesh_ewald_sum_into_with_translations(plan_,
-                                                                         real_space_cutoff_,
-                                                                         real_space_translations_,
-                                                                         position_field,
-                                                                         source_field,
-                                                                         result_field,
-                                                                         context,
-                                                                         workspace_,
-                                                                         candidate_neighbors,
-                                                                         executor_);
+                libewald::evaluate_into(plan_,
+                                        position_field,
+                                        source_field,
+                                        result_field,
+                                        context,
+                                        workspace_,
+                                        candidate_neighbors,
+                                        executor_);
             };
 
             py::gil_scoped_release release;
@@ -750,7 +478,7 @@ class PreparedParticleMesh
                 field_view_from_info<const double, 3>(positions, "positions");
             const auto source_field = source_traits::from_const_info(sources, "sources");
             auto       output_view  = matrix_view_from_info(output, "out");
-            const auto context      = particle_mesh_context_from_object<Kernel>(zero_mode_context);
+            const auto context      = context_from_object<Kernel>(zero_mode_context);
 
             const auto evaluate_with_neighbors =
                 [&]<class NeighborList>(const NeighborList& candidate_neighbors)
@@ -763,27 +491,24 @@ class PreparedParticleMesh
                         libewald::detail::MultipoleKernelTraits<Kernel>::convention>;
                     const GradientKernel gradient_kernel(plan_.kernel().alpha());
                     if constexpr (requires {
-                                      libewald::particle_mesh_periodic_virial(plan_,
-                                                                              gradient_kernel,
-                                                                              real_space_cutoff_,
-                                                                              position_field,
-                                                                              source_field,
-                                                                              context,
-                                                                              workspace_,
-                                                                              candidate_neighbors,
-                                                                              executor_);
+                                      libewald::periodic_virial(plan_,
+                                                                gradient_kernel,
+                                                                position_field,
+                                                                source_field,
+                                                                context,
+                                                                workspace_,
+                                                                candidate_neighbors,
+                                                                executor_);
                                   })
                     {
-                        const auto value =
-                            libewald::particle_mesh_periodic_virial(plan_,
-                                                                    gradient_kernel,
-                                                                    real_space_cutoff_,
-                                                                    position_field,
-                                                                    source_field,
-                                                                    context,
-                                                                    workspace_,
-                                                                    candidate_neighbors,
-                                                                    executor_);
+                        const auto value = libewald::periodic_virial(plan_,
+                                                                     gradient_kernel,
+                                                                     position_field,
+                                                                     source_field,
+                                                                     context,
+                                                                     workspace_,
+                                                                     candidate_neighbors,
+                                                                     executor_);
                         for (std::size_t row = 0; row < 3; ++row)
                         {
                             for (std::size_t column = 0; column < 3; ++column)
@@ -799,24 +524,22 @@ class PreparedParticleMesh
                     }
                 }
                 else if constexpr (requires {
-                                       libewald::particle_mesh_periodic_virial(plan_,
-                                                                               real_space_cutoff_,
-                                                                               position_field,
-                                                                               source_field,
-                                                                               context,
-                                                                               workspace_,
-                                                                               candidate_neighbors,
-                                                                               executor_);
+                                       libewald::periodic_virial(plan_,
+                                                                 position_field,
+                                                                 source_field,
+                                                                 context,
+                                                                 workspace_,
+                                                                 candidate_neighbors,
+                                                                 executor_);
                                    })
                 {
-                    const auto value = libewald::particle_mesh_periodic_virial(plan_,
-                                                                               real_space_cutoff_,
-                                                                               position_field,
-                                                                               source_field,
-                                                                               context,
-                                                                               workspace_,
-                                                                               candidate_neighbors,
-                                                                               executor_);
+                    const auto value = libewald::periodic_virial(plan_,
+                                                                 position_field,
+                                                                 source_field,
+                                                                 context,
+                                                                 workspace_,
+                                                                 candidate_neighbors,
+                                                                 executor_);
                     for (std::size_t row = 0; row < 3; ++row)
                     {
                         for (std::size_t column = 0; column < 3; ++column)
@@ -843,19 +566,12 @@ class PreparedParticleMesh
             }
         }
 
-        void update_cell(const libewald::PeriodicCell& cell) override
-        {
-            auto translations = libewald::real_space_lattice_translations(cell, real_space_cutoff_);
-            plan_.update_cell(cell);
-            real_space_translations_ = std::move(translations);
-        }
+        void update_cell(const libewald::PeriodicCell& cell) override { plan_.update_cell(cell); }
 
        private:
-        plan                                             plan_;
-        double                                           real_space_cutoff_;
-        std::vector<libewald::PeriodicCell::vector_type> real_space_translations_;
-        libewald::OpenMPExecutor                         executor_;
-        workspace                                        workspace_;
+        plan                     plan_;
+        libewald::OpenMPExecutor executor_;
+        workspace                workspace_;
     };
 
     template <class Kernel, std::size_t SplineOrder = 1>
@@ -979,6 +695,33 @@ class PreparedParticleMesh
 #endif
 
 template <class Kernel>
+void bind_prepared_ewald_constructor(py::class_<PreparedEwald>& type)
+{
+    type.def(py::init(
+                 [](const libewald::PeriodicCell& cell,
+                    const Kernel&                 kernel,
+                    double                        real_space_cutoff,
+                    double                        reciprocal_space_cutoff,
+                    std::size_t                   particle_capacity,
+                    std::size_t                   threads)
+                 {
+                     return PreparedEwald(
+                         cell,
+                         kernel,
+                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
+                                                .reciprocal_space = reciprocal_space_cutoff},
+                         particle_capacity,
+                         threads);
+                 }),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("real_space_cutoff"),
+             py::arg("reciprocal_space_cutoff"),
+             py::arg("particle_capacity"),
+             py::arg("threads") = 0);
+}
+
+template <class Kernel>
 void bind_prepared_particle_mesh_constructor(py::class_<PreparedParticleMesh>& type)
 {
     type.def(py::init(
@@ -1010,212 +753,6 @@ void bind_prepared_particle_mesh_constructor(py::class_<PreparedParticleMesh>& t
              py::arg("fft_threads")  = 1,
              py::arg("threads")      = 0);
 }
-
-#ifdef LIBEWALD_HAS_FFTW
-template <std::size_t Order = 1, class Kernel, class PositionField, class SourceField>
-auto particle_mesh_ewald_sum_with_spline_order(
-    const libewald::PeriodicCell&                  cell,
-    const Kernel&                                  kernel,
-    const PositionField&                           positions,
-    const SourceField&                             sources,
-    libewald::EwaldCutoffs                         cutoffs,
-    libewald::GridShape                            grid,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::size_t                                    spline_order,
-    std::size_t                                    fft_threads,
-    const libewald::VerletNeighborList*            neighbors = nullptr)
-    -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
-{
-    if (spline_order == Order)
-    {
-        using Interpolation = libewald::BSplineMeshInterpolation<Order>;
-        using Plan = libewald::ParticleMeshPlan<Kernel, libewald::FftwBackend, Interpolation>;
-        using Workspace =
-            libewald::ParticleMeshWorkspace<Kernel, libewald::FftwBackend, Interpolation>;
-        const libewald::OpenMPExecutor executor;
-        const Plan                     plan(cell,
-                                            kernel,
-                                            libewald::ParticleMeshParameters{
-                                                .grid                    = grid,
-                                                .reciprocal_space_cutoff = cutoffs.reciprocal_space,
-                                            },
-                                            libewald::FftwBackend{fft_threads},
-                                            Interpolation{});
-        Workspace                      workspace(plan, executor.concurrency());
-        libewald::detail::field_for_tensor_t<typename Kernel::result_type> result(positions.size());
-        const auto evaluate = [&]<class NeighborList>(const NeighborList& candidate_neighbors)
-        {
-            libewald::particle_mesh_ewald_sum_into(plan,
-                                                   cutoffs.real_space,
-                                                   positions,
-                                                   sources,
-                                                   result.view(),
-                                                   zero_mode_context,
-                                                   workspace,
-                                                   candidate_neighbors,
-                                                   executor);
-        };
-        if (neighbors != nullptr)
-        {
-            evaluate(*neighbors);
-        }
-        else
-        {
-            evaluate(libewald::AllPairsNeighborList(positions.size()));
-        }
-        return result;
-    }
-    if constexpr (Order < 8)
-    {
-        return particle_mesh_ewald_sum_with_spline_order<Order + 1>(cell,
-                                                                    kernel,
-                                                                    positions,
-                                                                    sources,
-                                                                    cutoffs,
-                                                                    grid,
-                                                                    zero_mode_context,
-                                                                    spline_order,
-                                                                    fft_threads,
-                                                                    neighbors);
-    }
-    throw std::invalid_argument("spline_order must be between 1 and 8");
-}
-
-template <class Kernel, class SourceField>
-py::array_t<double> particle_mesh_ewald_sum_from_fields(
-    const libewald::PeriodicCell&                     cell,
-    const Kernel&                                     kernel,
-    const libewald::TensorFieldView<const double, 3>& positions,
-    const SourceField&                                sources,
-    double                                            real_space_cutoff,
-    double                                            reciprocal_space_cutoff,
-    libewald::GridShape                               grid,
-    const typename Kernel::zero_mode_context_type&    zero_mode_context,
-    std::size_t                                       spline_order,
-    std::size_t                                       fft_threads,
-    const libewald::VerletNeighborList*               neighbors = nullptr)
-{
-    if (spline_order < 1 || spline_order > 8)
-    {
-        throw py::value_error("spline_order must be between 1 and 8");
-    }
-    libewald::detail::field_for_tensor_t<typename Kernel::result_type> result;
-    {
-        py::gil_scoped_release release;
-        result = particle_mesh_ewald_sum_with_spline_order(
-            cell,
-            kernel,
-            positions,
-            sources,
-            libewald::EwaldCutoffs{
-                .real_space       = real_space_cutoff,
-                .reciprocal_space = reciprocal_space_cutoff,
-            },
-            grid,
-            zero_mode_context,
-            spline_order,
-            fft_threads,
-            neighbors);
-    }
-    return result_field_to_numpy(result);
-}
-
-template <class Kernel>
-py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
-    const libewald::PeriodicCell&                  cell,
-    const Kernel&                                  kernel,
-    const py::buffer&                              positions,
-    const py::buffer&                              sources,
-    double                                         real_space_cutoff,
-    double                                         reciprocal_space_cutoff,
-    libewald::GridShape                            grid,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::size_t                                    spline_order,
-    std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name,
-    const libewald::VerletNeighborList*            neighbors = nullptr)
-{
-    const auto position_buffer = checked_buffer(positions, "positions");
-    const auto source_buffer   = checked_buffer(sources, source_argument_name);
-    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-    const auto source_field    = scalar_field_from_buffer(source_buffer, source_argument_name);
-    return particle_mesh_ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               source_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               grid,
-                                               zero_mode_context,
-                                               spline_order,
-                                               fft_threads,
-                                               neighbors);
-}
-
-template <class Kernel>
-py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
-    const libewald::PeriodicCell&                  cell,
-    const Kernel&                                  kernel,
-    const py::buffer&                              positions,
-    const py::buffer&                              sources,
-    double                                         real_space_cutoff,
-    double                                         reciprocal_space_cutoff,
-    libewald::GridShape                            grid,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::size_t                                    spline_order,
-    std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name,
-    const libewald::VerletNeighborList*            neighbors = nullptr)
-{
-    const auto position_buffer = checked_buffer(positions, "positions");
-    const auto source_buffer   = checked_buffer(sources, source_argument_name);
-    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-    const auto source_field    = vector_field_from_buffer(source_buffer, source_argument_name);
-    return particle_mesh_ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               source_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               grid,
-                                               zero_mode_context,
-                                               spline_order,
-                                               fft_threads,
-                                               neighbors);
-}
-
-template <class Kernel>
-py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
-    const libewald::PeriodicCell&                  cell,
-    const Kernel&                                  kernel,
-    const py::buffer&                              positions,
-    const py::buffer&                              sources,
-    double                                         real_space_cutoff,
-    double                                         reciprocal_space_cutoff,
-    libewald::GridShape                            grid,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    std::size_t                                    spline_order,
-    std::size_t                                    fft_threads,
-    std::string_view                               source_argument_name,
-    const libewald::VerletNeighborList*            neighbors = nullptr)
-{
-    const auto position_buffer = checked_buffer(positions, "positions");
-    const auto source_buffer   = checked_buffer(sources, source_argument_name);
-    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-    const auto source_field    = matrix_field_from_buffer(source_buffer, source_argument_name);
-    return particle_mesh_ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               source_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               grid,
-                                               zero_mode_context,
-                                               spline_order,
-                                               fft_threads,
-                                               neighbors);
-}
-#endif
 
 void validate_alpha(double alpha)
 {
@@ -1255,36 +792,6 @@ PYBIND11_MODULE(_core, module)
 {
     module.doc() = "Python bindings for libewald.";
 
-    module.def("hello", &libewald::hello, "Print a greeting and return 42.");
-
-    module.def(
-        "charge_energy",
-        [](const py::buffer& charges, const py::buffer& potentials)
-        { return charge_energy_from_buffers(charges, potentials); },
-        py::arg("charges"),
-        py::arg("potentials"),
-        R"doc(Return the per-particle charge-potential energy ``q * phi``.)doc");
-    module.def(
-        "charge_force",
-        [](const py::buffer& charges, const py::buffer& fields)
-        { return charge_force_from_buffers(charges, fields); },
-        py::arg("charges"),
-        py::arg("fields"),
-        R"doc(Return the per-particle translational force ``q * E``.)doc");
-    module.def(
-        "dipole_energy",
-        [](const py::buffer& dipoles, const py::buffer& fields)
-        { return dipole_energy_from_buffers(dipoles, fields); },
-        py::arg("dipoles"),
-        py::arg("fields"),
-        R"doc(Return the per-particle dipole energy ``-p dot E``.)doc");
-    module.def(
-        "dipole_force",
-        [](const py::buffer& dipoles, const py::buffer& field_gradients)
-        { return dipole_force_from_buffers(dipoles, field_gradients); },
-        py::arg("dipoles"),
-        py::arg("field_gradients"),
-        R"doc(Return the per-particle translational force from a field gradient.)doc");
     py::class_<libewald::PeriodicCell>(module, "PeriodicCell", R"doc(
 Geometry of a three-dimensional periodic simulation cell.
 
@@ -1442,147 +949,23 @@ operators; the FFT plans and mesh storage remain reusable.
             py::arg("neighbor_list")     = py::none())
         .def("update_cell", &PreparedParticleMesh::update_cell, py::arg("cell"));
 
-    py::class_<PreparedEwald>(module,
-                              "PreparedEwald",
-                              R"doc(
+    auto prepared_ewald = py::class_<PreparedEwald>(module,
+                                                    "PreparedEwald",
+                                                    R"doc(
 Prepared allocation-free direct Ewald evaluator.
 
 The constructor allocates the plan and workspace. ``evaluate`` reuses them and
 writes into the caller-provided ``out`` buffer, whose shape must match the
 kernel result field. The position and source buffers may be strided.
-)doc")
-        .def(py::init(
-                 [](const libewald::PeriodicCell&           cell,
-                    const libewald::CoulombPotentialKernel& kernel,
-                    double                                  real_space_cutoff,
-                    double                                  reciprocal_space_cutoff,
-                    std::size_t                             particle_capacity,
-                    std::size_t                             threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
-        .def(py::init(
-                 [](const libewald::PeriodicCell&       cell,
-                    const libewald::YukawaChargeKernel& kernel,
-                    double                              real_space_cutoff,
-                    double                              reciprocal_space_cutoff,
-                    std::size_t                         particle_capacity,
-                    std::size_t                         threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
-        .def(py::init(
-                 [](const libewald::PeriodicCell&      cell,
-                    const libewald::DipoleFieldKernel& kernel,
-                    double                             real_space_cutoff,
-                    double                             reciprocal_space_cutoff,
-                    std::size_t                        particle_capacity,
-                    std::size_t                        threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
-        .def(py::init(
-                 [](const libewald::PeriodicCell&          cell,
-                    const libewald::CoulombFieldKernel<0>& kernel,
-                    double                                 real_space_cutoff,
-                    double                                 reciprocal_space_cutoff,
-                    std::size_t                            particle_capacity,
-                    std::size_t                            threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
-        .def(py::init(
-                 [](const libewald::PeriodicCell&               cell,
-                    const libewald::CoulombFieldGradientKernel& kernel,
-                    double                                      real_space_cutoff,
-                    double                                      reciprocal_space_cutoff,
-                    std::size_t                                 particle_capacity,
-                    std::size_t                                 threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
-        .def(py::init(
-                 [](const libewald::PeriodicCell&                  cell,
-                    const libewald::QuadrupoleFieldGradientKernel& kernel,
-                    double                                         real_space_cutoff,
-                    double                                         reciprocal_space_cutoff,
-                    std::size_t                                    particle_capacity,
-                    std::size_t                                    threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
-             py::arg("threads") = 0)
+)doc");
+    bind_prepared_ewald_constructor<libewald::CoulombPotentialKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::YukawaChargeKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::DipoleFieldKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::CoulombFieldKernel<0>>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::CoulombFieldGradientKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::DipoleFieldGradientKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::QuadrupoleFieldGradientKernel>(prepared_ewald);
+    prepared_ewald
         .def(
             "evaluate",
             [](PreparedEwald&    evaluator,
@@ -1751,520 +1134,4 @@ kernel result field. The position and source buffers may be strided.
                 validate_volume(volume);
                 context.volume = volume;
             });
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&           cell,
-           const libewald::CoulombPotentialKernel& kernel,
-           const py::buffer&                       positions,
-           const py::buffer&                       charges,
-           double                                  real_space_cutoff,
-           double                                  reciprocal_space_cutoff,
-           const py::object&                       neighbor_list)
-        {
-            const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
-            return scalar_ewald_sum_from_buffers(cell,
-                                                 kernel,
-                                                 positions,
-                                                 charges,
-                                                 real_space_cutoff,
-                                                 reciprocal_space_cutoff,
-                                                 zero_mode_context,
-                                                 "charges",
-                                                 optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete Coulomb Ewald sum and return shape ``(N,)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&       cell,
-           const libewald::YukawaChargeKernel& kernel,
-           const py::buffer&                   positions,
-           const py::buffer&                   charges,
-           double                              real_space_cutoff,
-           double                              reciprocal_space_cutoff,
-           const YukawaZeroModeContext&        zero_mode_context,
-           const py::object&                   neighbor_list)
-        {
-            return scalar_ewald_sum_from_buffers(cell,
-                                                 kernel,
-                                                 positions,
-                                                 charges,
-                                                 real_space_cutoff,
-                                                 reciprocal_space_cutoff,
-                                                 zero_mode_context,
-                                                 "charges",
-                                                 optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("zero_mode_context"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete Yukawa Ewald sum and return shape ``(N,)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&      cell,
-           const libewald::DipoleFieldKernel& kernel,
-           const py::buffer&                  positions,
-           const py::buffer&                  dipoles,
-           double                             real_space_cutoff,
-           double                             reciprocal_space_cutoff,
-           const CoulombFieldZeroModeContext& zero_mode_context,
-           const py::object&                  neighbor_list)
-        {
-            // Keep each exported buffer acquired while the GIL is released and
-            // the C++ views borrow its storage.
-            const auto position_buffer = checked_buffer(positions, "positions");
-            const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
-            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-            const auto dipole_field    = vector_field_from_buffer(dipole_buffer, "dipoles");
-
-            libewald::TensorField<double, 3> result;
-            {
-                py::gil_scoped_release release;
-                result = ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               dipole_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               zero_mode_context,
-                                               optional_neighbor_list(neighbor_list));
-            }
-            return vector_field_to_numpy(result);
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("dipoles"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("zero_mode_context"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete dipole Ewald sum and return shape ``(N, 3)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&          cell,
-           const libewald::CoulombFieldKernel<0>& kernel,
-           const py::buffer&                      positions,
-           const py::buffer&                      charges,
-           double                                 real_space_cutoff,
-           double                                 reciprocal_space_cutoff,
-           const CoulombFieldZeroModeContext&     zero_mode_context,
-           const py::object&                      neighbor_list)
-        {
-            const auto position_buffer = checked_buffer(positions, "positions");
-            const auto charge_buffer   = checked_buffer(charges, "charges");
-            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-            const auto charge_field    = scalar_field_from_buffer(charge_buffer, "charges");
-
-            libewald::TensorField<double, 3> result;
-            {
-                py::gil_scoped_release release;
-                result = ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               charge_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               zero_mode_context,
-                                               optional_neighbor_list(neighbor_list));
-            }
-            return vector_field_to_numpy(result);
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("zero_mode_context"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the Coulomb electric field and return shape ``(N, 3)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&              cell,
-           const libewald::DipoleFieldGradientKernel& kernel,
-           const py::buffer&                          positions,
-           const py::buffer&                          dipoles,
-           double                                     real_space_cutoff,
-           double                                     reciprocal_space_cutoff,
-           const CoulombFieldZeroModeContext&         zero_mode_context,
-           const py::object&                          neighbor_list)
-        {
-            const auto position_buffer = checked_buffer(positions, "positions");
-            const auto dipole_buffer   = checked_buffer(dipoles, "dipoles");
-            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-            const auto dipole_field    = vector_field_from_buffer(dipole_buffer, "dipoles");
-
-            libewald::TensorField<double, 3, 3> result;
-            {
-                py::gil_scoped_release release;
-                result = ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               dipole_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               zero_mode_context,
-                                               optional_neighbor_list(neighbor_list));
-            }
-            return matrix_field_to_numpy(result);
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("dipoles"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("zero_mode_context"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the dipole field gradient and return shape ``(N, 3, 3)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&               cell,
-           const libewald::CoulombFieldGradientKernel& kernel,
-           const py::buffer&                           positions,
-           const py::buffer&                           charges,
-           double                                      real_space_cutoff,
-           double                                      reciprocal_space_cutoff,
-           const py::object&                           neighbor_list)
-        {
-            const auto position_buffer = checked_buffer(positions, "positions");
-            const auto charge_buffer   = checked_buffer(charges, "charges");
-            const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-            const auto charge_field    = scalar_field_from_buffer(charge_buffer, "charges");
-            const libewald::CoulombFieldGradientKernel::zero_mode_context_type zero_mode_context;
-
-            libewald::TensorField<double, 3, 3> result;
-            {
-                py::gil_scoped_release release;
-                result = ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               charge_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               zero_mode_context,
-                                               optional_neighbor_list(neighbor_list));
-            }
-            return matrix_field_to_numpy(result);
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the Coulomb field gradient and return shape ``(N, 3, 3)``.)doc");
-
-    module.def(
-        "ewald_sum",
-        [](const libewald::PeriodicCell&                  cell,
-           const libewald::QuadrupoleFieldGradientKernel& kernel,
-           const py::buffer&                              positions,
-           const py::buffer&                              quadrupoles,
-           double                                         real_space_cutoff,
-           double                                         reciprocal_space_cutoff,
-           const py::object&                              neighbor_list)
-        {
-            const auto position_buffer   = checked_buffer(positions, "positions");
-            const auto quadrupole_buffer = checked_buffer(quadrupoles, "quadrupoles");
-            const auto position_field    = vector_field_from_buffer(position_buffer, "positions");
-            const auto quadrupole_field =
-                matrix_field_from_buffer(quadrupole_buffer, "quadrupoles");
-            const libewald::QuadrupoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
-
-            libewald::TensorField<double, 3, 3> result;
-            {
-                py::gil_scoped_release release;
-                result = ewald_sum_from_fields(cell,
-                                               kernel,
-                                               position_field,
-                                               quadrupole_field,
-                                               real_space_cutoff,
-                                               reciprocal_space_cutoff,
-                                               zero_mode_context,
-                                               optional_neighbor_list(neighbor_list));
-            }
-            return matrix_field_to_numpy(result);
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("quadrupoles"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete quadrupole Ewald sum and return shape ``(N, 3, 3)``.)doc");
-
-#ifdef LIBEWALD_HAS_FFTW
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&           cell,
-           const libewald::CoulombPotentialKernel& kernel,
-           const py::buffer&                       positions,
-           const py::buffer&                       charges,
-           double                                  real_space_cutoff,
-           double                                  reciprocal_space_cutoff,
-           libewald::GridShape                     grid,
-           std::size_t                             spline_order,
-           std::size_t                             fft_threads,
-           const py::object&                       neighbor_list)
-        {
-            const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
-            return scalar_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                charges,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "charges",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete Coulomb particle-mesh Ewald sum with B-spline interpolation.)doc");
-
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&       cell,
-           const libewald::YukawaChargeKernel& kernel,
-           const py::buffer&                   positions,
-           const py::buffer&                   charges,
-           double                              real_space_cutoff,
-           double                              reciprocal_space_cutoff,
-           libewald::GridShape                 grid,
-           const YukawaZeroModeContext&        zero_mode_context,
-           std::size_t                         spline_order,
-           std::size_t                         fft_threads,
-           const py::object&                   neighbor_list)
-        {
-            return scalar_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                charges,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "charges",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("zero_mode_context"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete Yukawa particle-mesh Ewald sum with B-spline interpolation.)doc");
-
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&      cell,
-           const libewald::DipoleFieldKernel& kernel,
-           const py::buffer&                  positions,
-           const py::buffer&                  dipoles,
-           double                             real_space_cutoff,
-           double                             reciprocal_space_cutoff,
-           libewald::GridShape                grid,
-           const CoulombFieldZeroModeContext& zero_mode_context,
-           std::size_t                        spline_order,
-           std::size_t                        fft_threads,
-           const py::object&                  neighbor_list)
-        {
-            return vector_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                dipoles,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "dipoles",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("dipoles"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("zero_mode_context"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete dipole particle-mesh Ewald sum with B-spline interpolation.)doc");
-
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&          cell,
-           const libewald::CoulombFieldKernel<0>& kernel,
-           const py::buffer&                      positions,
-           const py::buffer&                      charges,
-           double                                 real_space_cutoff,
-           double                                 reciprocal_space_cutoff,
-           libewald::GridShape                    grid,
-           const CoulombFieldZeroModeContext&     zero_mode_context,
-           std::size_t                            spline_order,
-           std::size_t                            fft_threads,
-           const py::object&                      neighbor_list)
-        {
-            return scalar_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                charges,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "charges",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("zero_mode_context"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the Coulomb electric field with particle-mesh Ewald and B-spline interpolation.)doc");
-
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&               cell,
-           const libewald::CoulombFieldGradientKernel& kernel,
-           const py::buffer&                           positions,
-           const py::buffer&                           charges,
-           double                                      real_space_cutoff,
-           double                                      reciprocal_space_cutoff,
-           libewald::GridShape                         grid,
-           std::size_t                                 spline_order,
-           std::size_t                                 fft_threads,
-           const py::object&                           neighbor_list)
-        {
-            const libewald::CoulombFieldGradientKernel::zero_mode_context_type zero_mode_context;
-            return scalar_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                charges,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "charges",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("charges"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the Coulomb field gradient with particle-mesh Ewald and B-spline interpolation.)doc");
-
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const libewald::PeriodicCell&                  cell,
-           const libewald::QuadrupoleFieldGradientKernel& kernel,
-           const py::buffer&                              positions,
-           const py::buffer&                              quadrupoles,
-           double                                         real_space_cutoff,
-           double                                         reciprocal_space_cutoff,
-           libewald::GridShape                            grid,
-           std::size_t                                    spline_order,
-           std::size_t                                    fft_threads,
-           const py::object&                              neighbor_list)
-        {
-            const libewald::QuadrupoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
-            return matrix_particle_mesh_ewald_sum_from_buffers(
-                cell,
-                kernel,
-                positions,
-                quadrupoles,
-                real_space_cutoff,
-                reciprocal_space_cutoff,
-                grid,
-                zero_mode_context,
-                spline_order,
-                fft_threads,
-                "quadrupoles",
-                optional_neighbor_list(neighbor_list));
-        },
-        py::arg("cell"),
-        py::arg("kernel"),
-        py::arg("positions"),
-        py::arg("quadrupoles"),
-        py::arg("real_space_cutoff"),
-        py::arg("reciprocal_space_cutoff"),
-        py::arg("grid"),
-        py::arg("spline_order")  = 4,
-        py::arg("fft_threads")   = 1,
-        py::arg("neighbor_list") = py::none(),
-        R"doc(Evaluate the complete quadrupole particle-mesh Ewald sum with B-spline interpolation.)doc");
-#else
-    module.def(
-        "particle_mesh_ewald_sum",
-        [](const py::args&, const py::kwargs&)
-        {
-            throw std::runtime_error(
-                "particle_mesh_ewald_sum requires a libewald build with FFTW enabled");
-        },
-        R"doc(Raise an error because this libewald build has no FFT backend.)doc");
-#endif
 }

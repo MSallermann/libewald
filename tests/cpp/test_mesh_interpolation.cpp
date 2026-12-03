@@ -3,7 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
-#include <libewald/mesh_interpolation.hpp>
+#include <libewald/mesh/interpolation.hpp>
 #include <numbers>
 #include <vector>
 
@@ -81,8 +81,13 @@ TEST_CASE("Trilinear interpolation gathers with the assignment weights", "[mesh_
     }
     libewald::TensorField<double> results(1);
 
-    libewald::gather_from_mesh(
-        libewald::TrilinearMeshInterpolation{}, cell, shape, positions, mesh, results);
+    libewald::gather_from_mesh(libewald::TrilinearMeshInterpolation{},
+                               cell,
+                               shape,
+                               positions,
+                               mesh,
+                               results,
+                               libewald::SerialExecutor{});
 
     REQUIRE(results(0) == Catch::Approx(10.5));
 }
@@ -178,8 +183,13 @@ TEST_CASE("Cubic B-spline gather preserves a constant mesh", "[mesh_interpolatio
     }
     libewald::TensorField<double> results(positions.size());
 
-    libewald::gather_from_mesh(
-        libewald::CubicBSplineMeshInterpolation{}, cell, shape, positions, mesh, results);
+    libewald::gather_from_mesh(libewald::CubicBSplineMeshInterpolation{},
+                               cell,
+                               shape,
+                               positions,
+                               mesh,
+                               results,
+                               libewald::SerialExecutor{});
 
     REQUIRE(results(0) == Catch::Approx(3.25));
     REQUIRE(results(1) == Catch::Approx(3.25));

@@ -2,11 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/tensor_field.hpp>
 #include <numbers>
+
+#include "evaluate_reference.hpp"
 
 namespace
 {
@@ -119,15 +121,15 @@ TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
     context.total_charge = charges(0) + charges(1) + charges(2);
     context.volume       = cell.volume();
 
-    const auto ewald     = libewald::ewald_sum(cell,
-                                               kernel,
-                                               positions,
-                                               charges,
-                                               libewald::EwaldCutoffs{
-                                                   .real_space       = 6.0,
-                                                   .reciprocal_space = 7.5,
-                                               },
-                                               context);
+    const auto ewald     = test_support::direct(cell,
+                                                kernel,
+                                                positions,
+                                                charges,
+                                                libewald::EwaldCutoffs{
+                                                    .real_space       = 6.0,
+                                                    .reciprocal_space = 7.5,
+                                                },
+                                                context);
     const auto direct_18 = direct_periodic_yukawa_sum(cell, kappa, positions, charges, 18.0);
     const auto direct_20 = direct_periodic_yukawa_sum(cell, kappa, positions, charges, 20.0);
 

@@ -2,7 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
-#include <libewald/zero_mode.hpp>
+#include <libewald/summation/zero_mode.hpp>
 #include <numbers>
 
 TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]")

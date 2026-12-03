@@ -6,6 +6,10 @@ tensor-valued functions using analytical kernels.
 The FFT particle-mesh backend uses FFTW 3. Configure with
 `-DLIBEWALD_ENABLE_FFTW=OFF` to build without that adapter.
 
+Start with the [prepared evaluation guide](docs/workflow.rst) and the
+[charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
+lists the information custom kernels provide and which calculations it enables.
+
 ## Build and test
 
 ```sh

@@ -1,11 +1,11 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
-#include <libewald/multipole_observables.hpp>
+#include <libewald/kernels/multipole_observables.hpp>
 #include <limits>
 #include <numbers>
 
@@ -66,39 +66,6 @@ void rotate_dipole_about_z(libewald::TensorField<double, 3>& dipoles,
     dipoles(particle, 1) = sine * x + cosine * y;
 }
 
-double total_mixed_energy(const libewald::PeriodicCell&           cell,
-                          const libewald::TensorField<double, 3>& positions,
-                          const libewald::TensorField<double>&    charges,
-                          const libewald::TensorField<double, 3>& dipoles,
-                          libewald::EwaldCutoffs                  cutoffs)
-{
-    const libewald::CoulombPotentialKernel potential_kernel(0.8);
-    const libewald::CoulombFieldKernel<0>  charge_field_kernel(0.8);
-    const libewald::DipoleFieldKernel      dipole_field_kernel(0.8);
-
-    const libewald::CoulombPotentialKernel::zero_mode_context_type charge_potential_context;
-    const auto charge_field_context = charge_field_zero_mode_context(cell, positions, charges);
-    const auto dipole_field_context = dipole_zero_mode_context(cell, dipoles);
-
-    const auto charge_potential = libewald::ewald_sum(
-        cell, potential_kernel, positions, charges, cutoffs, charge_potential_context);
-    const auto charge_field = libewald::ewald_sum(
-        cell, charge_field_kernel, positions, charges, cutoffs, charge_field_context);
-    const auto dipole_field = libewald::ewald_sum(
-        cell, dipole_field_kernel, positions, dipoles, cutoffs, dipole_field_context);
-
-    double energy = 0.0;
-    for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
-    {
-        energy += 0.5 * libewald::charge_energy(charges(particle), charge_potential(particle));
-        // Charge-dipole pairs are represented once by the dipole in the charge field.
-        energy += libewald::dipole_energy(dipoles[particle], charge_field[particle]);
-        // Dipole-dipole pairs occur twice in the sum over local fields.
-        energy += 0.5 * libewald::dipole_energy(dipoles[particle], dipole_field[particle]);
-    }
-    return energy;
-}
-
 void print_vector(const char* label, const libewald::Tensor<double, 3>& value)
 {
     std::cout << "  " << label << " = [" << value(0) << ", " << value(1) << ", " << value(2)
@@ -143,25 +110,119 @@ int main()
     charges(0) = 1.0;
     charges(1) = -0.7;
 
-    const libewald::CoulombPotentialKernel     potential_kernel(0.8);
-    const libewald::CoulombFieldKernel<0>      charge_field_kernel(0.8);
-    const libewald::CoulombFieldGradientKernel charge_field_gradient_kernel(0.8);
-    const libewald::DipoleFieldKernel          dipole_field_kernel(0.8);
-    const libewald::DipoleFieldGradientKernel  dipole_field_gradient_kernel(0.8);
+    // Prepare plans, scratch storage, and outputs once, before the evaluation loop.
+    const libewald::OpenMPExecutor       executor;
+    const libewald::AllPairsNeighborList neighbors(positions.size());
+    const libewald::EwaldPlan potential_plan(cell, libewald::CoulombPotentialKernel(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> potential_workspace(
+        positions.size(), executor.concurrency());
+    libewald::TensorField<double> charge_potential(positions.size());
 
-    const libewald::CoulombPotentialKernel::zero_mode_context_type charge_potential_context;
-    const auto charge_field_context = charge_field_zero_mode_context(cell, positions, charges);
-    const auto dipole_field_context = dipole_zero_mode_context(cell, dipoles);
-    const auto charge_potential     = libewald::ewald_sum(
-        cell, potential_kernel, positions, charges, cutoffs, charge_potential_context);
-    const auto charge_field = libewald::ewald_sum(
-        cell, charge_field_kernel, positions, charges, cutoffs, charge_field_context);
-    const auto charge_field_gradients = libewald::ewald_sum(
-        cell, charge_field_gradient_kernel, positions, charges, cutoffs, charge_field_context);
-    const auto dipole_field = libewald::ewald_sum(
-        cell, dipole_field_kernel, positions, dipoles, cutoffs, dipole_field_context);
-    const auto dipole_field_gradients = libewald::ewald_sum(
-        cell, dipole_field_gradient_kernel, positions, dipoles, cutoffs, dipole_field_context);
+    const libewald::EwaldPlan charge_field_plan(
+        cell, libewald::CoulombFieldKernel<0>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombFieldKernel<0>> charge_field_workspace(
+        positions.size(), executor.concurrency());
+    libewald::TensorField<double, 3> charge_field(positions.size());
+
+    const libewald::EwaldPlan charge_gradient_plan(
+        cell, libewald::CoulombFieldGradientKernel(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombFieldGradientKernel> charge_gradient_workspace(
+        positions.size(), executor.concurrency());
+    libewald::TensorField<double, 3, 3> charge_field_gradients(positions.size());
+
+    const libewald::EwaldPlan dipole_field_plan(cell, libewald::DipoleFieldKernel(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::DipoleFieldKernel> dipole_field_workspace(
+        positions.size(), executor.concurrency());
+    libewald::TensorField<double, 3> dipole_field(positions.size());
+
+    const libewald::EwaldPlan dipole_gradient_plan(
+        cell, libewald::DipoleFieldGradientKernel(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::DipoleFieldGradientKernel> dipole_gradient_workspace(
+        positions.size(), executor.concurrency());
+    libewald::TensorField<double, 3, 3> dipole_field_gradients(positions.size());
+
+    const auto charge_context = charge_field_zero_mode_context(cell, positions, charges);
+    const auto dipole_context = dipole_zero_mode_context(cell, dipoles);
+    libewald::evaluate_into(potential_plan,
+                            positions,
+                            charges,
+                            charge_potential.view(),
+                            {},
+                            potential_workspace,
+                            neighbors,
+                            executor);
+    libewald::evaluate_into(charge_field_plan,
+                            positions,
+                            charges,
+                            charge_field.view(),
+                            charge_context,
+                            charge_field_workspace,
+                            neighbors,
+                            executor);
+    libewald::evaluate_into(charge_gradient_plan,
+                            positions,
+                            charges,
+                            charge_field_gradients.view(),
+                            charge_context,
+                            charge_gradient_workspace,
+                            neighbors,
+                            executor);
+    libewald::evaluate_into(dipole_field_plan,
+                            positions,
+                            dipoles,
+                            dipole_field.view(),
+                            dipole_context,
+                            dipole_field_workspace,
+                            neighbors,
+                            executor);
+    libewald::evaluate_into(dipole_gradient_plan,
+                            positions,
+                            dipoles,
+                            dipole_field_gradients.view(),
+                            dipole_context,
+                            dipole_gradient_workspace,
+                            neighbors,
+                            executor);
+
+    // Reuse the same plans and output arrays for finite-difference energies.
+    const auto total_mixed_energy = [&](const auto& points, const auto& moments)
+    {
+        libewald::evaluate_into(potential_plan,
+                                points,
+                                charges,
+                                charge_potential.view(),
+                                {},
+                                potential_workspace,
+                                neighbors,
+                                executor);
+        libewald::evaluate_into(charge_field_plan,
+                                points,
+                                charges,
+                                charge_field.view(),
+                                charge_field_zero_mode_context(cell, points, charges),
+                                charge_field_workspace,
+                                neighbors,
+                                executor);
+        libewald::evaluate_into(dipole_field_plan,
+                                points,
+                                moments,
+                                dipole_field.view(),
+                                dipole_zero_mode_context(cell, moments),
+                                dipole_field_workspace,
+                                neighbors,
+                                executor);
+        double energy = 0.0;
+        for (std::size_t particle = 0; particle < moments.size(); ++particle)
+        {
+            energy += 0.5 * libewald::charge_energy(charges(particle), charge_potential(particle));
+            // Count charge-dipole pairs once, and identical-source pairs with 1/2.
+            energy += libewald::multipole_energy(moments[particle], charge_field[particle]);
+            energy += 0.5 * libewald::multipole_energy(moments[particle], dipole_field[particle]);
+        }
+        return energy;
+    };
+    double                      analytic_force = 0.0;
+    libewald::Tensor<double, 3> analytic_torque;
 
     std::cout << std::setprecision(12) << std::scientific;
     std::cout << "Mixed charge-dipole Ewald observables\n";
@@ -183,62 +244,50 @@ int main()
 
         const double charge_energy =
             libewald::charge_energy(charges(particle), charge_potential(particle));
-        const double dipole_energy = libewald::dipole_energy(dipoles[particle], electric_field);
+        const double dipole_energy = libewald::multipole_energy(dipoles[particle], electric_field);
         const auto   charge_force_value = libewald::charge_force(charges(particle), electric_field);
-        const auto   dipole_force_value = libewald::dipole_force(dipoles[particle], field_gradient);
+        const auto   dipole_force_value =
+            libewald::multipole_force(dipoles[particle], field_gradient);
         libewald::Tensor<double, 3> total_force;
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             total_force(axis) = charge_force_value(axis) + dipole_force_value(axis);
         }
         const auto torque = cross_product(dipoles[particle], electric_field);
+        const auto source_gradient =
+            libewald::multipole_source_gradient(dipoles[particle], electric_field);
+        if (particle == 0)
+        {
+            analytic_force  = total_force(0);
+            analytic_torque = torque;
+        }
 
         std::cout << "particle " << particle << ":\n";
         std::cout << "  charge energy = " << charge_energy << "\n";
         std::cout << "  local dipole energy = " << dipole_energy << "\n";
         print_vector("force", total_force);
         print_vector("torque", torque);
+        print_vector("dipole source gradient", source_gradient);
     }
 
-    const double     total_energy = total_mixed_energy(cell, positions, charges, dipoles, cutoffs);
+    const double     total_energy           = total_mixed_energy(positions, dipoles);
     constexpr double finite_difference_step = 1.0e-5;
     auto             displaced_plus         = positions;
     auto             displaced_minus        = positions;
     displaced_plus(0, 0) += finite_difference_step;
     displaced_minus(0, 0) -= finite_difference_step;
-    const double finite_difference_force =
-        -(total_mixed_energy(cell, displaced_plus, charges, dipoles, cutoffs) -
-          total_mixed_energy(cell, displaced_minus, charges, dipoles, cutoffs)) /
-        (2.0 * finite_difference_step);
+    const double finite_difference_force = -(total_mixed_energy(displaced_plus, dipoles) -
+                                             total_mixed_energy(displaced_minus, dipoles)) /
+                                           (2.0 * finite_difference_step);
 
     auto rotated_plus  = dipoles;
     auto rotated_minus = dipoles;
     rotate_dipole_about_z(rotated_plus, 0, finite_difference_step);
     rotate_dipole_about_z(rotated_minus, 0, -finite_difference_step);
-    const double finite_difference_torque =
-        -(total_mixed_energy(cell, positions, charges, rotated_plus, cutoffs) -
-          total_mixed_energy(cell, positions, charges, rotated_minus, cutoffs)) /
-        (2.0 * finite_difference_step);
+    const double finite_difference_torque = -(total_mixed_energy(positions, rotated_plus) -
+                                              total_mixed_energy(positions, rotated_minus)) /
+                                            (2.0 * finite_difference_step);
 
-    libewald::Tensor<double, 3, 3> total_field_gradient;
-    for (std::size_t component = 0; component < 3; ++component)
-    {
-        for (std::size_t derivative = 0; derivative < 3; ++derivative)
-        {
-            total_field_gradient(component, derivative) =
-                charge_field_gradients(0, component, derivative) +
-                dipole_field_gradients(0, component, derivative);
-        }
-    }
-    libewald::Tensor<double, 3> total_electric_field;
-    for (std::size_t component = 0; component < 3; ++component)
-    {
-        total_electric_field(component) = charge_field(0, component) + dipole_field(0, component);
-    }
-    const auto   analytic_charge_force = libewald::charge_force(charges(0), total_electric_field);
-    const auto   analytic_dipole_force = libewald::dipole_force(dipoles[0], total_field_gradient);
-    const double analytic_force        = analytic_charge_force(0) + analytic_dipole_force(0);
-    const auto   analytic_torque       = cross_product(dipoles[0], total_electric_field);
     std::cout << "total energy = " << total_energy << "\n";
     std::cout << "particle 0 x force: analytic = " << analytic_force
               << ", finite difference = " << finite_difference_force << "\n";

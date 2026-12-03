@@ -34,14 +34,22 @@ def main() -> None:
     real_cutoff = 7.0
     reciprocal_cutoff = 7.0
 
-    gradient = libewald.ewald_sum(
+    plan = libewald.PreparedEwald(
         cell,
         gradient_kernel,
-        positions,
-        charges,
         real_cutoff,
         reciprocal_cutoff,
-    )[0]
+        particle_capacity=len(positions),
+    )
+    values = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    plan.evaluate(positions, charges, values)
+    gradient = values[0]
 
     approximations: list[np.ndarray] = []
     for step in (2.0e-3, 1.0e-3, 5.0e-4):
@@ -51,25 +59,39 @@ def main() -> None:
             minus = positions.copy()
             plus[0, derivative_axis] += step
             minus[0, derivative_axis] -= step
-            field_plus = libewald.ewald_sum(
+            plan = libewald.PreparedEwald(
                 cell,
                 field_kernel,
-                plus,
-                charges,
                 real_cutoff,
                 reciprocal_cutoff,
-                zero_mode,
-            )[0]
-            field_minus = libewald.ewald_sum(
+                particle_capacity=len(plus),
+            )
+            values = np.empty(
+                (
+                    len(plus),
+                    3,
+                )
+            )
+            plan.evaluate(plus, charges, values, zero_mode_context=zero_mode)
+            field_plus = values[0]
+            plan = libewald.PreparedEwald(
                 cell,
                 field_kernel,
-                minus,
-                charges,
                 real_cutoff,
                 reciprocal_cutoff,
-                zero_mode,
-            )[0]
-            finite_difference[:, derivative_axis] = (field_plus - field_minus) / (2.0 * step)
+                particle_capacity=len(minus),
+            )
+            values = np.empty(
+                (
+                    len(minus),
+                    3,
+                )
+            )
+            plan.evaluate(minus, charges, values, zero_mode_context=zero_mode)
+            field_minus = values[0]
+            finite_difference[:, derivative_axis] = (field_plus - field_minus) / (
+                2.0 * step
+            )
         approximations.append(finite_difference)
         error = np.max(np.abs(finite_difference - gradient))
         print(f"h={step:.1e}: max error={error:.6e}")

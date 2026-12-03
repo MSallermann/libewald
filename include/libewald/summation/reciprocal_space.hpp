@@ -1,17 +1,17 @@
 #pragma once
 
 /**
- * @file reciprocal_space_sum.hpp
+ * @file reciprocal_space.hpp
  * @brief Direct evaluation of the nonzero reciprocal-space Ewald sum.
  */
 
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/ewald_workspace.hpp>
+#include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/direct/workspace.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernel.hpp>
-#include <libewald/kernel_contraction.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor_contraction.hpp>

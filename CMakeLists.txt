@@ -14,7 +14,7 @@ include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-add_library(ewald src/ewald.cpp)
+add_library(ewald src/libewald.cpp)
 add_library(libewald::ewald ALIAS ewald)
 target_compile_features(ewald PUBLIC cxx_std_20)
 target_include_directories(ewald PUBLIC
@@ -34,7 +34,7 @@ if(LIBEWALD_ENABLE_FFTW)
         message(FATAL_ERROR
             "LIBEWALD_ENABLE_FFTW requires the FFTW pthreads library (libfftw3_threads)")
     endif()
-    target_sources(ewald PRIVATE src/fft.cpp)
+    target_sources(ewald PRIVATE src/backends/fftw.cpp)
     target_link_libraries(ewald PUBLIC PkgConfig::FFTW3 ${FFTW3_THREADS_LIBRARY} Threads::Threads)
     target_compile_definitions(ewald PUBLIC LIBEWALD_HAS_FFTW=1)
 endif()
@@ -140,8 +140,7 @@ if(BUILD_TESTING)
         tests/cpp/test_coulomb_kernel.cpp
         tests/cpp/test_coulomb_field_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp
-        tests/cpp/test_ewald.cpp
-        tests/cpp/test_ewald_sum.cpp
+        tests/cpp/test_direct.cpp
         tests/cpp/test_execution.cpp
         tests/cpp/test_field_convergence.cpp
         tests/cpp/test_fft.cpp
@@ -150,12 +149,12 @@ if(BUILD_TESTING)
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
-        tests/cpp/test_observables.cpp
+        tests/cpp/test_multipole_observables.cpp
         tests/cpp/test_periodic_cell.cpp
-        tests/cpp/test_periodic_virial.cpp
-        tests/cpp/test_particle_mesh_ewald_sum.cpp
+        tests/cpp/test_virial.cpp
+        tests/cpp/test_particle_mesh.cpp
         tests/cpp/test_particle_mesh_convergence.cpp
-        tests/cpp/test_particle_mesh_sum.cpp
+        tests/cpp/test_mesh_reciprocal.cpp
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
@@ -169,9 +168,9 @@ if(BUILD_TESTING)
     if(NOT LIBEWALD_ENABLE_FFTW)
         set_source_files_properties(
             tests/cpp/test_fft.cpp
-            tests/cpp/test_particle_mesh_ewald_sum.cpp
+            tests/cpp/test_particle_mesh.cpp
             tests/cpp/test_particle_mesh_convergence.cpp
-            tests/cpp/test_particle_mesh_sum.cpp
+            tests/cpp/test_mesh_reciprocal.cpp
             PROPERTIES HEADER_FILE_ONLY TRUE)
     endif()
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)

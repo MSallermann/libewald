@@ -2,16 +2,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/kernels/quadrupole_field.hpp>
-#include <libewald/multipole_observables.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/particle_mesh_ewald_sum.hpp>
-#include <libewald/periodic_virial.hpp>
+#include <libewald/particle_mesh.hpp>
+#include <libewald/virial.hpp>
 #include <numbers>
+
+#include "evaluate_reference.hpp"
 
 namespace
 {
@@ -75,36 +77,35 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
                                           libewald::ParticleMeshParameters{
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                              .real_space_cutoff       = cutoffs.real_space,
                                           },
                                           libewald::FftwBackend{parallel.concurrency()},
                                           UnitWindowTrilinearInterpolation{});
     libewald::ParticleMeshWorkspace  workspace(plan);
     libewald::TensorField<double>    mesh_result(positions.size());
-    libewald::particle_mesh_ewald_sum_into(plan,
-                                           cutoffs.real_space,
-                                           positions,
-                                           charges,
-                                           mesh_result.view(),
-                                           zero_mode_context,
-                                           workspace,
-                                           all_pairs,
-                                           libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            mesh_result.view(),
+                            zero_mode_context,
+                            workspace,
+                            all_pairs,
+                            libewald::SerialExecutor{});
 
     const auto direct_result =
-        libewald::ewald_sum(cell, kernel, positions, charges, cutoffs, zero_mode_context);
+        test_support::direct(cell, kernel, positions, charges, cutoffs, zero_mode_context);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(mesh_result(particle) == Catch::Approx(direct_result(particle)).margin(1.0e-12));
     }
 
-    const auto mesh_virial = libewald::particle_mesh_periodic_virial(plan,
-                                                                     cutoffs.real_space,
-                                                                     positions,
-                                                                     charges,
-                                                                     zero_mode_context,
-                                                                     workspace,
-                                                                     all_pairs,
-                                                                     libewald::SerialExecutor{});
+    const auto mesh_virial = libewald::periodic_virial(plan,
+                                                       positions,
+                                                       charges,
+                                                       zero_mode_context,
+                                                       workspace,
+                                                       all_pairs,
+                                                       libewald::SerialExecutor{});
     const libewald::EwaldPlan<libewald::CoulombPotentialKernel> direct_plan(cell, kernel, cutoffs);
     const auto direct_virial = libewald::periodic_virial(
         direct_plan, positions, charges, zero_mode_context, all_pairs, libewald::SerialExecutor{});
@@ -121,15 +122,14 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, parallel);
     libewald::ParticleMeshWorkspace neighbor_workspace(plan);
     libewald::TensorField<double>   neighbor_result(positions.size());
-    libewald::particle_mesh_ewald_sum_into(plan,
-                                           cutoffs.real_space,
-                                           positions,
-                                           charges,
-                                           neighbor_result.view(),
-                                           zero_mode_context,
-                                           neighbor_workspace,
-                                           neighbors,
-                                           libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            neighbor_result.view(),
+                            zero_mode_context,
+                            neighbor_workspace,
+                            neighbors,
+                            libewald::SerialExecutor{});
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(neighbor_result(particle) == Catch::Approx(mesh_result(particle)).margin(1.0e-12));
@@ -137,15 +137,14 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
 
     libewald::ParticleMeshWorkspace parallel_workspace(plan, parallel.concurrency());
     libewald::TensorField<double>   parallel_result(positions.size());
-    libewald::particle_mesh_ewald_sum_into(plan,
-                                           cutoffs.real_space,
-                                           positions,
-                                           charges,
-                                           parallel_result.view(),
-                                           zero_mode_context,
-                                           parallel_workspace,
-                                           all_pairs,
-                                           parallel);
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            parallel_result.view(),
+                            zero_mode_context,
+                            parallel_workspace,
+                            all_pairs,
+                            parallel);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(parallel_result(particle) == Catch::Approx(mesh_result(particle)).margin(1.0e-12));
@@ -169,35 +168,35 @@ TEST_CASE("Allocating particle-mesh Ewald entry point uses cubic B-splines by de
     constexpr libewald::GridShape                                  grid{.x = 5, .y = 5, .z = 5};
     const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
 
-    const auto allocating_result = libewald::particle_mesh_ewald_sum(cell,
-                                                                     kernel,
-                                                                     positions,
-                                                                     charges,
-                                                                     cutoffs,
-                                                                     grid,
-                                                                     zero_mode_context,
-                                                                     libewald::FftwBackend{});
+    const auto allocating_result = test_support::mesh(cell,
+                                                      kernel,
+                                                      positions,
+                                                      charges,
+                                                      cutoffs,
+                                                      grid,
+                                                      zero_mode_context,
+                                                      libewald::FftwBackend{});
 
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
                                           libewald::ParticleMeshParameters{
                                               .grid                    = grid,
                                               .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                              .real_space_cutoff       = cutoffs.real_space,
                                           },
                                           libewald::FftwBackend{},
                                           libewald::CubicBSplineMeshInterpolation{});
     libewald::ParticleMeshWorkspace  workspace(plan);
     libewald::TensorField<double>    prepared_result(positions.size());
     const libewald::AllPairsNeighborList all_pairs(positions.size());
-    libewald::particle_mesh_ewald_sum_into(plan,
-                                           cutoffs.real_space,
-                                           positions,
-                                           charges,
-                                           prepared_result.view(),
-                                           zero_mode_context,
-                                           workspace,
-                                           all_pairs,
-                                           libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            prepared_result.view(),
+                            zero_mode_context,
+                            workspace,
+                            all_pairs,
+                            libewald::SerialExecutor{});
 
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
@@ -228,15 +227,15 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
                                          libewald::ParticleMeshParameters{
                                              .grid                    = {.x = 5, .y = 5, .z = 5},
                                              .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                             .real_space_cutoff       = cutoffs.real_space,
                                          },
                                          libewald::FftwBackend{},
                                          UnitWindowTrilinearInterpolation{});
     libewald::ParticleMeshWorkspace workspace(plan);
     const libewald::AllPairsNeighborList neighbors(positions.size());
 
-    const auto mesh_virial = libewald::particle_mesh_periodic_virial_finite_difference(
+    const auto mesh_virial = test_support::mesh_virial(
         plan,
-        cutoffs.real_space,
         positions,
         dipoles,
         [&](const libewald::PeriodicCell& strained_cell)
@@ -248,18 +247,17 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
         workspace,
         neighbors,
         libewald::SerialExecutor{},
-        libewald::MultipoleObservableContractions{});
+        [](const auto& source, const auto& field)
+        { return libewald::multipole_energy(source, field); });
 
-    const auto analytic_mesh_virial =
-        libewald::particle_mesh_periodic_virial(plan,
-                                                gradient_kernel,
-                                                cutoffs.real_space,
-                                                positions,
-                                                dipoles,
-                                                zero_mode,
-                                                workspace,
-                                                neighbors,
-                                                libewald::SerialExecutor{});
+    const auto analytic_mesh_virial = libewald::periodic_virial(plan,
+                                                                gradient_kernel,
+                                                                positions,
+                                                                dipoles,
+                                                                zero_mode,
+                                                                workspace,
+                                                                neighbors,
+                                                                libewald::SerialExecutor{});
 
     const libewald::EwaldPlan<libewald::DipoleFieldKernel> direct_plan(cell, kernel, cutoffs);
     const auto direct_virial = libewald::periodic_virial(direct_plan,
@@ -278,7 +276,7 @@ TEST_CASE("Particle-mesh virial differentiates the complete dipole energy",
         {
             auto context     = zero_mode;
             context.volume   = strained_cell.volume();
-            const auto field = libewald::ewald_sum(
+            const auto field = test_support::direct(
                 strained_cell, kernel, strained_positions, dipoles, cutoffs, context);
             double energy = 0.0;
             for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
@@ -343,24 +341,23 @@ TEST_CASE("Analytical particle-mesh dipole virial agrees with its finite differe
                                          libewald::ParticleMeshParameters{
                                              .grid                    = {.x = 7, .y = 7, .z = 7},
                                              .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                             .real_space_cutoff       = cutoffs.real_space,
                                          },
                                          libewald::FftwBackend{},
                                          libewald::CubicBSplineMeshInterpolation{});
     libewald::ParticleMeshWorkspace workspace(plan);
     const libewald::AllPairsNeighborList neighbors(positions.size());
 
-    const auto analytic = libewald::particle_mesh_periodic_virial(plan,
-                                                                  gradient_kernel,
-                                                                  cutoffs.real_space,
-                                                                  positions,
-                                                                  dipoles,
-                                                                  zero_mode,
-                                                                  workspace,
-                                                                  neighbors,
-                                                                  libewald::SerialExecutor{});
-    const auto finite_difference = libewald::particle_mesh_periodic_virial_finite_difference(
+    const auto analytic          = libewald::periodic_virial(plan,
+                                                             gradient_kernel,
+                                                             positions,
+                                                             dipoles,
+                                                             zero_mode,
+                                                             workspace,
+                                                             neighbors,
+                                                             libewald::SerialExecutor{});
+    const auto finite_difference = test_support::mesh_virial(
         plan,
-        cutoffs.real_space,
         positions,
         dipoles,
         [&](const libewald::PeriodicCell& strained_cell)
@@ -372,7 +369,8 @@ TEST_CASE("Analytical particle-mesh dipole virial agrees with its finite differe
         workspace,
         neighbors,
         libewald::SerialExecutor{},
-        libewald::MultipoleObservableContractions{});
+        [](const auto& source, const auto& field)
+        { return libewald::multipole_energy(source, field); });
 
     for (std::size_t row = 0; row < 3; ++row)
     {
@@ -428,24 +426,23 @@ TEST_CASE("Analytical particle-mesh quadrupole virial agrees with its finite dif
                                          libewald::ParticleMeshParameters{
                                              .grid                    = {.x = 7, .y = 7, .z = 7},
                                              .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                             .real_space_cutoff       = cutoffs.real_space,
                                          },
                                          libewald::FftwBackend{},
                                          libewald::CubicBSplineMeshInterpolation{});
     libewald::ParticleMeshWorkspace workspace(plan);
     const libewald::AllPairsNeighborList neighbors(positions.size());
 
-    const auto analytic = libewald::particle_mesh_periodic_virial(plan,
-                                                                  gradient_kernel,
-                                                                  cutoffs.real_space,
-                                                                  positions,
-                                                                  quadrupoles,
-                                                                  zero_mode,
-                                                                  workspace,
-                                                                  neighbors,
-                                                                  libewald::SerialExecutor{});
-    const auto finite_difference = libewald::particle_mesh_periodic_virial_finite_difference(
+    const auto analytic          = libewald::periodic_virial(plan,
+                                                             gradient_kernel,
+                                                             positions,
+                                                             quadrupoles,
+                                                             zero_mode,
+                                                             workspace,
+                                                             neighbors,
+                                                             libewald::SerialExecutor{});
+    const auto finite_difference = test_support::mesh_virial(
         plan,
-        cutoffs.real_space,
         positions,
         quadrupoles,
         [&](const libewald::PeriodicCell& strained_cell)
@@ -457,7 +454,8 @@ TEST_CASE("Analytical particle-mesh quadrupole virial agrees with its finite dif
         workspace,
         neighbors,
         libewald::SerialExecutor{},
-        libewald::MultipoleObservableContractions{});
+        [](const auto& source, const auto& field)
+        { return libewald::multipole_energy(source, field); });
 
     for (std::size_t row = 0; row < 3; ++row)
     {

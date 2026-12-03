@@ -8,7 +8,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <libewald/grid.hpp>
+#include <libewald/mesh/grid.hpp>
 
 namespace libewald
 {

@@ -78,20 +78,32 @@ def make_configuration(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray
                 positions[index] = candidate
                 break
         else:
-            raise ValueError("could not place particles; reduce count or minimum separation")
+            raise ValueError(
+                "could not place particles; reduce count or minimum separation"
+            )
     return positions, rng.normal(size=(args.particles, 3))
 
 
-def geometric_tail(first: np.ndarray, second: np.ndarray, third: np.ndarray) -> tuple[float, float, float]:
+def geometric_tail(
+    first: np.ndarray, second: np.ndarray, third: np.ndarray
+) -> tuple[float, float, float]:
     """Return successive RMS differences, ratio, and the finest tail estimate."""
     first_difference = float(np.sqrt(np.mean((second - first) ** 2)))
     second_difference = float(np.sqrt(np.mean((third - second) ** 2)))
     if first_difference == 0.0:
-        return first_difference, second_difference, 0.0 if second_difference == 0.0 else np.inf
+        return (
+            first_difference,
+            second_difference,
+            0.0 if second_difference == 0.0 else np.inf,
+        )
     ratio = second_difference / first_difference
     if not np.isfinite(ratio) or ratio >= 1.0:
         return first_difference, second_difference, np.inf
-    return first_difference, second_difference, second_difference * ratio / (1.0 - ratio)
+    return (
+        first_difference,
+        second_difference,
+        second_difference * ratio / (1.0 - ratio),
+    )
 
 
 def run(args: argparse.Namespace) -> list[dict[str, object]]:
@@ -107,9 +119,16 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
         external_permittivity=args.external_permittivity,
     )
     cutoffs = (args.real_cutoff, args.reciprocal_cutoff)
-    direct = libewald.ewald_sum(
-        cell, kernel, positions, dipoles, *cutoffs, zero_mode_context=zero_mode
+    direct_plan = libewald.PreparedEwald(
+        cell, kernel, cutoffs[0], cutoffs[1], particle_capacity=len(positions)
     )
+    direct = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    direct_plan.evaluate(positions, dipoles, direct, zero_mode_context=zero_mode)
     rows: list[dict[str, object]] = []
     selected: dict[int, dict[str, object]] = {}
 
@@ -117,16 +136,16 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
         fields = []
         for size in args.mesh_sizes:
             grid = libewald.GridShape(size, size, size)
-            field = libewald.particle_mesh_ewald_sum(
-                cell,
-                kernel,
-                positions,
-                dipoles,
-                *cutoffs,
-                grid,
-                zero_mode_context=zero_mode,
-                spline_order=order,
+            field_plan = libewald.PreparedParticleMesh(
+                cell, kernel, cutoffs[0], cutoffs[1], grid, spline_order=order
             )
+            field = np.empty(
+                (
+                    len(positions),
+                    3,
+                )
+            )
+            field_plan.evaluate(positions, dipoles, field, zero_mode_context=zero_mode)
             fields.append(field)
             rows.append(
                 {

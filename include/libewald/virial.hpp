@@ -1,24 +1,24 @@
 #pragma once
 
 /**
- * @file periodic_virial.hpp
- * @brief Periodic virials from cell derivatives of a total-energy evaluator.
+ * @file virial.hpp
+ * @brief Analytical periodic virials and finite-difference validation.
  */
 
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/ewald_plan.hpp>
+#include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/direct/plan.hpp>
 #include <libewald/execution.hpp>
-#include <libewald/kernel_contraction.hpp>
+#include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/lattice_vectors.hpp>
-#include <libewald/multipole_observables.hpp>
+#include <libewald/mesh/fields.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/particle_mesh_ewald_sum.hpp>
-#include <libewald/particle_mesh_field.hpp>
+#include <libewald/particle_mesh.hpp>
 #include <libewald/periodic_cell.hpp>
-#include <libewald/real_space_sum.hpp>
-#include <libewald/reciprocal_space_sum.hpp>
+#include <libewald/summation/real_space.hpp>
+#include <libewald/summation/reciprocal_space.hpp>
 #include <libewald/tensor_field.hpp>
 #include <stdexcept>
 #include <tuple>
@@ -218,6 +218,8 @@ void prepare_particle_mesh_source_grid(
 
 }  // namespace detail
 
+namespace detail
+{
 /**
  * @brief Evaluate a multipole mesh virial after a shared source FFT.
  *
@@ -529,6 +531,8 @@ template <HostFftBackend    FftBackend,
     return result;
 }
 
+}  // namespace detail
+
 /**
  * @brief Evaluate an analytic periodic virial for a scalar pair-energy kernel.
  *
@@ -695,12 +699,11 @@ template <std::size_t               MultipoleOrder,
                  GradientKernel> &&
              detail::field_matches_tensor<PositionField, Tensor<double, 3>>() &&
              detail::field_matches_tensor<SourceField, detail::CartesianTensor<MultipoleOrder>>())
-[[nodiscard]] Tensor<double, 3, 3> particle_mesh_periodic_virial(
+[[nodiscard]] Tensor<double, 3, 3> periodic_virial(
     const ParticleMeshPlan<MultipoleKernel<MultipoleOrder, MultipoleOrder - 1, Convention>,
                            FftBackend,
                            Interpolation>& plan,
     const GradientKernel&                  gradient_kernel,
-    double                                 real_space_cutoff,
     const PositionField&                   positions,
     const SourceField&                     sources,
     const MultipoleZeroModeContext&        zero_mode_context,
@@ -725,9 +728,9 @@ template <std::size_t               MultipoleOrder,
         return {};
     }
 
-    const auto real_space_translations =
-        real_space_lattice_translations(plan.cell(), real_space_cutoff);
-    const std::size_t         worker_count = executor.concurrency();
+    const auto&               real_space_translations = plan.real_space_translations();
+    const double              real_space_cutoff       = plan.real_space_cutoff();
+    const std::size_t         worker_count            = executor.concurrency();
     TensorField<double, 3, 3> real_partials(worker_count);
     executor.for_each(
         positions.size(),
@@ -1019,9 +1022,8 @@ template <class Kernel,
     requires(detail::AnalyticPeriodicVirialKernel<Kernel> &&
              detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] Tensor<double, 3, 3> particle_mesh_periodic_virial(
+[[nodiscard]] Tensor<double, 3, 3> periodic_virial(
     const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan,
-    double                                                     real_space_cutoff,
     const PositionField&                                       positions,
     const SourceField&                                         sources,
     const typename Kernel::zero_mode_context_type&             zero_mode_context,
@@ -1038,9 +1040,9 @@ template <class Kernel,
         throw std::invalid_argument("Particle-mesh workspace does not match the plan");
     }
 
-    const auto real_space_translations =
-        real_space_lattice_translations(plan.cell(), real_space_cutoff);
-    const std::size_t         worker_count = executor.concurrency();
+    const auto&               real_space_translations = plan.real_space_translations();
+    const double              real_space_cutoff       = plan.real_space_cutoff();
+    const std::size_t         worker_count            = executor.concurrency();
     TensorField<double, 3, 3> real_partials(worker_count);
     executor.for_each(
         positions.size(),
@@ -1172,19 +1174,16 @@ template <HostFftBackend    FftBackend,
         detail::field_matches_tensor<
             SourceField,
             typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
-[[nodiscard]] Tensor<double, 3, 3> particle_mesh_field_sum_with_virial_into_with_translations(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-    double                                                              real_space_cutoff,
-    const std::vector<PeriodicCell::vector_type>&                       real_space_translations,
-    const PositionField&                                                positions,
-    const SourceField&                                                  sources,
-    ParticleMeshFieldViews<FftBackend, Interpolation, Kernels...>       results,
-    const std::tuple<typename Kernels::zero_mode_context_type...>&      zero_mode_contexts,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&  workspace,
-    const NeighborList&                                                 neighbors,
-    const Executor&                                                     executor)
+[[nodiscard]] Tensor<double, 3, 3> evaluate_with_virial_into(
+    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
+    const PositionField&                                                          positions,
+    const SourceField&                                                            sources,
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
+    const std::tuple<typename Kernels::zero_mode_context_type...>&     zero_mode_contexts,
+    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>& workspace,
+    const NeighborList&                                                neighbors,
+    const Executor&                                                    executor)
 {
-    detail::validate_cutoff(real_space_cutoff);
     if (positions.size() != sources.size() || neighbors.particle_count() != positions.size())
     {
         throw std::invalid_argument("Position, source, and neighbor counts must match");
@@ -1192,41 +1191,18 @@ template <HostFftBackend    FftBackend,
 
     particle_mesh_reciprocal_field_sum_into(plan, positions, sources, results, workspace, executor);
     const auto virial =
-        particle_mesh_field_scalar_virial_from_source_grid(plan,
-                                                           real_space_cutoff,
-                                                           real_space_translations,
-                                                           positions,
-                                                           sources,
-                                                           std::get<0>(zero_mode_contexts),
-                                                           workspace,
-                                                           neighbors,
-                                                           executor);
+        detail::particle_mesh_field_scalar_virial_from_source_grid(plan,
+                                                                   plan.real_space_cutoff(),
+                                                                   plan.real_space_translations(),
+                                                                   positions,
+                                                                   sources,
+                                                                   std::get<0>(zero_mode_contexts),
+                                                                   workspace,
+                                                                   neighbors,
+                                                                   executor);
 
-    [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        (
-            [&]
-            {
-                detail::validate_ewald_fields<
-                    typename std::tuple_element_t<Index, std::tuple<Kernels...>>>(
-                    positions, sources, std::get<Index>(results));
-                detail::accumulate_real_space(plan.cell(),
-                                              plan.template kernel<Index>(),
-                                              real_space_cutoff,
-                                              real_space_translations,
-                                              positions,
-                                              sources,
-                                              neighbors,
-                                              std::get<Index>(results),
-                                              executor);
-                detail::accumulate_self_and_zero(plan.template kernel<Index>(),
-                                                 sources,
-                                                 std::get<Index>(results),
-                                                 std::get<Index>(zero_mode_contexts),
-                                                 executor);
-            }(),
-            ...);
-    }(std::index_sequence_for<Kernels...>{});
+    detail::accumulate_field_corrections(
+        plan, positions, sources, results, zero_mode_contexts, neighbors, executor);
     return virial;
 }
 
@@ -1259,63 +1235,37 @@ template <HostFftBackend    FftBackend,
         std::same_as<
             typename std::tuple_element_t<0, std::tuple<Kernels...>>::zero_mode_context_type,
             MultipoleZeroModeContext>)
-[[nodiscard]] Tensor<double, 3, 3> particle_mesh_field_sum_with_virial_into_with_translations(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-    const GradientKernel&                                               gradient_kernel,
-    double                                                              real_space_cutoff,
-    const std::vector<PeriodicCell::vector_type>&                       real_space_translations,
-    const PositionField&                                                positions,
-    const SourceField&                                                  sources,
-    ParticleMeshFieldViews<FftBackend, Interpolation, Kernels...>       results,
-    const std::tuple<typename Kernels::zero_mode_context_type...>&      zero_mode_contexts,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&  workspace,
-    const NeighborList&                                                 neighbors,
-    const Executor&                                                     executor)
+[[nodiscard]] Tensor<double, 3, 3> evaluate_with_virial_into(
+    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
+    const GradientKernel&                                                         gradient_kernel,
+    const PositionField&                                                          positions,
+    const SourceField&                                                            sources,
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
+    const std::tuple<typename Kernels::zero_mode_context_type...>&     zero_mode_contexts,
+    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>& workspace,
+    const NeighborList&                                                neighbors,
+    const Executor&                                                    executor)
 {
-    detail::validate_cutoff(real_space_cutoff);
     if (positions.size() != sources.size() || neighbors.particle_count() != positions.size())
     {
         throw std::invalid_argument("Position, source, and neighbor counts must match");
     }
 
     particle_mesh_reciprocal_field_sum_into(plan, positions, sources, results, workspace, executor);
-    const auto virial =
-        particle_mesh_field_multipole_virial_from_source_grid(plan,
-                                                              gradient_kernel,
-                                                              real_space_cutoff,
-                                                              real_space_translations,
-                                                              positions,
-                                                              sources,
-                                                              std::get<0>(zero_mode_contexts),
-                                                              workspace,
-                                                              neighbors,
-                                                              executor);
+    const auto virial = detail::particle_mesh_field_multipole_virial_from_source_grid(
+        plan,
+        gradient_kernel,
+        plan.real_space_cutoff(),
+        plan.real_space_translations(),
+        positions,
+        sources,
+        std::get<0>(zero_mode_contexts),
+        workspace,
+        neighbors,
+        executor);
 
-    [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        (
-            [&]
-            {
-                detail::validate_ewald_fields<
-                    typename std::tuple_element_t<Index, std::tuple<Kernels...>>>(
-                    positions, sources, std::get<Index>(results));
-                detail::accumulate_real_space(plan.cell(),
-                                              plan.template kernel<Index>(),
-                                              real_space_cutoff,
-                                              real_space_translations,
-                                              positions,
-                                              sources,
-                                              neighbors,
-                                              std::get<Index>(results),
-                                              executor);
-                detail::accumulate_self_and_zero(plan.template kernel<Index>(),
-                                                 sources,
-                                                 std::get<Index>(results),
-                                                 std::get<Index>(zero_mode_contexts),
-                                                 executor);
-            }(),
-            ...);
-    }(std::index_sequence_for<Kernels...>{});
+    detail::accumulate_field_corrections(
+        plan, positions, sources, results, zero_mode_contexts, neighbors, executor);
     return virial;
 }
 
@@ -1403,112 +1353,6 @@ template <detail::TensorFieldArgument     PositionField,
         }
     }
     return result;
-}
-
-/**
- * @brief Evaluate the virial of a prepared particle-mesh Ewald calculation.
- *
- * The mesh reciprocal energy depends on the cell through both the reciprocal
- * wavevectors and the volume. Rather than substituting the direct reciprocal
- * operator, this routine evaluates the complete particle-mesh energy at the
- * positive and negative cell strains and differentiates that discrete energy.
- * Particle fractional coordinates are held fixed. The supplied plan and
- * workspace are reused; the plan is restored to ``cell`` before returning.
- *
- * This is a correctness path. It performs eighteen particle-mesh evaluations
- * and is therefore intended for validation and stress calculations, not for a
- * per-step production loop. An analytic mesh virial can be added later without
- * changing the energy or field APIs.
- *
- * @tparam EnergyContractions Callable object with
- * ``energy(source, field, scale) -> double``.
- * @tparam ZeroModeFactory Callable returning the kernel's zero-mode context for
- * a strained cell.
- * @param plan Prepared particle-mesh plan. Its cell is temporarily updated.
- * @param real_space_cutoff Real-space cutoff used by the complete sum.
- * @param positions Cartesian particle positions in ``plan.cell()``.
- * @param sources Tensor sources carried by the particles.
- * @param zero_mode_factory Creates zero-mode data for each strained cell.
- * @param workspace Caller-owned workspace compatible with ``plan``.
- * @param neighbors Real-space candidate list valid for the small strains.
- * @param executor Parallel executor for each particle-mesh evaluation.
- * @param contractions Energy contraction for one source and returned field.
- * @param strain_step Dimensionless central-difference step.
- * @return The virial with convention ``W_ab = -dU/d epsilon_ab``.
- */
-template <detail::EwaldSummationKernel Kernel,
-          HostFftBackend               FftBackend,
-          MeshInterpolation            Interpolation,
-          detail::TensorFieldArgument  PositionField,
-          detail::TensorFieldArgument  SourceField,
-          RealSpaceNeighborList        NeighborList,
-          ExecutionPolicy              Executor,
-          class EnergyContractions,
-          class ZeroModeFactory>
-    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
-             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] Tensor<double, 3, 3> particle_mesh_periodic_virial_finite_difference(
-    ParticleMeshPlan<Kernel, FftBackend, Interpolation>&      plan,
-    double                                                    real_space_cutoff,
-    const PositionField&                                      positions,
-    const SourceField&                                        sources,
-    const ZeroModeFactory&                                    zero_mode_factory,
-    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>& workspace,
-    const NeighborList&                                       neighbors,
-    const Executor&                                           executor,
-    const EnergyContractions&                                 contractions,
-    double                                                    strain_step = 1.0e-5)
-{
-    if (positions.size() != sources.size() || neighbors.particle_count() != positions.size())
-    {
-        throw std::invalid_argument("Position, source, and neighbor counts must match");
-    }
-    if (!workspace.supports(plan, executor.concurrency()))
-    {
-        throw std::invalid_argument("Particle-mesh workspace does not match the plan");
-    }
-    if (!std::isfinite(strain_step) || strain_step <= 0.0)
-    {
-        throw std::invalid_argument("Periodic-virial strain step must be positive and finite");
-    }
-
-    const auto base_cell = plan.cell();
-    const auto evaluate_energy =
-        [&](const PeriodicCell& strained_cell, const auto& strained_positions)
-    {
-        plan.update_cell(strained_cell);
-        const auto zero_mode_context = zero_mode_factory(strained_cell);
-        detail::field_for_tensor_t<typename Kernel::result_type> fields(positions.size());
-        particle_mesh_ewald_sum_into(plan,
-                                     real_space_cutoff,
-                                     strained_positions,
-                                     sources,
-                                     fields.view(),
-                                     zero_mode_context,
-                                     workspace,
-                                     neighbors,
-                                     executor);
-
-        double energy = 0.0;
-        for (std::size_t particle = 0; particle < sources.size(); ++particle)
-        {
-            energy += contractions.energy(sources[particle], fields[particle], 0.5);
-        }
-        return energy;
-    };
-
-    try
-    {
-        const auto result =
-            periodic_virial_finite_difference(base_cell, positions, evaluate_energy, strain_step);
-        plan.update_cell(base_cell);
-        return result;
-    }
-    catch (...)
-    {
-        plan.update_cell(base_cell);
-        throw;
-    }
 }
 
 }  // namespace libewald

@@ -7,9 +7,9 @@
 
 #include <concepts>
 #include <cstddef>
+#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernel.hpp>
-#include <libewald/kernel_contraction.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
 #include <stdexcept>

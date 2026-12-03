@@ -32,15 +32,15 @@ def coulomb_finite_difference(
         ]
     )
     charges = np.array([0.0, 0.0, 1.0 / step, -1.0 / step])
-    potentials = libewald.ewald_sum(
+    potentials_plan = libewald.PreparedEwald(
         cell,
         libewald.CoulombPotentialKernel(alpha),
-        positions,
-        charges,
         real_space_cutoff,
         reciprocal_space_cutoff,
+        particle_capacity=len(positions),
     )
-
+    potentials = np.empty((len(positions),))
+    potentials_plan.evaluate(positions, charges, potentials)
     # grad(phi) = -E, hence this centered directional derivative tends to
     # -test_dipole dot E as step tends to zero.
     return float((potentials[0] - potentials[1]) / step)
@@ -64,15 +64,20 @@ def main() -> None:
         total_dipole=np.sum(dipoles, axis=0),
         volume=cell.volume,
     )
-    fields = libewald.ewald_sum(
+    fields_plan = libewald.PreparedEwald(
         cell,
         libewald.DipoleFieldKernel(alpha),
-        positions,
-        dipoles,
         real_space_cutoff,
         reciprocal_space_cutoff,
-        zero_mode,
+        particle_capacity=len(positions),
     )
+    fields = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    fields_plan.evaluate(positions, dipoles, fields, zero_mode_context=zero_mode)
     dipole_contraction = -float(np.dot(test_dipole, fields[0]))
 
     steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])

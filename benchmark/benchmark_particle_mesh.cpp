@@ -19,12 +19,12 @@
 #include <iomanip>
 #include <iostream>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/ewald_plan.hpp>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
+#include <libewald/direct/plan.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/particle_mesh_ewald_sum.hpp>
+#include <libewald/particle_mesh.hpp>
 #include <libewald/tensor_field.hpp>
 #include <limits>
 #include <numeric>
@@ -445,27 +445,18 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
                                        libewald::ParticleMeshParameters{
                                            .grid                    = grid,
                                            .reciprocal_space_cutoff = cutoffs.reciprocal_space,
+                                           .real_space_cutoff       = cutoffs.real_space,
                                        },
                                        libewald::FftwBackend{executor.concurrency()},
                                        Interpolation{});
     Workspace                     workspace(plan, executor.concurrency());
     libewald::TensorField<double> result(positions.size());
     const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode{};
-    const auto                                                     real_space_translations =
-        libewald::real_space_lattice_translations(cell, cutoffs.real_space);
-    const auto timing = time_call(
+    const auto                                                     timing = time_call(
         [&]
         {
-            libewald::particle_mesh_ewald_sum_into_with_translations(plan,
-                                                                     cutoffs.real_space,
-                                                                     real_space_translations,
-                                                                     positions,
-                                                                     charges,
-                                                                     result.view(),
-                                                                     zero_mode,
-                                                                     workspace,
-                                                                     neighbors,
-                                                                     executor);
+            libewald::evaluate_into(
+                plan, positions, charges, result.view(), zero_mode, workspace, neighbors, executor);
         },
         warmups,
         repeats);
@@ -600,14 +591,14 @@ int run(const Options& options)
         const auto                                                     direct_timing = time_call(
             [&]
             {
-                libewald::ewald_sum_into(direct_plan,
-                                         positions,
-                                         charges,
-                                         direct_result.view(),
-                                         zero_mode,
-                                         direct_workspace,
-                                         neighbors,
-                                         executor);
+                libewald::evaluate_into(direct_plan,
+                                        positions,
+                                        charges,
+                                        direct_result.view(),
+                                        zero_mode,
+                                        direct_workspace,
+                                        neighbors,
+                                        executor);
             },
             options.warmups,
             options.repeats);

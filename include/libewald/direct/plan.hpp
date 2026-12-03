@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file ewald_plan.hpp
+ * @file plan.hpp
  * @brief Immutable geometry and reciprocal vectors for repeated Ewald sums.
  */
 

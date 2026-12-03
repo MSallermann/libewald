@@ -82,7 +82,7 @@ using split_complex_operator_component_t =
  * The operator types describe mappings from ``source_type`` to ``result_type``.
  * Operators are applied through the generic tensor contraction by default.
  * A kernel may provide a ``contract(operator, source)`` member to customize
- * that application; see ``kernel_contraction.hpp``. Each summation algorithm
+ * that application; see ``detail/kernel_contraction.hpp``. Each summation algorithm
  * adds the remaining requirements needed by its implementation. The zero mode
  * returns a fully evaluated ``result_type`` because it depends on global data
  * rather than on a single source value. For an integrable long-range kernel it

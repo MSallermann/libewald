@@ -3,8 +3,8 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/backends/fftw.hpp>
+#include <libewald/convergence/particle_mesh.hpp>
 #include <libewald/kernels/dipole_field.hpp>
-#include <libewald/particle_mesh_convergence.hpp>
 #include <numbers>
 
 TEST_CASE("Particle-mesh convergence estimates use the dipole field", "[particle_mesh_convergence]")

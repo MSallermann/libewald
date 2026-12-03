@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <libewald/kernels/multipole.hpp>
-#include <libewald/observables.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <type_traits>
 #include <utility>
@@ -164,59 +163,5 @@ template <detail::TensorArgument Field>
     }
     return result;
 }
-
-/// @brief Energy of a point dipole in an electric field.
-template <detail::TensorArgument Moment, detail::TensorArgument Field>
-    requires(Moment::rank == 1 && Field::rank == 1)
-[[nodiscard]] double dipole_energy(const Moment& moment, const Field& field) noexcept
-{
-    return multipole_energy(moment, field);
-}
-
-/// @brief Translational force on a point dipole.
-template <detail::TensorArgument Moment, detail::TensorArgument FieldGradient>
-    requires(Moment::rank == 1 && FieldGradient::rank == 2)
-[[nodiscard]] Tensor<double, 3> dipole_force(const Moment&        moment,
-                                             const FieldGradient& field_gradient) noexcept
-{
-    return multipole_force(moment, field_gradient);
-}
-
-/**
- * @brief Contraction model for Cartesian multipole sources.
- *
- * This adapter is separate from ``observables.hpp``. The Ewald summation and
- * observable evaluator therefore do not special-case multipoles.
- */
-struct MultipoleObservableContractions
-{
-    /// @brief Contract one multipole with its local field.
-    template <class Moment, class Field>
-    [[nodiscard]] double energy(const Moment& moment,
-                                const Field&  field,
-                                double        scale = 1.0) const noexcept
-    {
-        return multipole_energy(moment, field, scale);
-    }
-
-    /// @brief Contract one multipole with a spatial field derivative.
-    template <class Moment, class FieldGradient>
-    [[nodiscard]] Tensor<double, 3> force(const Moment&        moment,
-                                          const FieldGradient& field_gradient,
-                                          double               scale = 1.0) const noexcept
-    {
-        return multipole_force(moment, field_gradient, scale);
-    }
-
-    /// @brief Return the derivative with respect to source components.
-    template <class Moment, class Field>
-    [[nodiscard]] auto source_gradient(const Moment& moment,
-                                       const Field&  field,
-                                       double        scale = 1.0) const noexcept
-        -> detail::value_tensor_t<std::remove_cvref_t<Field>>
-    {
-        return multipole_source_gradient(moment, field, scale);
-    }
-};
 
 }  // namespace libewald

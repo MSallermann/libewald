@@ -2,7 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
-#include <libewald/self_correction.hpp>
+#include <libewald/summation/self_correction.hpp>
 #include <numbers>
 
 TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_correction]")

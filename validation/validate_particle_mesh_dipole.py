@@ -142,16 +142,23 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
         external_permittivity=args.external_permittivity,
     )
 
+    direct_plan = libewald.PreparedEwald(
+        cell,
+        kernel,
+        args.real_cutoff,
+        args.reciprocal_cutoff,
+        particle_capacity=len(positions),
+    )
+
     def direct_sum(points: np.ndarray) -> np.ndarray:
-        return libewald.ewald_sum(
-            cell,
-            kernel,
-            points,
-            dipoles,
-            args.real_cutoff,
-            args.reciprocal_cutoff,
-            zero_mode,
+        values = np.empty(
+            (
+                len(points),
+                3,
+            )
         )
+        direct_plan.evaluate(points, dipoles, values, zero_mode_context=zero_mode)
+        return values
 
     reference = direct_sum(positions)
     reference_norm = float(np.linalg.norm(reference))
@@ -186,22 +193,26 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
             direct_sum(points) for points in shifted_positions[1:]
         ]
         for order in args.spline_orders:
+            mesh_plan = libewald.PreparedParticleMesh(
+                cell,
+                kernel,
+                args.real_cutoff,
+                args.reciprocal_cutoff,
+                grid,
+                spline_order=order,
+            )
             samples = []
             baseline_error = None
             for fraction, points, direct in zip(
                 args.shift_fractions, shifted_positions, direct_values
             ):
-                mesh = libewald.particle_mesh_ewald_sum(
-                    cell,
-                    kernel,
-                    points,
-                    dipoles,
-                    args.real_cutoff,
-                    args.reciprocal_cutoff,
-                    grid,
-                    zero_mode_context=zero_mode,
-                    spline_order=order,
+                mesh = np.empty(
+                    (
+                        len(points),
+                        3,
+                    )
                 )
+                mesh_plan.evaluate(points, dipoles, mesh, zero_mode_context=zero_mode)
                 if baseline_error is None:
                     baseline_error = mesh - direct
                 samples.append(

@@ -1,11 +1,13 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <numbers>
+
+#include "evaluate_reference.hpp"
 
 namespace
 {
@@ -43,16 +45,16 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> workspace(2, 1);
     libewald::TensorField<double>                              prepared_result(2);
     const libewald::AllPairsNeighborList                       all_pairs(positions.size());
-    libewald::ewald_sum_into(plan,
-                             positions,
-                             charges,
-                             prepared_result.view(),
-                             zero_mode_context,
-                             workspace,
-                             all_pairs,
-                             libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            prepared_result.view(),
+                            zero_mode_context,
+                            workspace,
+                            all_pairs,
+                            libewald::SerialExecutor{});
     const auto rebuilt_result =
-        libewald::ewald_sum(updated_cell, kernel, positions, charges, cutoffs, zero_mode_context);
+        test_support::direct(updated_cell, kernel, positions, charges, cutoffs, zero_mode_context);
 
     REQUIRE(plan.cell().volume() == Catch::Approx(updated_cell.volume()));
     REQUIRE(plan.reciprocal_vectors().size() ==
@@ -81,15 +83,15 @@ TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]"
     charges(0) = 1.0;
     charges(1) = -1.0;
 
-    const auto result = libewald::ewald_sum(cell,
-                                            kernel,
-                                            positions,
-                                            charges,
-                                            libewald::EwaldCutoffs{
-                                                .real_space       = 2.0,
-                                                .reciprocal_space = 1.01,
-                                            },
-                                            zero_mode_context);
+    const auto result = test_support::direct(cell,
+                                             kernel,
+                                             positions,
+                                             charges,
+                                             libewald::EwaldCutoffs{
+                                                 .real_space       = 2.0,
+                                                 .reciprocal_space = 1.01,
+                                             },
+                                             zero_mode_context);
 
     const double separation       = 0.5 * std::numbers::pi;
     const double real_pair        = std::erfc(alpha * separation) / separation;
@@ -125,15 +127,15 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
 
     // Both cutoffs lie below the first nonzero lattice-vector norm, leaving
     // only the self correction and the vacuum-boundary zero mode.
-    const auto   result    = libewald::ewald_sum(cell,
-                                                 kernel,
-                                                 positions,
-                                                 dipoles,
-                                                 libewald::EwaldCutoffs{
-                                                     .real_space       = 0.5,
-                                                     .reciprocal_space = 0.5,
-                                                 },
-                                                 zero_mode_context);
+    const auto   result    = test_support::direct(cell,
+                                                  kernel,
+                                                  positions,
+                                                  dipoles,
+                                                  libewald::EwaldCutoffs{
+                                                      .real_space       = 0.5,
+                                                      .reciprocal_space = 0.5,
+                                                  },
+                                                  zero_mode_context);
     const double prefactor = 4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0 -
                              4.0 * std::numbers::pi / (3.0 * cell.volume());
 

@@ -1,7 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
@@ -78,27 +78,27 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> serial_workspace(
         positions.size(), serial.concurrency());
     libewald::TensorField<double> serial_result(positions.size());
-    libewald::ewald_sum_into(plan,
-                             positions,
-                             charges,
-                             serial_result.view(),
-                             zero_mode_context,
-                             serial_workspace,
-                             all_pairs,
-                             serial);
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            serial_result.view(),
+                            zero_mode_context,
+                            serial_workspace,
+                            all_pairs,
+                            serial);
 
     const libewald::OpenMPExecutor                             parallel(2);
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> parallel_workspace(
         positions.size(), parallel.concurrency());
     libewald::TensorField<double> parallel_result(positions.size());
-    libewald::ewald_sum_into(plan,
-                             positions,
-                             charges,
-                             parallel_result.view(),
-                             zero_mode_context,
-                             parallel_workspace,
-                             all_pairs,
-                             parallel);
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            parallel_result.view(),
+                            zero_mode_context,
+                            parallel_workspace,
+                            all_pairs,
+                            parallel);
 
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
@@ -107,13 +107,13 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     }
 
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> small_workspace(1, 1);
-    REQUIRE_THROWS_AS(libewald::ewald_sum_into(plan,
-                                               positions,
-                                               charges,
-                                               parallel_result.view(),
-                                               zero_mode_context,
-                                               small_workspace,
-                                               all_pairs,
-                                               parallel),
+    REQUIRE_THROWS_AS(libewald::evaluate_into(plan,
+                                              positions,
+                                              charges,
+                                              parallel_result.view(),
+                                              zero_mode_context,
+                                              small_workspace,
+                                              all_pairs,
+                                              parallel),
                       std::invalid_argument);
 }

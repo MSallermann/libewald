@@ -67,15 +67,15 @@ def main() -> None:
     if not math.isclose(float(np.sum(charges)), 0.0, abs_tol=1.0e-14):
         raise ValueError("the Coulomb regulator requires a neutral cell")
 
-    coulomb = libewald.ewald_sum(
+    coulomb_plan = libewald.PreparedEwald(
         cell,
         libewald.CoulombPotentialKernel(alpha),
-        positions,
-        charges,
-        real_space_cutoff=6.0,
-        reciprocal_space_cutoff=8.0,
+        6.0,
+        8.0,
+        particle_capacity=len(positions),
     )
-
+    coulomb = np.empty((len(positions),))
+    coulomb_plan.evaluate(positions, charges, coulomb)
     kappas = np.array([0.4, 0.3, 0.2])
     compensated_sums: list[np.ndarray] = []
     largest_tail_change = 0.0
@@ -85,9 +85,7 @@ def main() -> None:
     for kappa in kappas:
         # Twelve screening lengths make the remaining Yukawa tail negligible.
         image_cutoff = max(12, math.ceil(12.0 / (kappa * cell_length)))
-        coarse = direct_yukawa_sum(
-            positions, charges, cell_length, kappa, image_cutoff
-        )
+        coarse = direct_yukawa_sum(positions, charges, cell_length, kappa, image_cutoff)
         fine = direct_yukawa_sum(
             positions, charges, cell_length, kappa, image_cutoff + 3
         )

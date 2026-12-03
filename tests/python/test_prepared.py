@@ -6,15 +6,12 @@ import numpy as np
 import pytest
 
 
-def test_hello(capfd):
-    assert libewald.hello() == 42
-    assert capfd.readouterr().out == "hello from libewald\n"
-
-
 def test_periodic_cell_accepts_buffer_protocol_inputs():
-    lattice = memoryview(array("d", [2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0])).cast(
-        "B"
-    ).cast("d", shape=(3, 3))
+    lattice = (
+        memoryview(array("d", [2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0]))
+        .cast("B")
+        .cast("d", shape=(3, 3))
+    )
     cell = libewald.PeriodicCell(lattice)
 
     np.testing.assert_allclose(cell.lattice, np.diag([2.0, 3.0, 4.0]))
@@ -39,23 +36,24 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
     assert neighbors.skin == pytest.approx(0.5)
     assert not neighbors.needs_rebuild(cell, positions, cutoff=2.0)
 
-    reference = libewald.ewald_sum(
+    reference_plan = libewald.PreparedEwald(
         cell,
         libewald.CoulombPotentialKernel(0.7),
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
+        2.0,
+        1.01,
+        particle_capacity=len(positions),
     )
-    filtered = libewald.ewald_sum(
+    reference = np.empty((len(positions),))
+    reference_plan.evaluate(positions, charges, reference)
+    filtered_plan = libewald.PreparedEwald(
         cell,
         libewald.CoulombPotentialKernel(0.7),
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        neighbor_list=neighbors,
+        2.0,
+        1.01,
+        particle_capacity=len(positions),
     )
+    filtered = np.empty((len(positions),))
+    filtered_plan.evaluate(positions, charges, filtered, neighbor_list=neighbors)
     np.testing.assert_allclose(filtered, reference)
 
     moved = positions.copy()
@@ -80,14 +78,11 @@ def test_prepared_ewald_reuses_caller_owned_output():
     )
 
     evaluator.evaluate(positions, charges, output)
-    reference = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
+    reference_plan = libewald.PreparedEwald(
+        cell, kernel, 2.0, 1.01, particle_capacity=len(positions)
     )
+    reference = np.empty((len(positions),))
+    reference_plan.evaluate(positions, charges, reference)
     np.testing.assert_allclose(output, reference)
     assert np.isnan(output_storage[:, 1]).all()
 
@@ -96,34 +91,28 @@ def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
     kernel = libewald.CoulombPotentialKernel(0.7)
 
-    positions_buffer = memoryview(
-        array("d", [0.0, 0.0, 0.0, 0.5 * np.pi, 0.0, 0.0])
-    ).cast("B").cast("d", shape=(2, 3))
-    charges_buffer = array("d", [1.0, -1.0])
-    buffer_result = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions_buffer,
-        charges_buffer,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
+    positions_buffer = (
+        memoryview(array("d", [0.0, 0.0, 0.0, 0.5 * np.pi, 0.0, 0.0]))
+        .cast("B")
+        .cast("d", shape=(2, 3))
     )
-
+    charges_buffer = array("d", [1.0, -1.0])
+    buffer_result_plan = libewald.PreparedEwald(
+        cell, kernel, 2.0, 1.01, particle_capacity=len(positions_buffer)
+    )
+    buffer_result = np.empty((len(positions_buffer),))
+    buffer_result_plan.evaluate(positions_buffer, charges_buffer, buffer_result)
     position_storage = np.zeros((2, 4))
     position_storage[1, 0] = 0.5 * np.pi
     positions = position_storage[:, :3]
     charge_storage = np.array([1.0, 99.0, -1.0, 99.0])
     charges = charge_storage[::2]
 
-    strided_result = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
+    strided_result_plan = libewald.PreparedEwald(
+        cell, kernel, 2.0, 1.01, particle_capacity=len(positions)
     )
-
+    strided_result = np.empty((len(positions),))
+    strided_result_plan.evaluate(positions, charges, strided_result)
     separation = 0.5 * np.pi
     real_pair = math.erfc(kernel.alpha * separation) / separation
     reciprocal_value = 4.0 * np.pi * np.exp(-1.0 / (4.0 * kernel.alpha**2))
@@ -145,17 +134,21 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
         external_permittivity=1.0,
     )
 
-    result = libewald.ewald_sum(
-        cell,
-        kernel,
-        memoryview(positions),
-        memoryview(dipoles),
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        zero_mode_context=context,
+    result_plan = libewald.PreparedEwald(
+        cell, kernel, 0.5, 0.5, particle_capacity=len(memoryview(positions))
     )
-
-    prefactor = 4.0 * alpha**3 / (3.0 * np.sqrt(np.pi)) - 4.0 * np.pi / (3.0 * cell.volume)
+    result = np.empty(
+        (
+            len(memoryview(positions)),
+            3,
+        )
+    )
+    result_plan.evaluate(
+        memoryview(positions), memoryview(dipoles), result, zero_mode_context=context
+    )
+    prefactor = 4.0 * alpha**3 / (3.0 * np.sqrt(np.pi)) - 4.0 * np.pi / (
+        3.0 * cell.volume
+    )
     np.testing.assert_allclose(result, prefactor * dipoles)
 
 
@@ -165,15 +158,17 @@ def test_coulomb_field_gradient_binding_returns_rank_two_field():
     positions = np.array([[0.3, -0.2, 0.4]])
     charges = np.array([1.0])
 
-    result = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
+    result_plan = libewald.PreparedEwald(
+        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
     )
-
+    result = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    result_plan.evaluate(positions, charges, result)
     assert result.shape == (1, 3, 3)
     assert np.all(np.isfinite(result))
 
@@ -189,16 +184,16 @@ def test_coulomb_field_binding_returns_vector_field():
         external_permittivity=1.0,
     )
 
-    result = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        zero_mode_context=context,
+    result_plan = libewald.PreparedEwald(
+        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
     )
-
+    result = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    result_plan.evaluate(positions, charges, result, zero_mode_context=context)
     assert result.shape == (1, 3)
     assert np.all(np.isfinite(result))
 
@@ -211,19 +206,23 @@ def test_yukawa_ewald_sum_includes_finite_zero_mode():
     kernel = libewald.YukawaChargeKernel(alpha, kappa)
     context = libewald.YukawaZeroModeContext(total_charge=charge, volume=cell.volume)
 
-    result = libewald.ewald_sum(
+    result_plan = libewald.PreparedEwald(
         cell,
         kernel,
+        0.5,
+        0.5,
+        particle_capacity=len(memoryview(np.array([[0.3, -0.2, 0.4]]))),
+    )
+    result = np.empty((len(memoryview(np.array([[0.3, -0.2, 0.4]]))),))
+    result_plan.evaluate(
         memoryview(np.array([[0.3, -0.2, 0.4]])),
         array("d", [charge]),
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
+        result,
         zero_mode_context=context,
     )
-
     shift = kappa / (2.0 * alpha)
-    self_value = (
-        2.0 * alpha / np.sqrt(np.pi) * np.exp(-(shift**2)) - kappa * math.erfc(shift)
+    self_value = 2.0 * alpha / np.sqrt(np.pi) * np.exp(-(shift**2)) - kappa * math.erfc(
+        shift
     )
     zero_value = (
         4.0
@@ -244,15 +243,17 @@ def test_quadrupole_ewald_sum_accepts_rank_two_sources():
     quadrupoles = quadrupole_storage[:, :, :3]
     quadrupoles[0] = [[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]
 
-    result = libewald.ewald_sum(
-        cell,
-        kernel,
-        positions,
-        quadrupoles,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
+    result_plan = libewald.PreparedEwald(
+        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
     )
-
+    result = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    result_plan.evaluate(positions, quadrupoles, result)
     coefficient = 8.0 * alpha**5 / (5.0 * np.sqrt(np.pi))
     source = quadrupoles[0]
     expected = -coefficient * (np.eye(3) * np.trace(source) + source + source.T)
@@ -272,16 +273,12 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
 
     results = {}
     for spline_order in range(1, 9):
-        results[spline_order] = libewald.particle_mesh_ewald_sum(
-            cell,
-            kernel,
-            positions,
-            charges,
-            real_space_cutoff=2.0,
-            reciprocal_space_cutoff=1.01,
-            grid=grid,
-            spline_order=spline_order,
+        plan = libewald.PreparedParticleMesh(
+            cell, kernel, 2.0, 1.01, grid, spline_order=spline_order
         )
+        values = np.empty((len(positions),))
+        plan.evaluate(positions, charges, values)
+        results[spline_order] = values
         assert results[spline_order].shape == (2,)
         assert np.all(np.isfinite(results[spline_order]))
 
@@ -289,10 +286,7 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
     real_pair = math.erfc(alpha * separation) / separation
     reciprocal_operator = 4.0 * np.pi * np.exp(-1.0 / (4.0 * alpha**2))
     direct_reciprocal = (
-        2.0
-        * reciprocal_operator
-        * (1.0 - np.cos(separation))
-        / cell.volume
+        2.0 * reciprocal_operator * (1.0 - np.cos(separation)) / cell.volume
     )
     self_value = 2.0 * alpha / np.sqrt(np.pi)
     sinc = np.sin(np.pi / 5.0) / (np.pi / 5.0)
@@ -305,15 +299,8 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
         np.testing.assert_allclose(results[spline_order], [expected, -expected])
 
     with pytest.raises(ValueError, match="spline_order"):
-        libewald.particle_mesh_ewald_sum(
-            cell,
-            kernel,
-            positions,
-            charges,
-            real_space_cutoff=2.0,
-            reciprocal_space_cutoff=1.01,
-            grid=grid,
-            spline_order=9,
+        libewald.PreparedParticleMesh(
+            cell, kernel, 2.0, 1.01, grid, spline_order=9
         )
 
 
@@ -349,32 +336,22 @@ def test_prepared_particle_mesh_reuses_output_and_updates_cell():
     output_storage = np.full((2, 2), np.nan)
     output = output_storage[:, 0]
     evaluator.evaluate(positions, charges, output)
-    reference = libewald.particle_mesh_ewald_sum(
-        cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        grid=grid,
-        spline_order=2,
+    reference_plan = libewald.PreparedParticleMesh(
+        cell, kernel, 2.0, 1.01, grid, spline_order=2
     )
+    reference = np.empty((len(positions),))
+    reference_plan.evaluate(positions, charges, reference)
     np.testing.assert_allclose(output, reference)
     assert np.isnan(output_storage[:, 1]).all()
 
     updated_cell = libewald.PeriodicCell(np.eye(3) * (2.2 * np.pi))
     evaluator.update_cell(updated_cell)
     evaluator.evaluate(positions, charges, output)
-    updated_reference = libewald.particle_mesh_ewald_sum(
-        updated_cell,
-        kernel,
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        grid=grid,
-        spline_order=2,
+    updated_reference_plan = libewald.PreparedParticleMesh(
+        updated_cell, kernel, 2.0, 1.01, grid, spline_order=2
     )
+    updated_reference = np.empty((len(positions),))
+    updated_reference_plan.evaluate(positions, charges, updated_reference)
     np.testing.assert_allclose(output, updated_reference)
 
     gradient_kernel = libewald.CoulombFieldGradientKernel(alpha)
@@ -388,16 +365,17 @@ def test_prepared_particle_mesh_reuses_output_and_updates_cell():
     )
     gradient_output = np.empty((2, 3, 3))
     gradient_evaluator.evaluate(positions, charges, gradient_output)
-    gradient_reference = libewald.particle_mesh_ewald_sum(
-        updated_cell,
-        gradient_kernel,
-        positions,
-        charges,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        grid=grid,
-        spline_order=2,
+    gradient_reference_plan = libewald.PreparedParticleMesh(
+        updated_cell, gradient_kernel, 2.0, 1.01, grid, spline_order=2
     )
+    gradient_reference = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    gradient_reference_plan.evaluate(positions, charges, gradient_reference)
     np.testing.assert_allclose(gradient_output, gradient_reference)
 
 
@@ -413,56 +391,64 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     )
     dipole_kernel = libewald.DipoleFieldKernel(0.8)
 
-    dipole_result = libewald.particle_mesh_ewald_sum(
-        cell,
-        dipole_kernel,
-        positions,
-        dipoles,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        grid=grid,
-        zero_mode_context=dipole_context,
-        spline_order=3,
-        fft_threads=2,
+    dipole_result_plan = libewald.PreparedParticleMesh(
+        cell, dipole_kernel, 0.5, 0.5, grid, spline_order=3, fft_threads=2
     )
-    dipole_reference = libewald.ewald_sum(
-        cell,
-        dipole_kernel,
-        positions,
-        dipoles,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        zero_mode_context=dipole_context,
+    dipole_result = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    dipole_result_plan.evaluate(
+        positions, dipoles, dipole_result, zero_mode_context=dipole_context
+    )
+    dipole_reference_plan = libewald.PreparedEwald(
+        cell, dipole_kernel, 0.5, 0.5, particle_capacity=len(positions)
+    )
+    dipole_reference = np.empty(
+        (
+            len(positions),
+            3,
+        )
+    )
+    dipole_reference_plan.evaluate(
+        positions, dipoles, dipole_reference, zero_mode_context=dipole_context
     )
     np.testing.assert_allclose(dipole_result, dipole_reference)
 
     field_gradient_kernel = libewald.CoulombFieldGradientKernel(0.8)
     charges = np.array([1.0])
-    field_gradient = libewald.particle_mesh_ewald_sum(
-        cell,
-        field_gradient_kernel,
-        positions,
-        charges,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        grid=grid,
-        spline_order=5,
+    field_gradient_plan = libewald.PreparedParticleMesh(
+        cell, field_gradient_kernel, 0.5, 0.5, grid, spline_order=5
     )
+    field_gradient = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    field_gradient_plan.evaluate(positions, charges, field_gradient)
     assert field_gradient.shape == (1, 3, 3)
 
-    quadrupoles = np.array(
-        [[[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]]
-    )
-    quadrupole_result = libewald.particle_mesh_ewald_sum(
+    quadrupoles = np.array([[[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]])
+    quadrupole_result_plan = libewald.PreparedParticleMesh(
         cell,
         libewald.QuadrupoleFieldGradientKernel(0.8),
-        positions,
-        quadrupoles,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        grid=grid,
+        0.5,
+        0.5,
+        grid,
         spline_order=6,
     )
+    quadrupole_result = np.empty(
+        (
+            len(positions),
+            3,
+            3,
+        )
+    )
+    quadrupole_result_plan.evaluate(positions, quadrupoles, quadrupole_result)
     assert quadrupole_result.shape == (1, 3, 3)
 
     charge = np.array([2.0])
@@ -470,24 +456,18 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     yukawa_context = libewald.YukawaZeroModeContext(
         total_charge=charge.sum(), volume=cell.volume
     )
-    yukawa_result = libewald.particle_mesh_ewald_sum(
-        cell,
-        yukawa_kernel,
-        positions,
-        charge,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        grid=grid,
-        zero_mode_context=yukawa_context,
-        spline_order=7,
+    yukawa_result_plan = libewald.PreparedParticleMesh(
+        cell, yukawa_kernel, 0.5, 0.5, grid, spline_order=7
     )
-    yukawa_reference = libewald.ewald_sum(
-        cell,
-        yukawa_kernel,
-        positions,
-        charge,
-        real_space_cutoff=0.5,
-        reciprocal_space_cutoff=0.5,
-        zero_mode_context=yukawa_context,
+    yukawa_result = np.empty((len(positions),))
+    yukawa_result_plan.evaluate(
+        positions, charge, yukawa_result, zero_mode_context=yukawa_context
+    )
+    yukawa_reference_plan = libewald.PreparedEwald(
+        cell, yukawa_kernel, 0.5, 0.5, particle_capacity=len(positions)
+    )
+    yukawa_reference = np.empty((len(positions),))
+    yukawa_reference_plan.evaluate(
+        positions, charge, yukawa_reference, zero_mode_context=yukawa_context
     )
     np.testing.assert_allclose(yukawa_result, yukawa_reference)

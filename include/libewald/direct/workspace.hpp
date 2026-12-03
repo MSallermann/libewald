@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file ewald_workspace.hpp
+ * @file workspace.hpp
  * @brief Caller-owned reusable scratch storage for Ewald sums.
  */
 

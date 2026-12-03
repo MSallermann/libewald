@@ -1,7 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/fft.hpp>
+#include <libewald/mesh/fft.hpp>
 #include <stdexcept>
 
 TEST_CASE("Batched FFTW transforms use component-major grids", "[fft]")

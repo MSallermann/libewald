@@ -1,13 +1,13 @@
 #pragma once
 
 /**
- * @file particle_mesh_convergence.hpp
+ * @file particle_mesh.hpp
  * @brief Empirical convergence estimates for particle-mesh Ewald fields.
  */
 
 #include <array>
-#include <libewald/field_convergence.hpp>
-#include <libewald/particle_mesh_ewald_sum.hpp>
+#include <libewald/convergence/field.hpp>
+#include <libewald/particle_mesh.hpp>
 
 namespace libewald
 {
@@ -33,7 +33,7 @@ struct ParticleMeshEwaldSettings
  * geometric-tail estimate therefore measures the field change caused by the
  * supplied refinement sequence. It is empirical rather than a rigorous error
  * bound. The kernel may be any multipole or other analytical Ewald kernel
- * accepted by ``particle_mesh_ewald_sum``.
+ * accepted by ``evaluate_into`` with a particle-mesh plan.
  *
  * @param settings Coarse, medium, and fine particle-mesh settings.
  * @param cell Periodic simulation cell.
@@ -66,15 +66,26 @@ template <detail::EwaldSummationKernel Kernel,
 {
     const auto evaluate = [&](const ParticleMeshEwaldSettings& setting)
     {
-        return particle_mesh_ewald_sum(cell,
-                                       kernel,
-                                       positions,
-                                       sources,
-                                       setting.cutoffs,
-                                       setting.grid,
-                                       zero_mode_context,
-                                       fft_backend,
-                                       interpolation);
+        const OpenMPExecutor   executor;
+        const ParticleMeshPlan plan(
+            cell,
+            kernel,
+            ParticleMeshParameters{.grid                    = setting.grid,
+                                   .reciprocal_space_cutoff = setting.cutoffs.reciprocal_space,
+                                   .real_space_cutoff       = setting.cutoffs.real_space},
+            fft_backend,
+            interpolation);
+        ParticleMeshWorkspace workspace(plan, executor.concurrency());
+        detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
+        evaluate_into(plan,
+                      positions,
+                      sources,
+                      results.view(),
+                      zero_mode_context,
+                      workspace,
+                      AllPairsNeighborList(positions.size()),
+                      executor);
+        return results;
     };
     return estimate_field_convergence(settings, evaluate, difference_norm);
 }

@@ -3,9 +3,9 @@
 #include <cmath>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/real_space_sum.hpp>
-#include <libewald/reciprocal_space_sum.hpp>
-#include <libewald/self_correction.hpp>
+#include <libewald/summation/real_space.hpp>
+#include <libewald/summation/reciprocal_space.hpp>
+#include <libewald/summation/self_correction.hpp>
 #include <numbers>
 
 namespace

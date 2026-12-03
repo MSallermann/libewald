@@ -10,7 +10,7 @@
 #endif
 
 #include <cstddef>
-#include <libewald/fft.hpp>
+#include <libewald/mesh/fft.hpp>
 
 namespace libewald
 {

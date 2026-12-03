@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file field_convergence.hpp
+ * @file field.hpp
  * @brief Empirical convergence estimates for field evaluations.
  */
 

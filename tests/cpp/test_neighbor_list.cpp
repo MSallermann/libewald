@@ -1,10 +1,10 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/ewald_sum.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/neighbor_list.hpp>
-#include <libewald/real_space_sum.hpp>
+#include <libewald/summation/real_space.hpp>
 #include <numbers>
 #include <vector>
 
@@ -132,22 +132,22 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
     const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
     const libewald::AllPairsNeighborList                           all_pairs(positions.size());
 
-    libewald::ewald_sum_into(plan,
-                             positions,
-                             charges,
-                             filtered.view(),
-                             zero_mode_context,
-                             workspace,
-                             neighbors,
-                             libewald::SerialExecutor{});
-    libewald::ewald_sum_into(plan,
-                             positions,
-                             charges,
-                             direct.view(),
-                             zero_mode_context,
-                             workspace,
-                             all_pairs,
-                             libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            filtered.view(),
+                            zero_mode_context,
+                            workspace,
+                            neighbors,
+                            libewald::SerialExecutor{});
+    libewald::evaluate_into(plan,
+                            positions,
+                            charges,
+                            direct.view(),
+                            zero_mode_context,
+                            workspace,
+                            all_pairs,
+                            libewald::SerialExecutor{});
 
     REQUIRE(filtered(0) == Catch::Approx(direct(0)));
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
