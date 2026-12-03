@@ -139,7 +139,7 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
     kernel = libewald.DipoleDipoleKernel(alpha)
     positions = np.array([[0.3, -0.2, 0.4]])
     dipoles = np.array([[1.0, 2.0, -1.0]])
-    context = libewald.DipoleZeroModeContext(
+    context = libewald.CoulombFieldZeroModeContext(
         total_dipole=memoryview(dipoles.sum(axis=0)),
         volume=cell.volume,
         external_permittivity=1.0,
@@ -159,23 +159,48 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
     np.testing.assert_allclose(result, prefactor * dipoles)
 
 
-def test_dipole_field_gradient_binding_returns_rank_two_field():
+def test_coulomb_field_gradient_binding_returns_rank_two_field():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.DipoleFieldGradientKernel(0.8)
+    kernel = libewald.CoulombFieldGradientKernel(0.8)
     positions = np.array([[0.3, -0.2, 0.4]])
-    dipoles = np.array([[1.0, 2.0, -1.0]])
+    charges = np.array([1.0])
 
     result = libewald.ewald_sum(
         cell,
         kernel,
         positions,
-        dipoles,
+        charges,
         real_space_cutoff=0.5,
         reciprocal_space_cutoff=0.5,
     )
 
     assert result.shape == (1, 3, 3)
-    np.testing.assert_array_equal(result, 0.0)
+    assert np.all(np.isfinite(result))
+
+
+def test_coulomb_field_binding_returns_vector_field():
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.CoulombFieldKernel(0.8)
+    positions = np.array([[0.3, -0.2, 0.4]])
+    charges = np.array([1.0])
+    context = libewald.CoulombFieldZeroModeContext(
+        total_dipole=np.array([0.3, -0.2, 0.4]),
+        volume=cell.volume,
+        external_permittivity=1.0,
+    )
+
+    result = libewald.ewald_sum(
+        cell,
+        kernel,
+        positions,
+        charges,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        zero_mode_context=context,
+    )
+
+    assert result.shape == (1, 3)
+    assert np.all(np.isfinite(result))
 
 
 def test_yukawa_ewald_sum_includes_finite_zero_mode():
@@ -297,7 +322,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     grid = libewald.GridShape(3, 3, 3)
     positions = np.array([[0.3, -0.2, 0.4]])
     dipoles = np.array([[1.0, 2.0, -1.0]])
-    dipole_context = libewald.DipoleZeroModeContext(
+    dipole_context = libewald.CoulombFieldZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=cell.volume,
         external_permittivity=1.0,
@@ -327,12 +352,13 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     )
     np.testing.assert_allclose(dipole_result, dipole_reference)
 
-    field_gradient_kernel = libewald.DipoleFieldGradientKernel(0.8)
+    field_gradient_kernel = libewald.CoulombFieldGradientKernel(0.8)
+    charges = np.array([1.0])
     field_gradient = libewald.particle_mesh_ewald_sum(
         cell,
         field_gradient_kernel,
         positions,
-        dipoles,
+        charges,
         real_space_cutoff=0.5,
         reciprocal_space_cutoff=0.5,
         grid=grid,

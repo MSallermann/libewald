@@ -1,4 +1,4 @@
-"""Validate the periodic dipole field gradient by target-position differences."""
+"""Validate the periodic Coulomb field gradient by target-position differences."""
 
 from __future__ import annotations
 
@@ -24,19 +24,13 @@ def main() -> None:
             [2.4, 1.8, 0.6],
         ]
     )
-    dipoles = np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [0.8, -0.3, 0.5],
-            [-0.2, 0.7, 0.4],
-        ]
-    )
-    zero_mode = libewald.DipoleZeroModeContext(
-        total_dipole=dipoles.sum(axis=0),
+    charges = np.array([0.0, 0.8, -0.2])
+    zero_mode = libewald.CoulombFieldZeroModeContext(
+        total_dipole=(charges[:, None] * positions).sum(axis=0),
         volume=cell.volume,
     )
-    field_kernel = libewald.DipoleDipoleKernel(alpha)
-    gradient_kernel = libewald.DipoleFieldGradientKernel(alpha)
+    field_kernel = libewald.CoulombFieldKernel(alpha)
+    gradient_kernel = libewald.CoulombFieldGradientKernel(alpha)
     real_cutoff = 7.0
     reciprocal_cutoff = 7.0
 
@@ -44,7 +38,7 @@ def main() -> None:
         cell,
         gradient_kernel,
         positions,
-        dipoles,
+        charges,
         real_cutoff,
         reciprocal_cutoff,
     )[0]
@@ -61,7 +55,7 @@ def main() -> None:
                 cell,
                 field_kernel,
                 plus,
-                dipoles,
+                charges,
                 real_cutoff,
                 reciprocal_cutoff,
                 zero_mode,
@@ -70,7 +64,7 @@ def main() -> None:
                 cell,
                 field_kernel,
                 minus,
-                dipoles,
+                charges,
                 real_cutoff,
                 reciprocal_cutoff,
                 zero_mode,
@@ -84,7 +78,7 @@ def main() -> None:
     final_error = np.max(np.abs(richardson - gradient))
     print(f"Richardson max error={final_error:.6e}")
     if final_error > 2.0e-8:
-        raise SystemExit("dipole field-gradient validation failed")
+        raise SystemExit("Coulomb field-gradient validation failed")
 
 
 if __name__ == "__main__":

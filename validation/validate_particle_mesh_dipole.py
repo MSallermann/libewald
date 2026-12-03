@@ -136,7 +136,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
     positions, dipoles = make_configuration(args)
     cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
     kernel = libewald.DipoleDipoleKernel(args.alpha)
-    zero_mode = libewald.DipoleZeroModeContext(
+    zero_mode = libewald.CoulombFieldZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=cell.volume,
         external_permittivity=args.external_permittivity,

@@ -132,7 +132,7 @@ if(BUILD_TESTING)
     endif()
     add_executable(test_ewald
         tests/cpp/test_coulomb_kernel.cpp
-        tests/cpp/test_dipole_field_kernel.cpp
+        tests/cpp/test_coulomb_field_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp
         tests/cpp/test_ewald.cpp
         tests/cpp/test_ewald_sum.cpp

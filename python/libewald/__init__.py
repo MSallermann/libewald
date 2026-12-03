@@ -2,9 +2,10 @@
 
 from ._core import (
     CoulombChargeKernel,
+    CoulombFieldKernel,
     DipoleDipoleKernel,
-    DipoleFieldGradientKernel,
-    DipoleZeroModeContext,
+    CoulombFieldGradientKernel,
+    CoulombFieldZeroModeContext,
     GridShape,
     PeriodicCell,
     PreparedEwald,
@@ -19,9 +20,10 @@ from ._core import (
 
 __all__ = [
     "CoulombChargeKernel",
+    "CoulombFieldKernel",
     "DipoleDipoleKernel",
-    "DipoleFieldGradientKernel",
-    "DipoleZeroModeContext",
+    "CoulombFieldGradientKernel",
+    "CoulombFieldZeroModeContext",
     "GridShape",
     "PeriodicCell",
     "PreparedEwald",

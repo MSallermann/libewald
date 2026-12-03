@@ -1,8 +1,8 @@
 #pragma once
 
 /**
- * @file dipole_field.hpp
- * @brief Ewald kernels for a dipole field and its Cartesian derivatives.
+ * @file coulomb_field.hpp
+ * @brief Ewald kernels for the Coulomb field and its Cartesian derivatives.
  */
 
 #include <array>
@@ -19,15 +19,16 @@
 namespace libewald
 {
 /**
- * @brief Boundary data for the conditionally convergent dipole field.
+ * @brief Boundary data for the conditionally convergent Coulomb field.
  *
- * The data is used by ``DipoleFieldKernel<0>``. Every spatial derivative of
+ * The data is used by ``CoulombFieldKernel<0>``. Every spatial derivative of
  * its uniform zero mode vanishes, so positive derivative orders use an empty
- * context instead.
+ * context instead. The same boundary field is used by the dipole--dipole
+ * kernel because it produces the field of a dipole distribution.
  */
-struct DipoleZeroModeContext
+struct CoulombFieldZeroModeContext
 {
-    Tensor<double, 3> total_dipole;  ///< Sum of all dipoles in the periodic cell.
+    Tensor<double, 3> total_dipole;  ///< Dipole moment of the source distribution.
     double            volume = 1.0;  ///< Positive periodic-cell volume.
     double            external_permittivity =
         std::numeric_limits<double>::infinity();  ///< Relative exterior permittivity.
@@ -274,30 +275,29 @@ void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
 }  // namespace detail
 
 /**
- * @brief Gaussian Ewald kernel for a dipole field and its derivatives.
+ * @brief Gaussian Ewald kernel for a charge field and its derivatives.
  * @tparam DerivativeOrder Number of spatial derivatives applied to the field.
  *
  * The kernel evaluates
  *
  * @f[
- *   T_{i a_1\ldots a_m j}(\mathbf r)
- *   = \partial_i\partial_{a_1}\cdots\partial_{a_m}\partial_j\frac{1}{r},
+ *   T_{a_0 a_1\ldots a_m}(\mathbf r)
+ *   = -\partial_{a_0}\partial_{a_1}\cdots\partial_{a_m}\frac{1}{r},
  *   \qquad m=\mathtt{DerivativeOrder}.
  * @f]
  *
- * The last operator index contracts with the dipole component ``j``. The
- * leading indices form the result, so order zero returns ``E_i``, order one
- * returns ``partial_a E_i``, and order two returns
- * ``partial_a partial_b E_i``. All result axes have compile-time extent three.
+ * The source is a scalar charge. The result is the electric field for order
+ * zero, its Cartesian gradient for order one, and higher spatial derivatives
+ * for higher orders. All result axes have compile-time extent three.
  *
  * Odd total derivative ranks have purely imaginary reciprocal operators. They
  * use ``SplitComplexOperator`` while even ranks retain the cheaper real-tensor
  * representation.
  */
 template <std::size_t DerivativeOrder>
-class DipoleFieldKernel
+class CoulombFieldKernel
 {
-    static constexpr std::size_t operator_rank = DerivativeOrder + 2;
+    static constexpr std::size_t operator_rank = DerivativeOrder + 1;
     using operator_tensor_type                 = detail::CartesianTensor<operator_rank>;
 
    public:
@@ -305,11 +305,11 @@ class DipoleFieldKernel
     static constexpr std::size_t derivative_order = DerivativeOrder;
     /// Three-dimensional displacement or reciprocal vector.
     using coordinate_type = Tensor<double, 3>;
-    /// Cartesian point dipole.
-    using source_type = Tensor<double, 3>;
+    /// Scalar point charge.
+    using source_type = Tensor<double>;
     /// Electric field tensor with rank ``DerivativeOrder + 1``.
     using result_type = detail::CartesianTensor<DerivativeOrder + 1>;
-    /// Short-range derivative operator with rank ``DerivativeOrder + 2``.
+    /// Short-range derivative operator with rank ``DerivativeOrder + 1``.
     using real_space_operator_type = operator_tensor_type;
     /// Real operator for even rank; split-complex operator for odd rank.
     using reciprocal_space_operator_type =
@@ -324,14 +324,14 @@ class DipoleFieldKernel
     };
     /// Boundary data for order zero and an empty context for higher orders.
     using zero_mode_context_type = std::conditional_t<DerivativeOrder == 0,
-                                                      DipoleZeroModeContext,
+                                                      CoulombFieldZeroModeContext,
                                                       derivative_zero_mode_context_type>;
 
     /**
-     * @brief Construct a dipole field kernel.
+     * @brief Construct a Coulomb field kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      */
-    explicit DipoleFieldKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
+    explicit CoulombFieldKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
 
     /// @brief Return the Gaussian splitting parameter.
     [[nodiscard]] double alpha() const noexcept { return alpha_; }
@@ -339,12 +339,17 @@ class DipoleFieldKernel
     /**
      * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
      * @param displacement Nonzero real-space displacement vector.
-     * @return Rank-``DerivativeOrder + 2`` short-range operator.
+     * @return Rank-``DerivativeOrder + 1`` short-range operator.
      */
     [[nodiscard]] real_space_operator_type real_space(
         const coordinate_type& displacement) const noexcept
     {
-        return detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
+        auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
+        for (std::size_t component = 0; component < result.size; ++component)
+        {
+            result.data()[component] = -result.data()[component];
+        }
+        return result;
     }
 
     /**
@@ -369,14 +374,14 @@ class DipoleFieldKernel
         if constexpr (operator_rank % 2 == 0)
         {
             reciprocal_space_operator_type result;
-            constexpr double               sign = phase == 0 ? 1.0 : -1.0;
+            constexpr double               sign = phase == 0 ? -1.0 : 1.0;
             detail::fill_reciprocal_derivative<operator_rank>(result, wavevector, sign * magnitude);
             return result;
         }
         else
         {
             reciprocal_space_operator_type result;
-            constexpr double               sign = phase == 1 ? 1.0 : -1.0;
+            constexpr double               sign = phase == 1 ? -1.0 : 1.0;
             detail::fill_reciprocal_derivative<operator_rank>(
                 result.imaginary, wavevector, sign * magnitude);
             return result;
@@ -389,7 +394,12 @@ class DipoleFieldKernel
      */
     [[nodiscard]] self_operator_type self() const noexcept
     {
-        return detail::long_range_derivative_at_origin<operator_rank>(alpha_);
+        auto result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
+        for (std::size_t component = 0; component < result.size; ++component)
+        {
+            result.data()[component] = -result.data()[component];
+        }
+        return result;
     }
 
     /**
@@ -424,11 +434,13 @@ class DipoleFieldKernel
     double alpha_;
 };
 
-/// Named order-one specialization returning the dipole field gradient.
-using DipoleFieldGradientKernel = DipoleFieldKernel<1>;
+static_assert(EwaldKernel<CoulombFieldKernel<0>>);
+static_assert(EwaldKernel<CoulombFieldKernel<1>>);
+static_assert(EwaldKernel<CoulombFieldKernel<2>>);
 
-static_assert(EwaldKernel<DipoleFieldKernel<0>>);
-static_assert(EwaldKernel<DipoleFieldKernel<1>>);
-static_assert(EwaldKernel<DipoleFieldKernel<2>>);
+/// Order-zero Coulomb field kernel.
+using CoulombField = CoulombFieldKernel<0>;
+/// Order-one Coulomb field gradient kernel.
+using CoulombFieldGradientKernel = CoulombFieldKernel<1>;
 
 }  // namespace libewald

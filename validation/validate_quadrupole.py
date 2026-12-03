@@ -41,7 +41,7 @@ def dipole_finite_difference(
             -source_left / step,
         ]
     )
-    zero_mode = libewald.DipoleZeroModeContext(
+    zero_mode = libewald.CoulombFieldZeroModeContext(
         total_dipole=np.sum(dipoles, axis=0),
         volume=cell.volume,
     )

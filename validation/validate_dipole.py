@@ -60,7 +60,7 @@ def main() -> None:
 
     positions = np.stack([observation, source_position])
     dipoles = np.stack([np.zeros(3), source_dipole])
-    zero_mode = libewald.DipoleZeroModeContext(
+    zero_mode = libewald.CoulombFieldZeroModeContext(
         total_dipole=np.sum(dipoles, axis=0),
         volume=cell.volume,
     )

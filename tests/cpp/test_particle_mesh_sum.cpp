@@ -3,7 +3,7 @@
 #include <cmath>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/kernels/coulomb.hpp>
-#include <libewald/kernels/dipole_field.hpp>
+#include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/particle_mesh_sum.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <numbers>
@@ -121,15 +121,13 @@ TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh
 TEST_CASE("Particle mesh accepts an independently replaceable interpolation policy",
           "[particle_mesh]")
 {
-    const auto                                cell = mesh_test_cell();
-    const libewald::DipoleFieldGradientKernel kernel(0.8);
-    const auto                                positions = grid_aligned_positions();
-    libewald::TensorField<double, 3>          dipoles(3);
-    dipoles(0, 0) = 1.0;
-    dipoles(0, 2) = -0.5;
-    dipoles(1, 1) = 0.75;
-    dipoles(2, 0) = -0.25;
-    dipoles(2, 2) = 1.5;
+    const auto                                 cell = mesh_test_cell();
+    const libewald::CoulombFieldGradientKernel kernel(0.8);
+    const auto                                 positions = grid_aligned_positions();
+    libewald::TensorField<double>              charges(3);
+    charges(0) = 1.0;
+    charges(1) = -0.5;
+    charges(2) = 0.75;
 
     constexpr double                 cutoff = 1.01;
     const libewald::ParticleMeshPlan plan(cell,
@@ -141,8 +139,8 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
                                           libewald::FftwBackend{},
                                           UnitWindowTrilinearInterpolation{});
 
-    const auto mesh   = libewald::particle_mesh_reciprocal_sum(plan, positions, dipoles);
-    const auto direct = libewald::reciprocal_space_sum(cell, kernel, positions, dipoles, cutoff);
+    const auto mesh   = libewald::particle_mesh_reciprocal_sum(plan, positions, charges);
+    const auto direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         for (std::size_t row = 0; row < 3; ++row)
