@@ -48,7 +48,11 @@ def write_plot(input_path: Path, output_path: Path) -> None:
         raise ValueError(f"benchmark CSV is empty: {input_path}")
 
     direct_rows = [row for row in rows if row["method"] == "direct"]
-    mesh_rows = [row for row in rows if row["method"] == "particle_mesh"]
+    mesh_rows = [
+        row
+        for row in rows
+        if row["method"] in {"particle_mesh", "particle_mesh_prepared"}
+    ]
     if not direct_rows or not mesh_rows:
         raise ValueError("benchmark CSV must contain direct and particle_mesh rows")
 
@@ -59,9 +63,17 @@ def write_plot(input_path: Path, output_path: Path) -> None:
         int(row["particles"]): float(row["median_seconds"]) for row in direct_rows
     }
     mesh = {
-        (int(row["mesh_size"]), int(row["spline_order"]), int(row["particles"])): row
+        (
+            row["method"],
+            int(row["mesh_size"]),
+            int(row["spline_order"]),
+            int(row["particles"]),
+        ): row
         for row in mesh_rows
     }
+    methods = [("particle_mesh", "-", "prepared")]
+    if any(row["method"] == "particle_mesh_prepared" for row in mesh_rows):
+        methods.append(("particle_mesh_prepared", "--", "prepared"))
 
     figure, axes = plt.subplots(
         2,
@@ -86,21 +98,26 @@ def write_plot(input_path: Path, output_path: Path) -> None:
             linewidth=1.5,
         )
         for color, order in zip(colors, spline_orders):
-            selected = [mesh[(mesh_size, order, count)] for count in particle_counts]
-            runtime_axis.plot(
-                particle_counts,
-                [float(row["median_seconds"]) for row in selected],
-                marker="o",
-                color=color,
-                label=f"order {order}",
-            )
-            speedup_axis.plot(
-                particle_counts,
-                [float(row["speedup_vs_direct"]) for row in selected],
-                marker="o",
-                color=color,
-                label=f"order {order}",
-            )
+            for method, linestyle, label in methods:
+                selected = [
+                    mesh[(method, mesh_size, order, count)] for count in particle_counts
+                ]
+                runtime_axis.plot(
+                    particle_counts,
+                    [float(row["median_seconds"]) for row in selected],
+                    marker="o",
+                    linestyle=linestyle,
+                    color=color,
+                    label=f"order {order} ({label})",
+                )
+                speedup_axis.plot(
+                    particle_counts,
+                    [float(row["speedup_vs_direct"]) for row in selected],
+                    marker="o",
+                    linestyle=linestyle,
+                    color=color,
+                    label=f"order {order} ({label})",
+                )
 
         runtime_axis.set_title(f"{mesh_size}³ mesh")
         runtime_axis.set_yscale("log")

@@ -2,9 +2,9 @@
  * @file benchmark_particle_mesh.cpp
  * @brief Steady-state direct and particle-mesh Ewald benchmark.
  *
- * Plans, workspaces, and result fields are prepared before timing starts.
- * This measures repeated C++ evaluations rather than the allocation and
- * Python binding overhead of the convenience APIs.
+ * Plans, workspaces, translations, and result fields are prepared before
+ * timing starts. This measures repeated C++ evaluations rather than setup
+ * work in the convenience APIs.
  */
 
 #include <algorithm>
@@ -421,18 +421,21 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell&           cell,
     Workspace                     workspace(plan, executor.concurrency());
     libewald::TensorField<double> result(positions.size());
     const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode{};
-    const auto                                                     timing = time_call(
+    const auto                                                     real_space_translations =
+        libewald::real_space_lattice_translations(cell, cutoffs.real_space);
+    const auto timing = time_call(
         [&]
         {
-            libewald::particle_mesh_ewald_sum_into(plan,
-                                                   cutoffs.real_space,
-                                                   positions,
-                                                   charges,
-                                                   result.view(),
-                                                   zero_mode,
-                                                   workspace,
-                                                   neighbors,
-                                                   executor);
+            libewald::particle_mesh_ewald_sum_into_with_translations(plan,
+                                                                     cutoffs.real_space,
+                                                                     real_space_translations,
+                                                                     positions,
+                                                                     charges,
+                                                                     result.view(),
+                                                                     zero_mode,
+                                                                     workspace,
+                                                                     neighbors,
+                                                                     executor);
         },
         warmups,
         repeats);

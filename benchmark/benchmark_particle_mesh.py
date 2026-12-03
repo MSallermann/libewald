@@ -1,10 +1,9 @@
 """Benchmark direct and particle-mesh Coulomb Ewald evaluations.
 
 Run from the repository root with ``python benchmark/benchmark_particle_mesh.py``.
-The timings include the Python convenience API's plan and workspace setup. This
-is an end-to-end baseline; the prepared C++ API should be benchmarked separately
-when measuring steady-state evaluations without setup costs. The script writes
-both a CSV table and a PNG summary plot.
+Both the direct and particle-mesh rows use prepared evaluators. Plans,
+workspaces, translations, and output arrays are created before timing starts.
+The script writes both a CSV table and a PNG summary plot.
 Each configuration builds a Verlet neighbor list before timing and passes it to
 both evaluation paths. The list construction is excluded from timed calls.
 """
@@ -16,26 +15,72 @@ import csv
 import os
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import libewald
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def parse_arguments() -> argparse.Namespace:
     """Read benchmark dimensions and timing controls."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--particle-counts", type=int, nargs="+", default=[32, 64, 128])
-    parser.add_argument("--mesh-sizes", type=int, nargs="+", default=[16, 24, 32])
-    parser.add_argument("--spline-orders", type=int, nargs="+", default=[2, 4, 6])
-    parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--warmups", type=int, default=1)
-    parser.add_argument("--seed", type=int, default=2026)
-    parser.add_argument("--cell-length", type=float, default=6.0)
-    parser.add_argument("--minimum-separation", type=float, default=0.4)
-    parser.add_argument("--alpha", type=float, default=0.7)
-    parser.add_argument("--real-cutoff", type=float, default=5.0)
-    parser.add_argument("--reciprocal-cutoff", type=float, default=3.5)
-    parser.add_argument("--neighbor-skin", type=float, default=0.5)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--particle-counts",
+        type=int,
+        nargs="+",
+        default=[32, 64, 128],
+        help="particle counts to benchmark",
+    )
+    parser.add_argument(
+        "--mesh-sizes",
+        type=int,
+        nargs="+",
+        default=[16, 24, 32],
+        help="cubic mesh sizes",
+    )
+    parser.add_argument(
+        "--spline-orders",
+        type=int,
+        nargs="+",
+        default=[2, 4, 6],
+        help="B-spline interpolation orders",
+    )
+    parser.add_argument("--repeats", type=int, default=3, help="timed evaluations per case")
+    parser.add_argument("--warmups", type=int, default=1, help="untimed evaluations per case")
+    parser.add_argument("--seed", type=int, default=2026, help="random configuration seed")
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=None,
+        help="OpenMP and FFTW threads; zero uses the runtime default",
+    )
+    parser.add_argument(
+        "--cell-length",
+        type=float,
+        default=6.0,
+        help="cell length at the smallest particle count",
+    )
+    parser.add_argument(
+        "--minimum-separation",
+        type=float,
+        default=0.4,
+        help="minimum periodic particle separation",
+    )
+    parser.add_argument("--alpha", type=float, default=0.7, help="Ewald splitting parameter")
+    parser.add_argument(
+        "--real-cutoff", type=float, default=5.0, help="real-space truncation radius"
+    )
+    parser.add_argument(
+        "--reciprocal-cutoff",
+        type=float,
+        default=3.5,
+        help="reciprocal-space truncation radius",
+    )
+    parser.add_argument(
+        "--neighbor-skin", type=float, default=0.5, help="Verlet neighbor-list skin"
+    )
     parser.add_argument(
         "--output",
         type=Path,
@@ -49,6 +94,8 @@ def parse_arguments() -> argparse.Namespace:
         help="PNG output path (defaults to the CSV path with a .png suffix)",
     )
     args = parser.parse_args()
+    import numpy as np
+
     if any(count < 2 for count in args.particle_counts):
         parser.error("particle counts must be at least 2")
     if any(size < 2 for size in args.mesh_sizes):
@@ -57,6 +104,8 @@ def parse_arguments() -> argparse.Namespace:
         parser.error("spline orders must be between 1 and 8")
     if args.repeats < 1 or args.warmups < 0:
         parser.error("repeats must be positive and warmups must be nonnegative")
+    if args.threads is not None and args.threads < 0:
+        parser.error("--threads must be nonnegative")
     for name in (
         "cell_length",
         "minimum_separation",
@@ -71,12 +120,16 @@ def parse_arguments() -> argparse.Namespace:
     args.mesh_sizes = sorted(set(args.mesh_sizes))
     args.spline_orders = sorted(set(args.spline_orders))
 
-    nyquist = np.pi * min(args.mesh_sizes) / args.cell_length
+    reference_count = min(args.particle_counts)
+    largest_cell_length = args.cell_length * (
+        max(args.particle_counts) / reference_count
+    ) ** (1.0 / 3.0)
+    nyquist = np.pi * min(args.mesh_sizes) / largest_cell_length
     if args.reciprocal_cutoff >= nyquist:
         parser.error(
             f"reciprocal cutoff must be below the smallest grid's Nyquist limit ({nyquist:g})"
         )
-    if args.reciprocal_cutoff < 2.0 * np.pi / args.cell_length:
+    if args.reciprocal_cutoff < 2.0 * np.pi / largest_cell_length:
         parser.error("reciprocal cutoff must include at least the first nonzero mode")
     return args
 
@@ -85,6 +138,8 @@ def make_configuration(
     count: int, seed: int, cell_length: float, minimum_separation: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """Generate one deterministic, neutral configuration for a particle count."""
+    import numpy as np
+
     rng = np.random.default_rng(seed + count)
     positions = np.empty((count, 3))
     for index in range(count):
@@ -107,6 +162,8 @@ def make_configuration(
 
 def time_call(function, warmups: int, repeats: int) -> tuple[float, float]:
     """Warm up one callable and return its median and minimum seconds."""
+    import numpy as np
+
     for _ in range(warmups):
         function()
     samples = []
@@ -119,6 +176,8 @@ def time_call(function, warmups: int, repeats: int) -> tuple[float, float]:
 
 def write_plot(rows: list[dict[str, object]], output: Path) -> None:
     """Write runtime and speedup panels grouped by mesh size."""
+    import numpy as np
+
     try:
         import matplotlib
 
@@ -133,21 +192,26 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
     particle_counts = sorted(
         {int(row["particles"]) for row in rows if row["method"] == "direct"}
     )
-    mesh_sizes = sorted(
-        {int(row["mesh_size"]) for row in rows if row["method"] == "particle_mesh"}
-    )
-    spline_orders = sorted(
-        {int(row["spline_order"]) for row in rows if row["method"] == "particle_mesh"}
-    )
+    mesh_rows = [
+        row
+        for row in rows
+        if row["method"] in {"particle_mesh", "particle_mesh_prepared"}
+    ]
+    mesh_sizes = sorted({int(row["mesh_size"]) for row in mesh_rows})
+    spline_orders = sorted({int(row["spline_order"]) for row in mesh_rows})
     direct = {
         int(row["particles"]): float(row["median_seconds"])
         for row in rows
         if row["method"] == "direct"
     }
     mesh = {
-        (int(row["mesh_size"]), int(row["spline_order"]), int(row["particles"])): row
-        for row in rows
-        if row["method"] == "particle_mesh"
+        (
+            row["method"],
+            int(row["mesh_size"]),
+            int(row["spline_order"]),
+            int(row["particles"]),
+        ): row
+        for row in mesh_rows
     }
 
     figure, axes = plt.subplots(
@@ -174,21 +238,28 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
             linewidth=1.5,
         )
         for color, order in zip(colors, spline_orders):
-            mesh_rows = [mesh[(mesh_size, order, count)] for count in particle_counts]
-            runtime_axis.plot(
-                particle_counts,
-                [float(row["median_seconds"]) for row in mesh_rows],
-                marker="o",
-                color=color,
-                label=f"order {order}",
-            )
-            speedup_axis.plot(
-                particle_counts,
-                [float(row["speedup_vs_direct"]) for row in mesh_rows],
-                marker="o",
-                color=color,
-                label=f"order {order}",
-            )
+            for method, linestyle, label in (
+                ("particle_mesh", "-", "prepared"),
+            ):
+                selected = [
+                    mesh[(method, mesh_size, order, count)] for count in particle_counts
+                ]
+                runtime_axis.plot(
+                    particle_counts,
+                    [float(row["median_seconds"]) for row in selected],
+                    marker="o",
+                    linestyle=linestyle,
+                    color=color,
+                    label=f"order {order} ({label})",
+                )
+                speedup_axis.plot(
+                    particle_counts,
+                    [float(row["speedup_vs_direct"]) for row in selected],
+                    marker="o",
+                    linestyle=linestyle,
+                    color=color,
+                    label=f"order {order} ({label})",
+                )
 
         runtime_axis.set_title(f"{mesh_size}³ mesh")
         runtime_axis.set_yscale("log")
@@ -212,10 +283,22 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
 def main() -> None:
     """Run the direct-versus-mesh timing sweep and write CSV rows and a plot."""
     args = parse_arguments()
-    cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
+    import libewald
+    import numpy as np
+
     kernel = libewald.CoulombPotentialKernel(args.alpha)
     rows: list[dict[str, object]] = []
-    thread_count = os.environ.get("OMP_NUM_THREADS", "runtime default")
+    reference_count = min(args.particle_counts)
+    environment_threads = os.environ.get("OMP_NUM_THREADS")
+    if args.threads is not None:
+        threads = args.threads
+        thread_count = str(threads) if threads else "runtime default"
+    else:
+        thread_count = environment_threads or "runtime default"
+        threads = int(environment_threads) if environment_threads is not None else 0
+    # FFTW expects a positive plan thread count; zero means one FFTW thread
+    # while OpenMPExecutor(0) uses the runtime maximum.
+    fft_threads = threads if threads else 1
 
     print(
         " method       particles  mesh  order   median [s]    minimum [s]  "
@@ -223,8 +306,10 @@ def main() -> None:
         flush=True,
     )
     for count in args.particle_counts:
+        cell_length = args.cell_length * (count / reference_count) ** (1.0 / 3.0)
+        cell = libewald.PeriodicCell(np.eye(3) * cell_length)
         positions, charges = make_configuration(
-            count, args.seed, args.cell_length, args.minimum_separation
+            count, args.seed, cell_length, args.minimum_separation
         )
         neighbors = libewald.VerletNeighborList()
         neighbors.rebuild(
@@ -232,16 +317,24 @@ def main() -> None:
             positions,
             cutoff=args.real_cutoff,
             skin=args.neighbor_skin,
+            threads=threads,
         )
 
+        prepared_direct = libewald.PreparedEwald(
+            cell,
+            kernel,
+            args.real_cutoff,
+            args.reciprocal_cutoff,
+            particle_capacity=count,
+            threads=threads,
+        )
+        direct_output = np.empty(count, dtype=np.float64)
+
         def direct() -> None:
-            libewald.ewald_sum(
-                cell,
-                kernel,
+            prepared_direct.evaluate(
                 positions,
                 charges,
-                args.real_cutoff,
-                args.reciprocal_cutoff,
+                direct_output,
                 neighbor_list=neighbors,
             )
 
@@ -254,6 +347,7 @@ def main() -> None:
             "median_seconds": direct_median,
             "minimum_seconds": direct_minimum,
             "speedup_vs_direct": 1.0,
+            "cell_length": cell_length,
         }
         rows.append(direct_row)
         print(
@@ -266,16 +360,23 @@ def main() -> None:
             grid = libewald.GridShape(size, size, size)
             for order in args.spline_orders:
 
+                prepared = libewald.PreparedParticleMesh(
+                    cell,
+                    kernel,
+                    args.real_cutoff,
+                    args.reciprocal_cutoff,
+                    grid,
+                    spline_order=order,
+                    fft_threads=fft_threads,
+                    threads=threads,
+                )
+                prepared_output = np.empty(count, dtype=np.float64)
+
                 def particle_mesh() -> None:
-                    libewald.particle_mesh_ewald_sum(
-                        cell,
-                        kernel,
+                    prepared.evaluate(
                         positions,
                         charges,
-                        args.real_cutoff,
-                        args.reciprocal_cutoff,
-                        grid,
-                        spline_order=order,
+                        prepared_output,
                         neighbor_list=neighbors,
                     )
 
@@ -290,6 +391,7 @@ def main() -> None:
                         "median_seconds": median,
                         "minimum_seconds": minimum,
                         "speedup_vs_direct": speedup,
+                        "cell_length": cell_length,
                     }
                 )
                 print(
@@ -327,7 +429,7 @@ def main() -> None:
                 {
                     **row,
                     "seed": args.seed,
-                    "cell_length": args.cell_length,
+                    "cell_length": row.get("cell_length", args.cell_length),
                     "alpha": args.alpha,
                     "real_cutoff": args.real_cutoff,
                     "reciprocal_cutoff": args.reciprocal_cutoff,
