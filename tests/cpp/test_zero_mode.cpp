@@ -10,7 +10,8 @@ TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]"
     const libewald::CoulombPotentialKernel                         kernel(0.7);
     const libewald::CoulombPotentialKernel::zero_mode_context_type context;
 
-    const auto contribution = libewald::zero_mode(kernel, context, 3);
+    libewald::TensorField<double> contribution(3);
+    libewald::zero_mode_into(kernel, context, contribution.view(), libewald::SerialExecutor{});
     REQUIRE(contribution.size() == 3);
     for (std::size_t particle = 0; particle < contribution.size(); ++particle)
     {
@@ -28,8 +29,9 @@ TEST_CASE("Dipole zero mode is a uniform boundary-dependent field", "[zero_mode]
     context.volume                = 7.0;
     context.external_permittivity = 1.0;
 
-    const auto   contribution = libewald::zero_mode(kernel, context, 2);
-    const double prefactor    = -4.0 * std::numbers::pi / (3.0 * context.volume);
+    libewald::TensorField<double, 3> contribution(2);
+    libewald::zero_mode_into(kernel, context, contribution.view(), libewald::SerialExecutor{});
+    const double prefactor = -4.0 * std::numbers::pi / (3.0 * context.volume);
     for (std::size_t particle = 0; particle < contribution.size(); ++particle)
     {
         for (std::size_t component = 0; component < 3; ++component)
@@ -45,6 +47,7 @@ TEST_CASE("Zero mode can produce an empty result field", "[zero_mode]")
     const libewald::CoulombPotentialKernel                         kernel(0.7);
     const libewald::CoulombPotentialKernel::zero_mode_context_type context;
 
-    const auto contribution = libewald::zero_mode(kernel, context, 0);
+    libewald::TensorField<double> contribution;
+    libewald::zero_mode_into(kernel, context, contribution.view(), libewald::SerialExecutor{});
     REQUIRE(contribution.empty());
 }

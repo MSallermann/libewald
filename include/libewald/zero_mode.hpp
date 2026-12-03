@@ -7,6 +7,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <libewald/execution.hpp>
 #include <libewald/kernel.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
@@ -24,10 +25,11 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
 /**
  * @brief Evaluate and broadcast a kernel's reciprocal zero-mode contribution.
  * @tparam Kernel Analytical Ewald kernel with a tensor-valued result.
+ * @tparam Executor Loop executor used for the broadcast.
  * @param kernel Analytical kernel containing the zero-mode convention.
  * @param context Kernel-specific global information required by the zero mode.
- * @param particle_count Number of result tensors to produce.
- * @return Owning tensor field containing the same zero-mode result for every particle.
+ * @param results Caller-owned output field, one tensor per particle.
+ * @param executor Loop executor used to copy the uniform value.
  *
  * The reciprocal zero mode has no spatial phase and is therefore uniform. The
  * function evaluates ``kernel.zero_mode(context)`` once and copies that value
@@ -46,26 +48,33 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  * only nonzero reciprocal lattice vectors. This mechanical separation does not
  * imply that the zero mode is omitted from the complete Ewald sum.
  */
-template <detail::ZeroModeKernel Kernel>
-[[nodiscard]] auto zero_mode(const Kernel&                                  kernel,
-                             const typename Kernel::zero_mode_context_type& context,
-                             std::size_t                                    particle_count)
-    -> detail::field_for_tensor_t<typename Kernel::result_type>
+template <detail::ZeroModeKernel Kernel, ExecutionPolicy Executor>
+void zero_mode_into(const Kernel&                                                 kernel,
+                    const typename Kernel::zero_mode_context_type&                context,
+                    detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+                    const Executor&                                               executor)
 {
     using result_type = typename Kernel::result_type;
-    detail::field_for_tensor_t<result_type> results(particle_count);
-    const auto                              value = kernel.zero_mode(context);
-    const auto value_offsets = detail::logical_offsets<0, result_type::rank>(value);
-
-    for (std::size_t particle = 0; particle < particle_count; ++particle)
+    if (results.empty())
     {
-        auto result = results[particle];
-        for (std::size_t component = 0; component < result_type::size; ++component)
-        {
-            result.data()[component] = value.data()[value_offsets[component]];
-        }
+        return;
     }
-    return results;
+
+    const auto value          = kernel.zero_mode(context);
+    const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
+    const auto value_offsets  = detail::logical_offsets<0, result_type::rank>(value);
+
+    executor.for_each(
+        results.size(),
+        [&](std::size_t particle, std::size_t worker)
+        {
+            static_cast<void>(worker);
+            auto result = results[particle];
+            for (std::size_t component = 0; component < result_type::size; ++component)
+            {
+                result.data()[result_offsets[component]] = value.data()[value_offsets[component]];
+            }
+        });
 }
 
 }  // namespace libewald

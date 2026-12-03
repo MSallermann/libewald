@@ -115,8 +115,12 @@ TEST_CASE("Custom contractions cover reciprocal and self operators", "[kernel][c
         REQUIRE(custom_reciprocal(particle) == Catch::Approx(2.0 * reference_reciprocal(particle)));
     }
 
-    const auto reference_self = libewald::self_correction(reference_kernel, sources);
-    const auto custom_self    = libewald::self_correction(custom_kernel, sources);
+    libewald::TensorField<double> reference_self(sources.size());
+    libewald::TensorField<double> custom_self(sources.size());
+    libewald::self_correction_into(
+        reference_kernel, sources, reference_self.view(), libewald::SerialExecutor{});
+    libewald::self_correction_into(
+        custom_kernel, sources, custom_self.view(), libewald::SerialExecutor{});
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(custom_self(particle) == Catch::Approx(2.0 * reference_self(particle)));

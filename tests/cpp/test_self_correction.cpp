@@ -13,7 +13,8 @@ TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_corre
     charges(0) = 2.0;
     charges(1) = -3.0;
 
-    const auto   correction = libewald::self_correction(kernel, charges);
+    libewald::TensorField<double> correction(charges.size());
+    libewald::self_correction_into(kernel, charges, correction.view(), libewald::SerialExecutor{});
     const double self_value = 2.0 * alpha * std::numbers::inv_sqrtpi;
 
     REQUIRE(correction.size() == 2);
@@ -28,7 +29,9 @@ TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]
     double                            source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 2, {4, 1});
 
-    const auto   correction = libewald::self_correction(kernel, dipoles);
+    double                               correction_storage[8]{};
+    libewald::TensorFieldView<double, 3> correction(correction_storage, 2, {4, 1});
+    libewald::self_correction_into(kernel, dipoles, correction, libewald::SerialExecutor{});
     const double correction_prefactor =
         4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
     for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
@@ -46,6 +49,7 @@ TEST_CASE("Self correction preserves an empty field", "[self_correction]")
     const libewald::CoulombPotentialKernel kernel(0.7);
     const libewald::TensorField<double>    charges;
 
-    const auto correction = libewald::self_correction(kernel, charges);
+    libewald::TensorField<double> correction;
+    libewald::self_correction_into(kernel, charges, correction.view(), libewald::SerialExecutor{});
     REQUIRE(correction.empty());
 }
