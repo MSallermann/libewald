@@ -151,6 +151,7 @@ if(BUILD_TESTING)
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_observables.cpp
         tests/cpp/test_periodic_cell.cpp
+        tests/cpp/test_periodic_virial.cpp
         tests/cpp/test_particle_mesh_ewald_sum.cpp
         tests/cpp/test_particle_mesh_sum.cpp
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp

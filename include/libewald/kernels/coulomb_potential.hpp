@@ -93,6 +93,35 @@ class CoulombPotentialKernel
     }
 
     /**
+     * @brief Return the real-space pair virial operator.
+     *
+     * The returned tensor multiplies ``q_i * q_j`` and already includes the
+     * displacement factor from differentiating the pair energy with respect
+     * to a homogeneous cell strain.
+     */
+    [[nodiscard]] Tensor<double, 3, 3> real_space_virial(
+        const coordinate_type& displacement) const noexcept
+    {
+        const double radius_squared = squared_norm(displacement);
+        assert(radius_squared > 0.0);
+        const double radius       = std::sqrt(radius_squared);
+        const double radial_force = std::erfc(alpha_ * radius) / (radius_squared * radius) +
+                                    2.0 * alpha_ * std::numbers::inv_sqrtpi *
+                                        std::exp(-alpha_ * alpha_ * radius_squared) /
+                                        radius_squared;
+
+        Tensor<double, 3, 3> result;
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                result(row, column) = radial_force * displacement(row) * displacement(column);
+            }
+        }
+        return result;
+    }
+
+    /**
      * @brief Evaluate the Fourier-transformed long-range Coulomb operator.
      * @param wavevector Nonzero reciprocal-space vector.
      * @return Scalar reciprocal-space operator, without the cell-volume factor.
@@ -111,6 +140,37 @@ class CoulombPotentialKernel
     }
 
     /**
+     * @brief Return the reciprocal-space pair virial operator.
+     *
+     * This is the derivative of the ``1 / V`` weighted reciprocal energy mode
+     * with respect to a homogeneous strain, excluding the common ``1 / (2V)``
+     * structure-factor prefactor applied by the summation routine.
+     */
+    [[nodiscard]] Tensor<double, 3, 3> reciprocal_space_virial(
+        const coordinate_type& wavevector) const noexcept
+    {
+        const double wavevector_squared = squared_norm(wavevector);
+        assert(wavevector_squared > 0.0);
+        const double operator_value = 4.0 * std::numbers::pi *
+                                      std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
+                                      wavevector_squared;
+        const double radial_log_derivative =
+            -1.0 / (2.0 * alpha_ * alpha_) - 2.0 / wavevector_squared;
+
+        Tensor<double, 3, 3> result;
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                result(row, column) =
+                    (row == column ? operator_value : 0.0) +
+                    operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
+            }
+        }
+        return result;
+    }
+
+    /**
      * @brief Evaluate the smooth long-range kernel at zero displacement.
      * @return ``2 * alpha / sqrt(pi)`` for subtraction of charge self interaction.
      */
@@ -121,12 +181,23 @@ class CoulombPotentialKernel
         return result;
     }
 
+    /// @brief Return the cell derivative of the self-energy operator.
+    [[nodiscard]] Tensor<double, 3, 3> self_virial() const noexcept { return {}; }
+
     /**
      * @brief Return the omitted reciprocal zero-mode contribution.
      * @param context Empty context for the fixed-zero convention.
      * @return Zero scalar potential.
      */
     [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    {
+        static_cast<void>(context);
+        return {};
+    }
+
+    /// @brief Return the Coulomb zero-mode virial, which vanishes for this convention.
+    [[nodiscard]] Tensor<double, 3, 3> zero_mode_virial(
+        const zero_mode_context_type& context) const noexcept
     {
         static_cast<void>(context);
         return {};

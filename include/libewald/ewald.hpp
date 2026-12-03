@@ -12,6 +12,7 @@
 #include <libewald/particle_mesh_ewald_sum.hpp>
 #include <libewald/particle_mesh_field.hpp>
 #include <libewald/particle_mesh_sum.hpp>
+#include <libewald/periodic_virial.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>

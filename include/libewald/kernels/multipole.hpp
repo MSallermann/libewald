@@ -411,6 +411,123 @@ class MultipoleKernel
     }
 
     /**
+     * @brief Return one reciprocal-space operator for a cell-strain component.
+     *
+     * The returned operator is the derivative of the volume-weighted
+     * reciprocal operator,
+     * ``delta_ab K + k_a dK/dk_b``. This is the operator needed by the
+     * periodic virial because reciprocal vectors transform as
+     * ``k -> (I - epsilon^T) k`` under ``A -> (I + epsilon) A``.
+     *
+     * @param wavevector Nonzero reciprocal-space vector.
+     * @param row Row of the cell-strain component.
+     * @param column Column of the cell-strain component.
+     */
+    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_virial(
+        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
+    {
+        assert(row < 3);
+        assert(column < 3);
+        double wavevector_squared = 0.0;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            wavevector_squared += wavevector(axis) * wavevector(axis);
+        }
+        assert(wavevector_squared > 0.0);
+
+        const double          magnitude = 4.0 * std::numbers::pi *
+                                          std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
+                                          wavevector_squared;
+        constexpr std::size_t phase     = operator_rank % 4;
+        constexpr double      source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? 1.0
+                                                : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        constexpr double      derivative_sign = phase == 0 || phase == 1 ? 1.0 : -1.0;
+        const double          coefficient     = source_sign * derivative_sign * magnitude;
+        const double          radial_log_derivative =
+            -1.0 / (2.0 * alpha_ * alpha_) - 2.0 / wavevector_squared;
+
+        if constexpr (operator_rank % 2 == 0)
+        {
+            reciprocal_space_operator_type result;
+            for (std::size_t component = 0; component < result.size; ++component)
+            {
+                const auto indices = detail::cartesian_indices<operator_rank>(component);
+                double     product = 1.0;
+                for (const std::size_t axis : indices)
+                {
+                    product *= wavevector(axis);
+                }
+
+                double derivative_product = 0.0;
+                for (std::size_t differentiated = 0; differentiated < operator_rank;
+                     ++differentiated)
+                {
+                    if (indices[differentiated] != column)
+                    {
+                        continue;
+                    }
+                    double term = 1.0;
+                    for (std::size_t factor = 0; factor < operator_rank; ++factor)
+                    {
+                        if (factor != differentiated)
+                        {
+                            term *= wavevector(indices[factor]);
+                        }
+                    }
+                    derivative_product += term;
+                }
+
+                const double base = coefficient * product;
+                result.data()[component] =
+                    (row == column ? base : 0.0) +
+                    wavevector(row) * (base * radial_log_derivative * wavevector(column) +
+                                       coefficient * derivative_product);
+            }
+            return result;
+        }
+        else
+        {
+            reciprocal_space_operator_type result;
+            for (std::size_t component = 0; component < result.imaginary.size; ++component)
+            {
+                const auto indices = detail::cartesian_indices<operator_rank>(component);
+                double     product = 1.0;
+                for (const std::size_t axis : indices)
+                {
+                    product *= wavevector(axis);
+                }
+
+                double derivative_product = 0.0;
+                for (std::size_t differentiated = 0; differentiated < operator_rank;
+                     ++differentiated)
+                {
+                    if (indices[differentiated] != column)
+                    {
+                        continue;
+                    }
+                    double term = 1.0;
+                    for (std::size_t factor = 0; factor < operator_rank; ++factor)
+                    {
+                        if (factor != differentiated)
+                        {
+                            term *= wavevector(indices[factor]);
+                        }
+                    }
+                    derivative_product += term;
+                }
+
+                const double base = coefficient * product;
+                result.imaginary.data()[component] =
+                    (row == column ? base : 0.0) +
+                    wavevector(row) * (base * radial_log_derivative * wavevector(column) +
+                                       coefficient * derivative_product);
+            }
+            return result;
+        }
+    }
+
+    /**
      * @brief Evaluate the smooth long-range derivative at zero displacement.
      * @return Self operator; identically zero for odd total derivative rank.
      */
@@ -424,6 +541,9 @@ class MultipoleKernel
             result.data()[component] *= sign;
         return result;
     }
+
+    /// @brief Return the cell derivative of the self-energy operator.
+    [[nodiscard]] Tensor<double, 3, 3> self_virial() const noexcept { return {}; }
 
     /**
      * @brief Evaluate the reciprocal zero-mode contribution.
@@ -452,6 +572,40 @@ class MultipoleKernel
             static_cast<void>(context);
             return {};
         }
+    }
+
+    /**
+     * @brief Return the cell derivative of the boundary zero-mode energy.
+     * @param context Boundary data for the uniform field zero mode.
+     * @return Isotropic dipole-boundary virial, or zero when no field zero mode
+     * exists for this specialization.
+     */
+    [[nodiscard]] Tensor<double, 3, 3> zero_mode_virial(
+        const zero_mode_context_type& context) const noexcept
+    {
+        Tensor<double, 3, 3> result;
+        if constexpr (DerivativeOrder == 0 && MultipoleOrder == 1)
+        {
+            assert(context.volume > 0.0);
+            assert(context.external_permittivity >= 1.0);
+            double dipole_squared = 0.0;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                dipole_squared += context.total_dipole(axis) * context.total_dipole(axis);
+            }
+            const double zero_energy =
+                2.0 * std::numbers::pi * dipole_squared /
+                ((2.0 * context.external_permittivity + 1.0) * context.volume);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                result(axis, axis) = zero_energy;
+            }
+        }
+        else
+        {
+            static_cast<void>(context);
+        }
+        return result;
     }
 
    private:
