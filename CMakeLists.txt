@@ -123,7 +123,9 @@ if(BUILD_TESTING)
         tests/cpp/test_fft.cpp
         tests/cpp/test_kernel.cpp
         tests/cpp/test_lattice_vectors.cpp
+        tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_periodic_cell.cpp
+        tests/cpp/test_particle_mesh_ewald_sum.cpp
         tests/cpp/test_particle_mesh_sum.cpp
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
@@ -138,6 +140,7 @@ if(BUILD_TESTING)
     if(NOT LIBEWALD_ENABLE_FFTW)
         set_source_files_properties(
             tests/cpp/test_fft.cpp
+            tests/cpp/test_particle_mesh_ewald_sum.cpp
             tests/cpp/test_particle_mesh_sum.cpp
             PROPERTIES HEADER_FILE_ONLY TRUE)
     endif()

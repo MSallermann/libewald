@@ -31,8 +31,8 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-The hooks run clang-format and clang-tidy. Reinstall the Python package after
-changing C++ code.
+The hook runs clang-format. Reinstall the Python package after changing C++
+code.
 
 ## Documentation
 

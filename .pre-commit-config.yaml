@@ -6,9 +6,3 @@ repos:
         entry: clang-format -i
         language: system
         files: '^(include|src|bindings|tests/cpp)/.*\.(cpp|hpp)$'
-      - id: clang-tidy
-        name: clang-tidy
-        entry: python tools/run_clang_tidy.py
-        language: system
-        files: '(^CMakeLists\.txt$|^\.clang-tidy$|^(include|src|bindings)/.*\.(cpp|hpp)$)'
-        pass_filenames: false

@@ -14,6 +14,7 @@
 #include <libewald/tensor.hpp>
 #include <libewald/tensor_field.hpp>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -205,6 +206,21 @@ py::array_t<double> matrix_field_to_numpy(const libewald::TensorField<double, 3,
     return result;
 }
 
+py::array_t<double> result_field_to_numpy(const libewald::TensorField<double>& values)
+{
+    return scalar_field_to_numpy(values);
+}
+
+py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3>& values)
+{
+    return vector_field_to_numpy(values);
+}
+
+py::array_t<double> result_field_to_numpy(const libewald::TensorField<double, 3, 3>& values)
+{
+    return matrix_field_to_numpy(values);
+}
+
 template <class Kernel>
 py::array_t<double> scalar_ewald_sum_from_buffers(
     const libewald::PeriodicCell&                  cell,
@@ -238,6 +254,158 @@ py::array_t<double> scalar_ewald_sum_from_buffers(
     }
     return scalar_field_to_numpy(result);
 }
+
+#ifdef LIBEWALD_HAS_FFTW
+template <std::size_t Order = 1, class Kernel, class PositionField, class SourceField>
+auto particle_mesh_ewald_sum_with_spline_order(
+    const libewald::PeriodicCell&                  cell,
+    const Kernel&                                  kernel,
+    const PositionField&                           positions,
+    const SourceField&                             sources,
+    libewald::EwaldCutoffs                         cutoffs,
+    libewald::GridShape                            grid,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    std::size_t spline_order) -> libewald::detail::field_for_tensor_t<typename Kernel::result_type>
+{
+    if (spline_order == Order)
+    {
+        return libewald::particle_mesh_ewald_sum(cell,
+                                                 kernel,
+                                                 positions,
+                                                 sources,
+                                                 cutoffs,
+                                                 grid,
+                                                 zero_mode_context,
+                                                 libewald::FftwBackend{},
+                                                 libewald::BSplineMeshInterpolation<Order>{});
+    }
+    if constexpr (Order < 8)
+    {
+        return particle_mesh_ewald_sum_with_spline_order<Order + 1>(
+            cell, kernel, positions, sources, cutoffs, grid, zero_mode_context, spline_order);
+    }
+    throw std::invalid_argument("spline_order must be between 1 and 8");
+}
+
+template <class Kernel, class SourceField>
+py::array_t<double> particle_mesh_ewald_sum_from_fields(
+    const libewald::PeriodicCell&                     cell,
+    const Kernel&                                     kernel,
+    const libewald::TensorFieldView<const double, 3>& positions,
+    const SourceField&                                sources,
+    double                                            real_space_cutoff,
+    double                                            reciprocal_space_cutoff,
+    libewald::GridShape                               grid,
+    const typename Kernel::zero_mode_context_type&    zero_mode_context,
+    std::size_t                                       spline_order)
+{
+    if (spline_order < 1 || spline_order > 8)
+    {
+        throw py::value_error("spline_order must be between 1 and 8");
+    }
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> result;
+    {
+        py::gil_scoped_release release;
+        result = particle_mesh_ewald_sum_with_spline_order(
+            cell,
+            kernel,
+            positions,
+            sources,
+            libewald::EwaldCutoffs{
+                .real_space       = real_space_cutoff,
+                .reciprocal_space = reciprocal_space_cutoff,
+            },
+            grid,
+            zero_mode_context,
+            spline_order);
+    }
+    return result_field_to_numpy(result);
+}
+
+template <class Kernel>
+py::array_t<double> scalar_particle_mesh_ewald_sum_from_buffers(
+    const libewald::PeriodicCell&                  cell,
+    const Kernel&                                  kernel,
+    const py::buffer&                              positions,
+    const py::buffer&                              sources,
+    double                                         real_space_cutoff,
+    double                                         reciprocal_space_cutoff,
+    libewald::GridShape                            grid,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    std::size_t                                    spline_order,
+    std::string_view                               source_argument_name)
+{
+    const auto position_buffer = checked_buffer(positions, "positions");
+    const auto source_buffer   = checked_buffer(sources, source_argument_name);
+    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+    const auto source_field    = scalar_field_from_buffer(source_buffer, source_argument_name);
+    return particle_mesh_ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               source_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               grid,
+                                               zero_mode_context,
+                                               spline_order);
+}
+
+template <class Kernel>
+py::array_t<double> vector_particle_mesh_ewald_sum_from_buffers(
+    const libewald::PeriodicCell&                  cell,
+    const Kernel&                                  kernel,
+    const py::buffer&                              positions,
+    const py::buffer&                              sources,
+    double                                         real_space_cutoff,
+    double                                         reciprocal_space_cutoff,
+    libewald::GridShape                            grid,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    std::size_t                                    spline_order,
+    std::string_view                               source_argument_name)
+{
+    const auto position_buffer = checked_buffer(positions, "positions");
+    const auto source_buffer   = checked_buffer(sources, source_argument_name);
+    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+    const auto source_field    = vector_field_from_buffer(source_buffer, source_argument_name);
+    return particle_mesh_ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               source_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               grid,
+                                               zero_mode_context,
+                                               spline_order);
+}
+
+template <class Kernel>
+py::array_t<double> matrix_particle_mesh_ewald_sum_from_buffers(
+    const libewald::PeriodicCell&                  cell,
+    const Kernel&                                  kernel,
+    const py::buffer&                              positions,
+    const py::buffer&                              sources,
+    double                                         real_space_cutoff,
+    double                                         reciprocal_space_cutoff,
+    libewald::GridShape                            grid,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    std::size_t                                    spline_order,
+    std::string_view                               source_argument_name)
+{
+    const auto position_buffer = checked_buffer(positions, "positions");
+    const auto source_buffer   = checked_buffer(sources, source_argument_name);
+    const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
+    const auto source_field    = matrix_field_from_buffer(source_buffer, source_argument_name);
+    return particle_mesh_ewald_sum_from_fields(cell,
+                                               kernel,
+                                               position_field,
+                                               source_field,
+                                               real_space_cutoff,
+                                               reciprocal_space_cutoff,
+                                               grid,
+                                               zero_mode_context,
+                                               spline_order);
+}
+#endif
 
 void validate_alpha(double alpha)
 {
@@ -313,6 +481,23 @@ The columns of ``lattice`` are the real-space lattice vectors.
                     cell.cartesian_to_fractional(vector_from_buffer(cartesian, "cartesian")));
             },
             py::arg("cartesian"));
+
+    py::class_<libewald::GridShape>(
+        module, "GridShape", "Number of particle-mesh points along each cell axis.")
+        .def(py::init(
+                 [](std::size_t x, std::size_t y, std::size_t z)
+                 {
+                     const libewald::GridShape shape{.x = x, .y = y, .z = z};
+                     static_cast<void>(shape.point_count());
+                     return shape;
+                 }),
+             py::arg("x"),
+             py::arg("y"),
+             py::arg("z"))
+        .def_readonly("x", &libewald::GridShape::x)
+        .def_readonly("y", &libewald::GridShape::y)
+        .def_readonly("z", &libewald::GridShape::z)
+        .def_property_readonly("point_count", &libewald::GridShape::point_count);
 
     py::class_<libewald::CoulombChargeKernel>(
         module, "CoulombChargeKernel", "Gaussian Ewald splitting for scalar charges.")
@@ -609,4 +794,182 @@ The columns of ``lattice`` are the real-space lattice vectors.
         py::arg("real_space_cutoff"),
         py::arg("reciprocal_space_cutoff"),
         R"doc(Evaluate the complete quadrupole Ewald sum and return shape ``(N, 3, 3)``.)doc");
+
+#ifdef LIBEWALD_HAS_FFTW
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const libewald::PeriodicCell&        cell,
+           const libewald::CoulombChargeKernel& kernel,
+           const py::buffer&                    positions,
+           const py::buffer&                    charges,
+           double                               real_space_cutoff,
+           double                               reciprocal_space_cutoff,
+           libewald::GridShape                  grid,
+           std::size_t                          spline_order)
+        {
+            const libewald::CoulombChargeKernel::zero_mode_context_type zero_mode_context;
+            return scalar_particle_mesh_ewald_sum_from_buffers(cell,
+                                                               kernel,
+                                                               positions,
+                                                               charges,
+                                                               real_space_cutoff,
+                                                               reciprocal_space_cutoff,
+                                                               grid,
+                                                               zero_mode_context,
+                                                               spline_order,
+                                                               "charges");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("charges"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("grid"),
+        py::arg("spline_order") = 4,
+        R"doc(Evaluate the complete Coulomb particle-mesh Ewald sum with B-spline interpolation.)doc");
+
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const libewald::PeriodicCell&       cell,
+           const libewald::YukawaChargeKernel& kernel,
+           const py::buffer&                   positions,
+           const py::buffer&                   charges,
+           double                              real_space_cutoff,
+           double                              reciprocal_space_cutoff,
+           libewald::GridShape                 grid,
+           const YukawaZeroModeContext&        zero_mode_context,
+           std::size_t                         spline_order)
+        {
+            return scalar_particle_mesh_ewald_sum_from_buffers(cell,
+                                                               kernel,
+                                                               positions,
+                                                               charges,
+                                                               real_space_cutoff,
+                                                               reciprocal_space_cutoff,
+                                                               grid,
+                                                               zero_mode_context,
+                                                               spline_order,
+                                                               "charges");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("charges"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("grid"),
+        py::arg("zero_mode_context"),
+        py::arg("spline_order") = 4,
+        R"doc(Evaluate the complete Yukawa particle-mesh Ewald sum with B-spline interpolation.)doc");
+
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const libewald::PeriodicCell&       cell,
+           const libewald::DipoleDipoleKernel& kernel,
+           const py::buffer&                   positions,
+           const py::buffer&                   dipoles,
+           double                              real_space_cutoff,
+           double                              reciprocal_space_cutoff,
+           libewald::GridShape                 grid,
+           const DipoleZeroModeContext&        zero_mode_context,
+           std::size_t                         spline_order)
+        {
+            return vector_particle_mesh_ewald_sum_from_buffers(cell,
+                                                               kernel,
+                                                               positions,
+                                                               dipoles,
+                                                               real_space_cutoff,
+                                                               reciprocal_space_cutoff,
+                                                               grid,
+                                                               zero_mode_context,
+                                                               spline_order,
+                                                               "dipoles");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("dipoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("grid"),
+        py::arg("zero_mode_context"),
+        py::arg("spline_order") = 4,
+        R"doc(Evaluate the complete dipole particle-mesh Ewald sum with B-spline interpolation.)doc");
+
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const libewald::PeriodicCell&              cell,
+           const libewald::DipoleFieldGradientKernel& kernel,
+           const py::buffer&                          positions,
+           const py::buffer&                          dipoles,
+           double                                     real_space_cutoff,
+           double                                     reciprocal_space_cutoff,
+           libewald::GridShape                        grid,
+           std::size_t                                spline_order)
+        {
+            const libewald::DipoleFieldGradientKernel::zero_mode_context_type zero_mode_context;
+            return vector_particle_mesh_ewald_sum_from_buffers(cell,
+                                                               kernel,
+                                                               positions,
+                                                               dipoles,
+                                                               real_space_cutoff,
+                                                               reciprocal_space_cutoff,
+                                                               grid,
+                                                               zero_mode_context,
+                                                               spline_order,
+                                                               "dipoles");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("dipoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("grid"),
+        py::arg("spline_order") = 4,
+        R"doc(Evaluate a dipole field gradient with particle-mesh Ewald and B-spline interpolation.)doc");
+
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const libewald::PeriodicCell&               cell,
+           const libewald::QuadrupoleQuadrupoleKernel& kernel,
+           const py::buffer&                           positions,
+           const py::buffer&                           quadrupoles,
+           double                                      real_space_cutoff,
+           double                                      reciprocal_space_cutoff,
+           libewald::GridShape                         grid,
+           std::size_t                                 spline_order)
+        {
+            const libewald::QuadrupoleQuadrupoleKernel::zero_mode_context_type zero_mode_context;
+            return matrix_particle_mesh_ewald_sum_from_buffers(cell,
+                                                               kernel,
+                                                               positions,
+                                                               quadrupoles,
+                                                               real_space_cutoff,
+                                                               reciprocal_space_cutoff,
+                                                               grid,
+                                                               zero_mode_context,
+                                                               spline_order,
+                                                               "quadrupoles");
+        },
+        py::arg("cell"),
+        py::arg("kernel"),
+        py::arg("positions"),
+        py::arg("quadrupoles"),
+        py::arg("real_space_cutoff"),
+        py::arg("reciprocal_space_cutoff"),
+        py::arg("grid"),
+        py::arg("spline_order") = 4,
+        R"doc(Evaluate the complete quadrupole particle-mesh Ewald sum with B-spline interpolation.)doc");
+#else
+    module.def(
+        "particle_mesh_ewald_sum",
+        [](const py::args&, const py::kwargs&)
+        {
+            throw std::runtime_error(
+                "particle_mesh_ewald_sum requires a libewald build with FFTW enabled");
+        },
+        R"doc(Raise an error because this libewald build has no FFT backend.)doc");
+#endif
 }

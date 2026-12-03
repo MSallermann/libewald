@@ -63,7 +63,9 @@ template <class Kernel,
           TensorFieldArgument PositionField,
           TensorFieldArgument SourceField,
           ExecutionPolicy     Executor>
-void accumulate_real_space(const EwaldPlan<Kernel>&                              plan,
+void accumulate_real_space(const PeriodicCell&                                   cell,
+                           const Kernel&                                         kernel,
+                           double                                                cutoff,
                            const PositionField&                                  positions,
                            const SourceField&                                    sources,
                            field_view_for_tensor_t<typename Kernel::result_type> results,
@@ -94,9 +96,9 @@ void accumulate_real_space(const EwaldPlan<Kernel>&                             
                 }
 
                 for_each_real_space_vector(
-                    plan.cell(),
+                    cell,
                     displacement,
-                    plan.real_space_cutoff(),
+                    cutoff,
                     [&](const auto& image)
                     {
                         if (target == source && is_zero_vector(image))
@@ -105,7 +107,7 @@ void accumulate_real_space(const EwaldPlan<Kernel>&                             
                         }
 
                         const auto contribution =
-                            contract(plan.kernel().real_space(image), sources[source]);
+                            contract(kernel.real_space(image), sources[source]);
                         for (std::size_t component = 0; component < result_type::size; ++component)
                         {
                             target_result.data()[result_offsets[component]] +=
@@ -290,7 +292,13 @@ void ewald_sum_into(const EwaldPlan<Kernel>&                                    
 
     using result_type = typename Kernel::result_type;
     detail::clear_results<result_type>(results, executor);
-    detail::accumulate_real_space(plan, positions, sources, results, executor);
+    detail::accumulate_real_space(plan.cell(),
+                                  plan.kernel(),
+                                  plan.real_space_cutoff(),
+                                  positions,
+                                  sources,
+                                  results,
+                                  executor);
     detail::accumulate_reciprocal_space(plan, positions, sources, results, workspace, executor);
     detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
 }

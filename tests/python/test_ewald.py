@@ -167,3 +167,151 @@ def test_quadrupole_ewald_sum_accepts_rank_two_sources():
     source = quadrupoles[0]
     expected = -coefficient * (np.eye(3) * np.trace(source) + source + source.T)
     np.testing.assert_allclose(result[0], expected)
+
+
+def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
+    alpha = 0.7
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.CoulombChargeKernel(alpha)
+    position_storage = np.zeros((2, 4))
+    position_storage[1, 0] = 2.0 * np.pi / 5.0
+    positions = position_storage[:, :3]
+    charge_storage = np.array([1.0, 99.0, -1.0, 99.0])
+    charges = charge_storage[::2]
+    grid = libewald.GridShape(5, 5, 5)
+
+    results = {}
+    for spline_order in range(1, 9):
+        results[spline_order] = libewald.particle_mesh_ewald_sum(
+            cell,
+            kernel,
+            positions,
+            charges,
+            real_space_cutoff=2.0,
+            reciprocal_space_cutoff=1.01,
+            grid=grid,
+            spline_order=spline_order,
+        )
+        assert results[spline_order].shape == (2,)
+        assert np.all(np.isfinite(results[spline_order]))
+
+    separation = 2.0 * np.pi / 5.0
+    real_pair = math.erfc(alpha * separation) / separation
+    reciprocal_operator = 4.0 * np.pi * np.exp(-1.0 / (4.0 * alpha**2))
+    direct_reciprocal = (
+        2.0
+        * reciprocal_operator
+        * (1.0 - np.cos(separation))
+        / cell.volume
+    )
+    self_value = 2.0 * alpha / np.sqrt(np.pi)
+    sinc = np.sin(np.pi / 5.0) / (np.pi / 5.0)
+
+    order_two_ratio = 1.0 / sinc**4
+    cubic_discrete_window = 2.0 / 3.0 + np.cos(2.0 * np.pi / 5.0) / 3.0
+    order_four_ratio = cubic_discrete_window**2 / sinc**8
+    for spline_order, ratio in ((2, order_two_ratio), (4, order_four_ratio)):
+        expected = -real_pair + ratio * direct_reciprocal - self_value
+        np.testing.assert_allclose(results[spline_order], [expected, -expected])
+
+    with pytest.raises(ValueError, match="spline_order"):
+        libewald.particle_mesh_ewald_sum(
+            cell,
+            kernel,
+            positions,
+            charges,
+            real_space_cutoff=2.0,
+            reciprocal_space_cutoff=1.01,
+            grid=grid,
+            spline_order=9,
+        )
+
+
+def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    grid = libewald.GridShape(3, 3, 3)
+    positions = np.array([[0.3, -0.2, 0.4]])
+    dipoles = np.array([[1.0, 2.0, -1.0]])
+    dipole_context = libewald.DipoleZeroModeContext(
+        total_dipole=dipoles.sum(axis=0),
+        volume=cell.volume,
+        external_permittivity=1.0,
+    )
+    dipole_kernel = libewald.DipoleDipoleKernel(0.8)
+
+    dipole_result = libewald.particle_mesh_ewald_sum(
+        cell,
+        dipole_kernel,
+        positions,
+        dipoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        grid=grid,
+        zero_mode_context=dipole_context,
+        spline_order=3,
+    )
+    dipole_reference = libewald.ewald_sum(
+        cell,
+        dipole_kernel,
+        positions,
+        dipoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        zero_mode_context=dipole_context,
+    )
+    np.testing.assert_allclose(dipole_result, dipole_reference)
+
+    field_gradient_kernel = libewald.DipoleFieldGradientKernel(0.8)
+    field_gradient = libewald.particle_mesh_ewald_sum(
+        cell,
+        field_gradient_kernel,
+        positions,
+        dipoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        grid=grid,
+        spline_order=5,
+    )
+    assert field_gradient.shape == (1, 3, 3)
+
+    quadrupoles = np.array(
+        [[[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]]
+    )
+    quadrupole_result = libewald.particle_mesh_ewald_sum(
+        cell,
+        libewald.QuadrupoleQuadrupoleKernel(0.8),
+        positions,
+        quadrupoles,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        grid=grid,
+        spline_order=6,
+    )
+    assert quadrupole_result.shape == (1, 3, 3)
+
+    charge = np.array([2.0])
+    yukawa_kernel = libewald.YukawaChargeKernel(0.8, 1.3)
+    yukawa_context = libewald.YukawaZeroModeContext(
+        total_charge=charge.sum(), volume=cell.volume
+    )
+    yukawa_result = libewald.particle_mesh_ewald_sum(
+        cell,
+        yukawa_kernel,
+        positions,
+        charge,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        grid=grid,
+        zero_mode_context=yukawa_context,
+        spline_order=7,
+    )
+    yukawa_reference = libewald.ewald_sum(
+        cell,
+        yukawa_kernel,
+        positions,
+        charge,
+        real_space_cutoff=0.5,
+        reciprocal_space_cutoff=0.5,
+        zero_mode_context=yukawa_context,
+    )
+    np.testing.assert_allclose(yukawa_result, yukawa_reference)

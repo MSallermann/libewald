@@ -5,12 +5,14 @@ from ._core import (
     DipoleDipoleKernel,
     DipoleFieldGradientKernel,
     DipoleZeroModeContext,
+    GridShape,
     PeriodicCell,
     QuadrupoleQuadrupoleKernel,
     YukawaChargeKernel,
     YukawaZeroModeContext,
     ewald_sum,
     hello,
+    particle_mesh_ewald_sum,
 )
 
 __all__ = [
@@ -18,10 +20,12 @@ __all__ = [
     "DipoleDipoleKernel",
     "DipoleFieldGradientKernel",
     "DipoleZeroModeContext",
+    "GridShape",
     "PeriodicCell",
     "QuadrupoleQuadrupoleKernel",
     "YukawaChargeKernel",
     "YukawaZeroModeContext",
     "ewald_sum",
     "hello",
+    "particle_mesh_ewald_sum",
 ]
