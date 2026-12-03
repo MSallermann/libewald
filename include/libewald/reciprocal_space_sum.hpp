@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/kernel.hpp>
+#include <libewald/kernel_contraction.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor_contraction.hpp>
@@ -22,20 +23,13 @@ namespace libewald
 {
 namespace detail
 {
-template <class Operator, class Source, class Result>
-concept RealReciprocalOperator =
-    TensorArgument<Operator> && requires(const Operator& tensor_operator, const Source& source) {
-        { contract(tensor_operator, source) } -> std::same_as<Result>;
-    };
+template <class Kernel, class Operator, class Source>
+concept RealReciprocalOperator = KernelOperatorContractible<Kernel, Operator, Source>;
 
-template <class Operator, class Source, class Result>
+template <class Kernel, class Operator, class Source>
 concept SplitComplexReciprocalOperator =
     SplitComplexOperatorType<Operator> &&
-    TensorArgument<split_complex_operator_component_t<Operator>> &&
-    requires(const split_complex_operator_component_t<Operator>& tensor_operator,
-             const Source&                                       source) {
-        { contract(tensor_operator, source) } -> std::same_as<Result>;
-    };
+    KernelOperatorContractible<Kernel, split_complex_operator_component_t<Operator>, Source>;
 
 /// @brief Kernel with a reciprocal operator applicable by tensor contraction.
 template <class Kernel>
@@ -46,47 +40,49 @@ concept ReciprocalSpaceSummationKernel =
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
     std::default_initializable<typename Kernel::source_type> &&
-    (RealReciprocalOperator<typename Kernel::reciprocal_space_operator_type,
-                            typename Kernel::source_type,
-                            typename Kernel::result_type> ||
-     SplitComplexReciprocalOperator<typename Kernel::reciprocal_space_operator_type,
-                                    typename Kernel::source_type,
-                                    typename Kernel::result_type>);
+    (RealReciprocalOperator<Kernel,
+                            typename Kernel::reciprocal_space_operator_type,
+                            typename Kernel::source_type> ||
+     SplitComplexReciprocalOperator<Kernel,
+                                    typename Kernel::reciprocal_space_operator_type,
+                                    typename Kernel::source_type>);
 
 /** @brief Apply a purely real reciprocal operator to a complex structure factor. */
-template <TensorArgument Operator, TensorArgument Source>
-[[nodiscard]] auto apply_reciprocal_operator(const Operator& tensor_operator,
+template <class Kernel, class Operator, TensorArgument Source>
+[[nodiscard]] auto apply_reciprocal_operator(const Kernel&   kernel,
+                                             const Operator& tensor_operator,
                                              const Source&   structure_real,
                                              const Source&   structure_imaginary)
 {
-    using result_type = decltype(contract(tensor_operator, structure_real));
+    using result_type = typename Kernel::result_type;
     return SplitComplexOperator<result_type>{
-        .real      = contract(tensor_operator, structure_real),
-        .imaginary = contract(tensor_operator, structure_imaginary),
+        .real      = contract_with_kernel(kernel, tensor_operator, structure_real),
+        .imaginary = contract_with_kernel(kernel, tensor_operator, structure_imaginary),
     };
 }
 
 /** @brief Apply a split-complex reciprocal operator to a complex structure factor. */
-template <SplitComplexOperatorType Operator, TensorArgument Source>
-[[nodiscard]] auto apply_reciprocal_operator(const Operator& tensor_operator,
+template <class Kernel, SplitComplexOperatorType Operator, TensorArgument Source>
+[[nodiscard]] auto apply_reciprocal_operator(const Kernel&   kernel,
+                                             const Operator& tensor_operator,
                                              const Source&   structure_real,
                                              const Source&   structure_imaginary)
 {
-    using operator_type  = std::remove_cvref_t<Operator>;
-    using component_type = split_complex_operator_component_t<Operator>;
-    using result_type = std::remove_cvref_t<decltype(contract(std::declval<const component_type&>(),
-                                                              std::declval<const Source&>()))>;
+    using operator_type = std::remove_cvref_t<Operator>;
+    using result_type   = typename Kernel::result_type;
     SplitComplexOperator<result_type> result;
 
     if constexpr (operator_type::has_real_part)
     {
-        result.real      = contract(tensor_operator.real, structure_real);
-        result.imaginary = contract(tensor_operator.real, structure_imaginary);
+        result.real      = contract_with_kernel(kernel, tensor_operator.real, structure_real);
+        result.imaginary = contract_with_kernel(kernel, tensor_operator.real, structure_imaginary);
     }
     if constexpr (operator_type::has_imaginary_part)
     {
-        const auto imaginary_imaginary = contract(tensor_operator.imaginary, structure_imaginary);
-        const auto imaginary_real      = contract(tensor_operator.imaginary, structure_real);
+        const auto imaginary_imaginary =
+            contract_with_kernel(kernel, tensor_operator.imaginary, structure_imaginary);
+        const auto imaginary_real =
+            contract_with_kernel(kernel, tensor_operator.imaginary, structure_real);
         for (std::size_t component = 0; component < result_type::size; ++component)
         {
             result.real.data()[component] -= imaginary_imaginary.data()[component];
@@ -231,8 +227,8 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
         }
 
         const auto tensor_operator = kernel.reciprocal_space(wavevector);
-        const auto mode =
-            detail::apply_reciprocal_operator(tensor_operator, structure_real, structure_imag);
+        const auto mode            = detail::apply_reciprocal_operator(
+            kernel, tensor_operator, structure_real, structure_imag);
         for (std::size_t target = 0; target < positions.size(); ++target)
         {
             auto target_result = results[target];

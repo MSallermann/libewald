@@ -1,0 +1,124 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <libewald/kernels/coulomb.hpp>
+#include <libewald/neighbor_list.hpp>
+#include <libewald/real_space_sum.hpp>
+#include <libewald/reciprocal_space_sum.hpp>
+#include <libewald/self_correction.hpp>
+#include <numbers>
+
+namespace
+{
+libewald::PeriodicCell cubic_cell(double side_length)
+{
+    libewald::PeriodicCell::matrix_type lattice;
+    lattice(0, 0) = side_length;
+    lattice(1, 1) = side_length;
+    lattice(2, 2) = side_length;
+    return libewald::PeriodicCell(lattice);
+}
+
+/**
+ * @brief Example kernel with a custom operator application.
+ *
+ * The analytical operators remain ordinary scalar tensors, but the kernel
+ * deliberately scales their application so the test can distinguish the
+ * customization from the generic tensor fallback.
+ */
+struct ScaledCoulombKernel
+{
+    using coordinate_type          = libewald::CoulombChargeKernel::coordinate_type;
+    using source_type              = libewald::CoulombChargeKernel::source_type;
+    using result_type              = libewald::CoulombChargeKernel::result_type;
+    using real_space_operator_type = libewald::CoulombChargeKernel::real_space_operator_type;
+    using reciprocal_space_operator_type =
+        libewald::CoulombChargeKernel::reciprocal_space_operator_type;
+    using self_operator_type     = libewald::CoulombChargeKernel::self_operator_type;
+    using zero_mode_context_type = libewald::CoulombChargeKernel::zero_mode_context_type;
+
+    explicit ScaledCoulombKernel(double alpha) noexcept : base(alpha) {}
+
+    [[nodiscard]] real_space_operator_type real_space(
+        const coordinate_type& displacement) const noexcept
+    {
+        return base.real_space(displacement);
+    }
+
+    [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
+        const coordinate_type& wavevector) const noexcept
+    {
+        return base.reciprocal_space(wavevector);
+    }
+
+    [[nodiscard]] self_operator_type self() const noexcept { return base.self(); }
+
+    [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    {
+        return base.zero_mode(context);
+    }
+
+    template <class Operator, class Source>
+    [[nodiscard]] result_type contract(const Operator& operator_value,
+                                       const Source&   source) const noexcept
+    {
+        result_type result;
+        result() = 2.0 * operator_value() * source();
+        return result;
+    }
+
+   private:
+    libewald::CoulombChargeKernel base;
+};
+
+}  // namespace
+
+static_assert(libewald::EwaldKernel<ScaledCoulombKernel>);
+static_assert(libewald::detail::RealSpaceSummationKernel<ScaledCoulombKernel>);
+static_assert(libewald::detail::ReciprocalSpaceSummationKernel<ScaledCoulombKernel>);
+static_assert(libewald::detail::SelfCorrectionKernel<ScaledCoulombKernel>);
+
+TEST_CASE("Ewald sums use a kernel's custom operator contraction", "[kernel][contraction]")
+{
+    const auto                       cell = cubic_cell(10.0);
+    const ScaledCoulombKernel        kernel(0.7);
+    libewald::TensorField<double, 3> positions(2);
+    positions(1, 0) = 1.0;
+    libewald::TensorField<double> sources(2);
+    sources(0) = 2.0;
+    sources(1) = -3.0;
+
+    const auto result = libewald::real_space_sum(
+        cell, kernel, positions, sources, 1.1, libewald::AllPairsNeighborList(positions.size()));
+    const auto screened_inverse_distance = std::erfc(0.7);
+    REQUIRE(result(0) == Catch::Approx(-6.0 * screened_inverse_distance));
+    REQUIRE(result(1) == Catch::Approx(4.0 * screened_inverse_distance));
+}
+
+TEST_CASE("Custom contractions cover reciprocal and self operators", "[kernel][contraction]")
+{
+    const auto                          cell = cubic_cell(2.0 * std::numbers::pi);
+    const libewald::CoulombChargeKernel reference_kernel(0.7);
+    const ScaledCoulombKernel           custom_kernel(0.7);
+    libewald::TensorField<double, 3>    positions(2);
+    positions(1, 0) = 0.5 * std::numbers::pi;
+    libewald::TensorField<double> sources(2);
+    sources(0) = 1.0;
+    sources(1) = 2.0;
+
+    const auto reference_reciprocal =
+        libewald::reciprocal_space_sum(cell, reference_kernel, positions, sources, 1.01);
+    const auto custom_reciprocal =
+        libewald::reciprocal_space_sum(cell, custom_kernel, positions, sources, 1.01);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(custom_reciprocal(particle) == Catch::Approx(2.0 * reference_reciprocal(particle)));
+    }
+
+    const auto reference_self = libewald::self_correction(reference_kernel, sources);
+    const auto custom_self    = libewald::self_correction(custom_kernel, sources);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        REQUIRE(custom_self(particle) == Catch::Approx(2.0 * reference_self(particle)));
+    }
+}

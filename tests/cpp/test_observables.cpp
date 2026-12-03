@@ -2,6 +2,39 @@
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/observables.hpp>
 
+namespace
+{
+
+struct CustomObservableKernel
+{
+    double energy(const libewald::Tensor<double, 3>&,
+                  const libewald::Tensor<double, 3>&,
+                  double scale) const noexcept
+    {
+        return 2.0 * scale;
+    }
+
+    libewald::Tensor<double, 3> force(const libewald::Tensor<double, 3>&,
+                                      const libewald::Tensor<double, 3, 3>&,
+                                      double scale) const noexcept
+    {
+        libewald::Tensor<double, 3> result;
+        result(0) = scale;
+        return result;
+    }
+
+    libewald::Tensor<double, 3> torque(const libewald::Tensor<double, 3>&,
+                                       const libewald::Tensor<double, 3>&,
+                                       double scale) const noexcept
+    {
+        libewald::Tensor<double, 3> result;
+        result(2) = -scale;
+        return result;
+    }
+};
+
+}  // namespace
+
 TEST_CASE("charge observables use the electric field convention", "[observables]")
 {
     libewald::Tensor<double, 3> field;
@@ -61,4 +94,18 @@ TEST_CASE("generic multipole torque rotates every tensor axis", "[observables]")
     REQUIRE(torque(0) == Catch::Approx(0.0));
     REQUIRE(torque(1) == Catch::Approx(0.0));
     REQUIRE(torque(2) == Catch::Approx(6.0));
+}
+
+TEST_CASE("observable helpers dispatch to kernel contractions", "[observables][kernel]")
+{
+    CustomObservableKernel         kernel;
+    libewald::Tensor<double, 3>    moment;
+    libewald::Tensor<double, 3>    field;
+    libewald::Tensor<double, 3, 3> gradient;
+
+    REQUIRE(libewald::kernel_energy(kernel, moment, field, 3.0) == Catch::Approx(6.0));
+    const auto force  = libewald::kernel_force(kernel, moment, gradient, 3.0);
+    const auto torque = libewald::kernel_torque(kernel, moment, field, 3.0);
+    REQUIRE(force(0) == Catch::Approx(3.0));
+    REQUIRE(torque(2) == Catch::Approx(-3.0));
 }

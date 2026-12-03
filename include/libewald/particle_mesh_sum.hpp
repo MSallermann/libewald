@@ -397,8 +397,10 @@ void particle_mesh_reciprocal_sum_into(
                 structure_imaginary.data()[component] = source_grid.imaginary(grid_index);
             }
 
-            const auto mode = detail::apply_reciprocal_operator(
-                plan.reciprocal_operator(point), structure_real, structure_imaginary);
+            const auto   mode  = detail::apply_reciprocal_operator(plan.kernel(),
+                                                                   plan.reciprocal_operator(point),
+                                                                   structure_real,
+                                                                   structure_imaginary);
             const double scale = inverse_volume * plan.reciprocal_correction(point);
             for (std::size_t component = 0; component < result_type::size; ++component)
             {

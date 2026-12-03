@@ -80,8 +80,10 @@ using split_complex_operator_component_t =
  *   using any global information required by the kernel.
  *
  * The operator types describe mappings from ``source_type`` to ``result_type``.
- * Their contraction remains outside this general concept; each summation
- * algorithm adds the requirements needed by its implementation. The zero mode
+ * Operators are applied through the generic tensor contraction by default.
+ * A kernel may provide a ``contract(operator, source)`` member to customize
+ * that application; see ``kernel_contraction.hpp``. Each summation algorithm
+ * adds the remaining requirements needed by its implementation. The zero mode
  * returns a fully evaluated ``result_type`` because it depends on global data
  * rather than on a single source value. For an integrable long-range kernel it
  * can be the ordinary finite term

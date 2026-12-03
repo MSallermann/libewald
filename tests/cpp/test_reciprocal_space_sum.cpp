@@ -125,9 +125,10 @@ TEST_CASE("Split-complex reciprocal operators apply both components", "[reciproc
     libewald::Tensor<double> structure_imaginary;
     structure_real()      = 5.0;
     structure_imaginary() = 7.0;
+    const ImaginaryDerivativeKernel kernel;
 
     const auto result = libewald::detail::apply_reciprocal_operator(
-        tensor_operator, structure_real, structure_imaginary);
+        kernel, tensor_operator, structure_real, structure_imaginary);
 
     REQUIRE(result.real() == -11.0);
     REQUIRE(result.imaginary() == 29.0);

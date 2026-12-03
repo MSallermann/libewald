@@ -113,7 +113,7 @@ void accumulate_real_space(const PeriodicCell&                                  
                         }
 
                         const auto contribution =
-                            contract(kernel.real_space(image), sources[source]);
+                            contract_with_kernel(kernel, kernel.real_space(image), sources[source]);
                         for (std::size_t component = 0; component < result_type::size; ++component)
                         {
                             target_result.data()[result_offsets[component]] +=
@@ -186,8 +186,8 @@ void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                       
             }
 
             const auto tensor_operator = plan.kernel().reciprocal_space(wavevector);
-            const auto mode =
-                apply_reciprocal_operator(tensor_operator, structure_real, structure_imag);
+            const auto mode            = apply_reciprocal_operator(
+                plan.kernel(), tensor_operator, structure_real, structure_imag);
             for (std::size_t target = 0; target < positions.size(); ++target)
             {
                 const double phase        = reciprocal_phase(wavevector, positions[target]);
@@ -243,8 +243,9 @@ void accumulate_self_and_zero(const Kernel&                                     
                       [&](std::size_t particle, std::size_t worker)
                       {
                           static_cast<void>(worker);
-                          const auto self_interaction = contract(self_operator, sources[particle]);
-                          auto       result           = results[particle];
+                          const auto self_interaction =
+                              contract_with_kernel(kernel, self_operator, sources[particle]);
+                          auto result = results[particle];
                           for (std::size_t component = 0; component < result_type::size;
                                ++component)
                           {

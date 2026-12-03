@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/kernel.hpp>
+#include <libewald/kernel_contraction.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -27,12 +28,10 @@ template <class Kernel>
 concept RealSpaceSummationKernel =
     EwaldKernel<Kernel> &&
     std::same_as<typename Kernel::coordinate_type, PeriodicCell::vector_type> &&
-    TensorArgument<typename Kernel::real_space_operator_type> &&
-    TensorArgument<typename Kernel::source_type> &&
-    requires(const typename Kernel::real_space_operator_type& tensor_operator,
-             const typename Kernel::source_type&              source) {
-        { contract(tensor_operator, source) } -> std::same_as<typename Kernel::result_type>;
-    };
+    TensorArgument<typename Kernel::result_type> &&
+    KernelOperatorContractible<Kernel,
+                               typename Kernel::real_space_operator_type,
+                               typename Kernel::source_type>;
 
 /// @brief Return whether a Cartesian vector is exactly the origin.
 inline bool is_zero_vector(const PeriodicCell::vector_type& vector) noexcept
@@ -125,7 +124,8 @@ template <RealSpaceSummationKernel Kernel,
                         return;
                     }
 
-                    const auto contribution = contract(kernel.real_space(image), sources[source]);
+                    const auto contribution =
+                        contract_with_kernel(kernel, kernel.real_space(image), sources[source]);
                     for (std::size_t component = 0; component < result_type::size; ++component)
                     {
                         target_result.data()[component] += contribution.data()[component];

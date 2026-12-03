@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/kernel.hpp>
+#include <libewald/kernel_contraction.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
 
@@ -19,12 +20,10 @@ namespace detail
 /// @brief Kernel whose self operator can be applied by tensor contraction.
 template <class Kernel>
 concept SelfCorrectionKernel =
-    EwaldKernel<Kernel> && TensorArgument<typename Kernel::self_operator_type> &&
-    TensorArgument<typename Kernel::source_type> && TensorArgument<typename Kernel::result_type> &&
-    requires(const typename Kernel::self_operator_type& tensor_operator,
-             const typename Kernel::source_type&        source) {
-        { contract(tensor_operator, source) } -> std::same_as<typename Kernel::result_type>;
-    };
+    EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type> &&
+    KernelOperatorContractible<Kernel,
+                               typename Kernel::self_operator_type,
+                               typename Kernel::source_type>;
 }  // namespace detail
 
 /**
@@ -57,8 +56,9 @@ template <detail::SelfCorrectionKernel Kernel, detail::TensorFieldArgument Sourc
 
     for (std::size_t particle = 0; particle < sources.size(); ++particle)
     {
-        const auto self_interaction = contract(self_operator, sources[particle]);
-        auto       correction       = results[particle];
+        const auto self_interaction =
+            detail::contract_with_kernel(kernel, self_operator, sources[particle]);
+        auto correction = results[particle];
         for (std::size_t component = 0; component < result_type::size; ++component)
         {
             correction.data()[component] = -self_interaction.data()[component];

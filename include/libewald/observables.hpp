@@ -266,4 +266,95 @@ template <detail::TensorArgument Moment, detail::TensorArgument Field>
     return multipole_torque(moment, field);
 }
 
+namespace detail
+{
+template <class Kernel, class Moment, class Field>
+concept HasKernelEnergy =
+    requires(const Kernel& kernel, const Moment& moment, const Field& field, double scale) {
+        { kernel.energy(moment, field, scale) } -> std::same_as<double>;
+    };
+
+template <class Kernel, class Moment, class Field>
+concept HasKernelForce = requires(
+    const Kernel& kernel, const Moment& moment, const Field& field_gradient, double scale) {
+    { kernel.force(moment, field_gradient, scale) } -> std::same_as<Tensor<double, 3>>;
+};
+
+template <class Kernel, class Moment, class Field>
+concept HasKernelTorque =
+    requires(const Kernel& kernel, const Moment& moment, const Field& field, double scale) {
+        { kernel.torque(moment, field, scale) } -> std::same_as<Tensor<double, 3>>;
+    };
+}  // namespace detail
+
+/**
+ * @brief Apply a kernel-specific energy contraction when one is provided.
+ *
+ * Kernels may define ``energy(moment, field, scale)`` for source
+ * representations whose interaction is not the default Cartesian multipole
+ * contraction. Otherwise this function delegates to ``multipole_energy``.
+ */
+template <class Kernel, detail::TensorArgument Moment, detail::TensorArgument Field>
+[[nodiscard]] double kernel_energy(const Kernel& kernel,
+                                   const Moment& moment,
+                                   const Field&  field,
+                                   double        scale = 1.0)
+{
+    if constexpr (detail::HasKernelEnergy<Kernel, Moment, Field>)
+    {
+        return kernel.energy(moment, field, scale);
+    }
+    else
+    {
+        static_cast<void>(kernel);
+        return multipole_energy(moment, field, scale);
+    }
+}
+
+/**
+ * @brief Apply a kernel-specific translational-force contraction when provided.
+ *
+ * Kernels may define ``force(moment, field_gradient, scale)``. The default is
+ * ``multipole_force`` for Cartesian moments.
+ */
+template <class Kernel, detail::TensorArgument Moment, detail::TensorArgument FieldGradient>
+[[nodiscard]] Tensor<double, 3> kernel_force(const Kernel&        kernel,
+                                             const Moment&        moment,
+                                             const FieldGradient& field_gradient,
+                                             double               scale = 1.0)
+{
+    if constexpr (detail::HasKernelForce<Kernel, Moment, FieldGradient>)
+    {
+        return kernel.force(moment, field_gradient, scale);
+    }
+    else
+    {
+        static_cast<void>(kernel);
+        return multipole_force(moment, field_gradient, scale);
+    }
+}
+
+/**
+ * @brief Apply a kernel-specific torque contraction when provided.
+ *
+ * Kernels may define ``torque(moment, field, scale)``. The default is
+ * ``multipole_torque`` for Cartesian moments.
+ */
+template <class Kernel, detail::TensorArgument Moment, detail::TensorArgument Field>
+[[nodiscard]] Tensor<double, 3> kernel_torque(const Kernel& kernel,
+                                              const Moment& moment,
+                                              const Field&  field,
+                                              double        scale = 1.0)
+{
+    if constexpr (detail::HasKernelTorque<Kernel, Moment, Field>)
+    {
+        return kernel.torque(moment, field, scale);
+    }
+    else
+    {
+        static_cast<void>(kernel);
+        return multipole_torque(moment, field, scale);
+    }
+}
+
 }  // namespace libewald

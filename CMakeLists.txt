@@ -139,9 +139,11 @@ if(BUILD_TESTING)
         tests/cpp/test_execution.cpp
         tests/cpp/test_fft.cpp
         tests/cpp/test_kernel.cpp
+        tests/cpp/test_kernel_contraction.cpp
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
+        tests/cpp/test_observables.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_particle_mesh_ewald_sum.cpp
         tests/cpp/test_particle_mesh_sum.cpp

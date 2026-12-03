@@ -4,6 +4,7 @@
 #include <libewald/execution.hpp>
 #include <libewald/fft.hpp>
 #include <libewald/grid.hpp>
+#include <libewald/kernel_contraction.hpp>
 #include <libewald/mesh_interpolation.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/observables.hpp>
