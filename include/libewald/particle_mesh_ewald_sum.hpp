@@ -26,6 +26,7 @@ namespace libewald
  * @tparam Executor Serial or parallel callback executor for non-mesh stages.
  * @param plan Prepared particle-mesh reciprocal plan.
  * @param real_space_cutoff Positive finite real-space truncation radius.
+ * @param real_space_translations Candidate periodic translations for the real-space cutoff.
  * @param positions Cartesian particle positions.
  * @param sources Tensor sources carried by the particles.
  * @param results Output field overwritten with the complete result.
@@ -43,8 +44,63 @@ namespace libewald
  *
  * The reciprocal mesh evaluation overwrites ``results`` first. The real-space,
  * self, and zero-mode terms are then accumulated into it. The FFT workspace
- * is not resized during the call; real-space lattice translations are built
- * once from the supplied cutoff and reused for all particle pairs.
+ * is not resized during the call. The supplied real-space translations are
+ * reused for all particle pairs, so callers can cache them across evaluations.
+ */
+// clang-format currently produces an unreadable constrained function signature.
+// clang-format off
+template <detail::EwaldSummationKernel Kernel,
+          HostFftBackend                FftBackend,
+          MeshInterpolation             Interpolation,
+          detail::TensorFieldArgument   PositionField,
+          detail::TensorFieldArgument   SourceField,
+          RealSpaceNeighborList         NeighborList,
+          ExecutionPolicy               Executor>
+    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
+             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
+void particle_mesh_ewald_sum_into_with_translations(
+    const ParticleMeshPlan<Kernel, FftBackend, Interpolation>&                    plan,
+    double                                                                        real_space_cutoff,
+    const std::vector<PeriodicCell::vector_type>&                                 real_space_translations,
+    const PositionField&                                                         positions,
+    const SourceField&                                                           sources,
+    detail::field_view_for_tensor_t<typename Kernel::result_type>                results,
+    const typename Kernel::zero_mode_context_type&                               zero_mode_context,
+    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>&                    workspace,
+    const NeighborList&                                                           neighbors,
+    const Executor&                                                              executor)
+// clang-format on
+{
+    detail::validate_cutoff(real_space_cutoff);
+    detail::validate_ewald_fields<Kernel>(positions, sources, results);
+    if (neighbors.particle_count() != positions.size())
+    {
+        throw std::invalid_argument("Neighbor-list and field particle counts must match");
+    }
+    if (!workspace.supports(plan, executor.concurrency()))
+    {
+        throw std::invalid_argument("Particle-mesh workspace does not match the plan");
+    }
+
+    particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace, executor);
+    detail::accumulate_real_space(plan.cell(),
+                                  plan.kernel(),
+                                  real_space_cutoff,
+                                  real_space_translations,
+                                  positions,
+                                  sources,
+                                  neighbors,
+                                  results,
+                                  executor);
+    detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
+}
+
+/**
+ * @brief Evaluate a complete particle-mesh Ewald sum into existing storage.
+ *
+ * This overload prepares the real-space translation candidates for the call.
+ * Repeated callers that already cache those translations should use
+ * ``particle_mesh_ewald_sum_into_with_translations`` instead.
  */
 // clang-format currently produces an unreadable constrained function signature.
 // clang-format off
@@ -69,30 +125,18 @@ void particle_mesh_ewald_sum_into(
     const Executor&                                                              executor)
 // clang-format on
 {
-    detail::validate_cutoff(real_space_cutoff);
-    detail::validate_ewald_fields<Kernel>(positions, sources, results);
-    if (neighbors.particle_count() != positions.size())
-    {
-        throw std::invalid_argument("Neighbor-list and field particle counts must match");
-    }
-    if (!workspace.supports(plan, executor.concurrency()))
-    {
-        throw std::invalid_argument("Particle-mesh workspace does not match the plan");
-    }
-
-    particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace, executor);
     const auto real_space_translations =
         real_space_lattice_translations(plan.cell(), real_space_cutoff);
-    detail::accumulate_real_space(plan.cell(),
-                                  plan.kernel(),
-                                  real_space_cutoff,
-                                  real_space_translations,
-                                  positions,
-                                  sources,
-                                  neighbors,
-                                  results,
-                                  executor);
-    detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
+    particle_mesh_ewald_sum_into_with_translations(plan,
+                                                   real_space_cutoff,
+                                                   real_space_translations,
+                                                   positions,
+                                                   sources,
+                                                   results,
+                                                   zero_mode_context,
+                                                   workspace,
+                                                   neighbors,
+                                                   executor);
 }
 
 /**

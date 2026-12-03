@@ -317,6 +317,79 @@ def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
         )
 
 
+def test_prepared_particle_mesh_reuses_output_and_updates_cell():
+    alpha = 0.7
+    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
+    kernel = libewald.CoulombPotentialKernel(alpha)
+    positions = np.array([[0.0, 0.0, 0.0], [2.0 * np.pi / 5.0, 0.0, 0.0]])
+    charges = np.array([1.0, -1.0])
+    grid = libewald.GridShape(5, 5, 5)
+    evaluator = libewald.PreparedParticleMesh(
+        cell,
+        kernel,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        grid=grid,
+        spline_order=2,
+        fft_threads=1,
+        threads=2,
+    )
+
+    output_storage = np.full((2, 2), np.nan)
+    output = output_storage[:, 0]
+    evaluator.evaluate(positions, charges, output)
+    reference = libewald.particle_mesh_ewald_sum(
+        cell,
+        kernel,
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        grid=grid,
+        spline_order=2,
+    )
+    np.testing.assert_allclose(output, reference)
+    assert np.isnan(output_storage[:, 1]).all()
+
+    updated_cell = libewald.PeriodicCell(np.eye(3) * (2.2 * np.pi))
+    evaluator.update_cell(updated_cell)
+    evaluator.evaluate(positions, charges, output)
+    updated_reference = libewald.particle_mesh_ewald_sum(
+        updated_cell,
+        kernel,
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        grid=grid,
+        spline_order=2,
+    )
+    np.testing.assert_allclose(output, updated_reference)
+
+    gradient_kernel = libewald.CoulombFieldGradientKernel(alpha)
+    gradient_evaluator = libewald.PreparedParticleMesh(
+        updated_cell,
+        gradient_kernel,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        grid=grid,
+        spline_order=2,
+    )
+    gradient_output = np.empty((2, 3, 3))
+    gradient_evaluator.evaluate(positions, charges, gradient_output)
+    gradient_reference = libewald.particle_mesh_ewald_sum(
+        updated_cell,
+        gradient_kernel,
+        positions,
+        charges,
+        real_space_cutoff=2.0,
+        reciprocal_space_cutoff=1.01,
+        grid=grid,
+        spline_order=2,
+    )
+    np.testing.assert_allclose(gradient_output, gradient_reference)
+
+
 def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
     grid = libewald.GridShape(3, 3, 3)
