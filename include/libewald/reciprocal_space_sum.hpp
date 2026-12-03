@@ -8,13 +8,17 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <libewald/ewald_workspace.hpp>
+#include <libewald/execution.hpp>
 #include <libewald/kernel.hpp>
 #include <libewald/kernel_contraction.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/periodic_cell.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
+#include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -241,6 +245,342 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
         }
     }
     return results;
+}
+
+}  // namespace libewald
+
+namespace libewald
+{
+/**
+ * @brief Prepared reciprocal operators for several related field channels.
+ *
+ * All channels share the cell, reciprocal cutoff, source type, structure
+ * factor, and particle phases. Their result tensors may have different shapes.
+ * This is useful when a field and its spatial derivative are needed together.
+ */
+template <detail::ReciprocalSpaceSummationKernel... Kernels>
+    requires(sizeof...(Kernels) > 1)
+class ReciprocalFieldPlan
+{
+    using kernel_tuple = std::tuple<Kernels...>;
+    using first_kernel = std::tuple_element_t<0, kernel_tuple>;
+
+    static_assert(
+        (std::same_as<typename first_kernel::source_type, typename Kernels::source_type> && ...),
+        "All reciprocal field channels must use the same source type");
+    static_assert(
+        (std::same_as<typename first_kernel::coordinate_type, typename Kernels::coordinate_type> &&
+         ...),
+        "All reciprocal field channels must use the same coordinate type");
+
+   public:
+    /** @brief Construct a plan with one kernel for each output channel. */
+    ReciprocalFieldPlan(PeriodicCell cell, double cutoff, Kernels... kernels)
+        : cell_(cell),
+          cutoff_(cutoff),
+          kernels_(std::move(kernels)...),
+          reciprocal_vectors_(reciprocal_space_vectors(cell_, cutoff_))
+    {
+    }
+
+    /** @brief Rebuild reciprocal vectors after changing the periodic cell. */
+    void update_cell(PeriodicCell cell)
+    {
+        auto vectors        = reciprocal_space_vectors(cell, cutoff_);
+        cell_               = std::move(cell);
+        reciprocal_vectors_ = std::move(vectors);
+    }
+
+    /// @brief Return the periodic cell.
+    [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
+    /// @brief Return the reciprocal cutoff.
+    [[nodiscard]] double cutoff() const noexcept { return cutoff_; }
+    /// @brief Return the prepared nonzero reciprocal vectors.
+    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& reciprocal_vectors() const noexcept
+    {
+        return reciprocal_vectors_;
+    }
+
+    /** @brief Return channel ``Index``'s analytical kernel. */
+    template <std::size_t Index>
+    [[nodiscard]] const auto& kernel() const noexcept
+    {
+        return std::get<Index>(kernels_);
+    }
+
+   private:
+    PeriodicCell                           cell_;
+    double                                 cutoff_;
+    kernel_tuple                           kernels_;
+    std::vector<PeriodicCell::vector_type> reciprocal_vectors_;
+};
+
+/** @brief Result views accepted by ``reciprocal_space_sum_into`` below. */
+template <class... Kernels>
+using ReciprocalFieldViews =
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...>;
+
+/**
+ * @brief Reusable scratch storage for a multi-channel reciprocal evaluation.
+ * @tparam Kernels Reciprocal field kernels in the associated plan.
+ *
+ * The phase arrays are private to each worker, avoiding synchronization while
+ * allowing the structure factor and target evaluation to reuse the same phase
+ * values. Each channel also owns worker-local partial result fields.
+ */
+template <detail::ReciprocalSpaceSummationKernel... Kernels>
+    requires(sizeof...(Kernels) > 1)
+class ReciprocalFieldWorkspace
+{
+    using workspace_tuple = std::tuple<EwaldWorkspace<Kernels>...>;
+    using first_kernel    = std::tuple_element_t<0, std::tuple<Kernels...>>;
+
+   public:
+    /// @brief Common source tensor type accepted by every channel.
+    using source_type = typename first_kernel::source_type;
+
+    /** @brief Prepare storage for the supplied particle and worker capacities. */
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    ReciprocalFieldWorkspace(std::size_t particle_capacity, std::size_t worker_capacity)
+        : partials_(EwaldWorkspace<Kernels>(particle_capacity, worker_capacity)...),
+          cosine_phases_(phase_storage_size(particle_capacity, worker_capacity)),
+          sine_phases_(phase_storage_size(particle_capacity, worker_capacity)),
+          particle_capacity_(particle_capacity),
+          worker_capacity_(worker_capacity)
+    {
+        if (worker_capacity == 0)
+        {
+            throw std::invalid_argument("Reciprocal field workspace requires a worker");
+        }
+    }
+
+    /// @brief Return whether an evaluation fits without allocation.
+    [[nodiscard]] bool supports(std::size_t particle_count, std::size_t worker_count) const noexcept
+    {
+        return particle_count <= particle_capacity_ && worker_count <= worker_capacity_ &&
+               std::apply([particle_count, worker_count](const auto&... workspace)
+                          { return (workspace.supports(particle_count, worker_count) && ...); },
+                          partials_);
+    }
+
+    /// @brief Borrow one channel's worker-local partial-result workspace.
+    template <std::size_t Index>
+    [[nodiscard]] auto& partial_workspace() noexcept
+    {
+        return std::get<Index>(partials_);
+    }
+
+    /// @brief Store one worker's cached phase for one particle.
+    [[nodiscard]] double& cosine_phase(std::size_t worker, std::size_t particle) noexcept
+    {
+        return cosine_phases_[worker * particle_capacity_ + particle];
+    }
+    /// @brief Store one worker's cached phase for one particle.
+    [[nodiscard]] double& sine_phase(std::size_t worker, std::size_t particle) noexcept
+    {
+        return sine_phases_[worker * particle_capacity_ + particle];
+    }
+    /// @brief Read one worker's cached cosine phase.
+    [[nodiscard]] double cosine_phase(std::size_t worker, std::size_t particle) const noexcept
+    {
+        return cosine_phases_[worker * particle_capacity_ + particle];
+    }
+    /// @brief Read one worker's cached sine phase.
+    [[nodiscard]] double sine_phase(std::size_t worker, std::size_t particle) const noexcept
+    {
+        return sine_phases_[worker * particle_capacity_ + particle];
+    }
+
+   private:
+    [[nodiscard]] static std::size_t phase_storage_size(std::size_t particle_capacity,
+                                                        std::size_t worker_capacity)
+    {
+        if (particle_capacity != 0 &&
+            worker_capacity > std::numeric_limits<std::size_t>::max() / particle_capacity)
+        {
+            throw std::length_error("Reciprocal phase storage exceeds size_t");
+        }
+        return particle_capacity * worker_capacity;
+    }
+
+    workspace_tuple     partials_;
+    std::vector<double> cosine_phases_;
+    std::vector<double> sine_phases_;
+    std::size_t         particle_capacity_ = 0;
+    std::size_t         worker_capacity_   = 0;
+};
+
+/**
+ * @brief Evaluate several reciprocal field channels while sharing Fourier work.
+ *
+ * The source structure factor and particle phases are computed once per mode.
+ * Each channel then applies its own reciprocal operator to the shared structure
+ * factor. The function performs no allocation when the workspace is prepared
+ * for the requested particle and worker counts.
+ */
+template <detail::ReciprocalSpaceSummationKernel... Kernels,
+          detail::TensorFieldArgument PositionField,
+          detail::TensorFieldArgument SourceField,
+          ExecutionPolicy             Executor>
+    requires(sizeof...(Kernels) > 1 &&
+             detail::field_matches_tensor<
+                 PositionField,
+                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::coordinate_type>() &&
+             detail::field_matches_tensor<
+                 SourceField,
+                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
+void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
+                               const PositionField&                   positions,
+                               const SourceField&                     sources,
+                               ReciprocalFieldViews<Kernels...>       results,
+                               ReciprocalFieldWorkspace<Kernels...>&  workspace,
+                               const Executor&                        executor)
+{
+    const std::size_t particle_count = positions.size();
+    if (sources.size() != particle_count)
+    {
+        throw std::invalid_argument("Position and source counts must match");
+    }
+    const std::size_t worker_count = executor.concurrency();
+    if (!workspace.supports(particle_count, worker_count))
+    {
+        throw std::invalid_argument("Reciprocal field workspace is too small");
+    }
+    const bool result_counts_match = [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    {
+        return ((std::get<Index>(results).size() == particle_count) && ...);
+    }(std::index_sequence_for<Kernels...>{});
+    if (!result_counts_match)
+    {
+        throw std::invalid_argument("Position, source, and result counts must match");
+    }
+    if (particle_count == 0)
+    {
+        return;
+    }
+
+    using source_type = typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type;
+    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(sources[0]);
+    const auto result_offsets = [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    {
+        return std::tuple{
+            detail::logical_offsets<0, Kernels::result_type::rank>(std::get<Index>(results)[0])...};
+    }(std::index_sequence_for<Kernels...>{});
+    const auto partial_offsets = [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    {
+        return std::tuple{detail::logical_offsets<0, Kernels::result_type::rank>(
+            workspace.template partial_workspace<Index>().partial_result(0, 0))...};
+    }(std::index_sequence_for<Kernels...>{});
+
+    // Clear every channel's worker-local accumulation fields.
+    executor.for_each(
+        worker_count * particle_count,
+        [&](std::size_t index, std::size_t worker)
+        {
+            static_cast<void>(worker);
+            const std::size_t partial_worker = index / particle_count;
+            const std::size_t particle       = index % particle_count;
+            [&]<std::size_t... Index>(std::index_sequence<Index...>)
+            {
+                (
+                    [&]
+                    {
+                        auto partial = workspace.template partial_workspace<Index>().partial_result(
+                            partial_worker, particle);
+                        for (std::size_t component = 0; component < Kernels::result_type::size;
+                             ++component)
+                        {
+                            partial.data()[std::get<Index>(partial_offsets)[component]] = 0.0;
+                        }
+                    }(),
+                    ...);
+            }(std::index_sequence_for<Kernels...>{});
+        });
+
+    const double inverse_volume = 1.0 / plan.cell().volume();
+    executor.for_each(
+        plan.reciprocal_vectors().size(),
+        [&](std::size_t wavevector_index, std::size_t worker)
+        {
+            const auto& wavevector = plan.reciprocal_vectors()[wavevector_index];
+            source_type structure_real;
+            source_type structure_imaginary;
+
+            for (std::size_t particle = 0; particle < particle_count; ++particle)
+            {
+                const double phase = detail::reciprocal_phase(wavevector, positions[particle]);
+                const double cosine_phase                = std::cos(phase);
+                const double sine_phase                  = std::sin(phase);
+                workspace.cosine_phase(worker, particle) = cosine_phase;
+                workspace.sine_phase(worker, particle)   = sine_phase;
+                const auto source                        = sources[particle];
+                for (std::size_t component = 0; component < source_type::size; ++component)
+                {
+                    const double source_value = source.data()[source_offsets[component]];
+                    structure_real.data()[component] += source_value * cosine_phase;
+                    structure_imaginary.data()[component] -= source_value * sine_phase;
+                }
+            }
+
+            [&]<std::size_t... Index>(std::index_sequence<Index...>)
+            {
+                (
+                    [&]
+                    {
+                        const auto mode = detail::apply_reciprocal_operator(
+                            plan.template kernel<Index>(),
+                            plan.template kernel<Index>().reciprocal_space(wavevector),
+                            structure_real,
+                            structure_imaginary);
+                        for (std::size_t target = 0; target < particle_count; ++target)
+                        {
+                            auto partial =
+                                workspace.template partial_workspace<Index>().partial_result(
+                                    worker, target);
+                            const double cosine_phase = workspace.cosine_phase(worker, target);
+                            const double sine_phase   = workspace.sine_phase(worker, target);
+                            for (std::size_t component = 0; component < Kernels::result_type::size;
+                                 ++component)
+                            {
+                                partial.data()[std::get<Index>(partial_offsets)[component]] +=
+                                    inverse_volume *
+                                    (mode.real.data()[component] * cosine_phase -
+                                     mode.imaginary.data()[component] * sine_phase);
+                            }
+                        }
+                    }(),
+                    ...);
+            }(std::index_sequence_for<Kernels...>{});
+        });
+
+    executor.for_each(
+        particle_count,
+        [&](std::size_t particle, std::size_t worker)
+        {
+            static_cast<void>(worker);
+            [&]<std::size_t... Index>(std::index_sequence<Index...>)
+            {
+                (
+                    [&]
+                    {
+                        auto result = std::get<Index>(results)[particle];
+                        for (std::size_t partial_worker = 0; partial_worker < worker_count;
+                             ++partial_worker)
+                        {
+                            const auto partial =
+                                workspace.template partial_workspace<Index>().partial_result(
+                                    partial_worker, particle);
+                            for (std::size_t component = 0; component < Kernels::result_type::size;
+                                 ++component)
+                            {
+                                result.data()[std::get<Index>(result_offsets)[component]] +=
+                                    partial.data()[std::get<Index>(partial_offsets)[component]];
+                            }
+                        }
+                    }(),
+                    ...);
+            }(std::index_sequence_for<Kernels...>{});
+        });
 }
 
 }  // namespace libewald

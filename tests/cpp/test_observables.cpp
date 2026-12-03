@@ -1,30 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/observables.hpp>
-
-namespace
-{
-
-struct CustomObservableKernel
-{
-    double energy(const libewald::Tensor<double, 3>&,
-                  const libewald::Tensor<double, 3>&,
-                  double scale) const noexcept
-    {
-        return 2.0 * scale;
-    }
-
-    libewald::Tensor<double, 3> force(const libewald::Tensor<double, 3>&,
-                                      const libewald::Tensor<double, 3, 3>&,
-                                      double scale) const noexcept
-    {
-        libewald::Tensor<double, 3> result;
-        result(0) = scale;
-        return result;
-    }
-};
-
-}  // namespace
+#include <libewald/multipole_observables.hpp>
 
 TEST_CASE("charge observables use the electric field convention", "[observables]")
 {
@@ -70,21 +46,9 @@ TEST_CASE("dipole observables provide energy, force, and source gradient", "[obs
     REQUIRE(force(2) == Catch::Approx(42.0));
 }
 
-TEST_CASE("observable helpers dispatch to kernel contractions", "[observables][kernel]")
-{
-    CustomObservableKernel         kernel;
-    libewald::Tensor<double, 3>    moment;
-    libewald::Tensor<double, 3>    field;
-    libewald::Tensor<double, 3, 3> gradient;
-
-    REQUIRE(libewald::kernel_energy(kernel, moment, field, 3.0) == Catch::Approx(6.0));
-    const auto force = libewald::kernel_force(kernel, moment, gradient, 3.0);
-    REQUIRE(force(0) == Catch::Approx(3.0));
-}
-
 TEST_CASE("observable evaluation writes caller-owned fields", "[observables]")
 {
-    const libewald::MultipoleKernel<1> kernel(0.8);
+    const libewald::MultipoleObservableContractions contractions;
 
     libewald::TensorField<double, 3> dipoles(1);
     dipoles(0, 0) = 1.0;
@@ -114,7 +78,7 @@ TEST_CASE("observable evaluation writes caller-owned fields", "[observables]")
         energies.view(), forces.view(), source_gradients.view()};
 
     libewald::evaluate_observables_into(
-        kernel, dipoles, fields, gradients, outputs, libewald::SerialExecutor{});
+        contractions, dipoles, fields, gradients, outputs, libewald::SerialExecutor{});
 
     REQUIRE(energies(0) == Catch::Approx(-8.0));
     REQUIRE(forces(0, 0) == Catch::Approx(30.0));

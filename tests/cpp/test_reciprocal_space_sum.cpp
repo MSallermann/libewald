@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/dipole_field.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
@@ -9,7 +10,6 @@
 
 namespace
 {
-
 libewald::PeriodicCell reciprocal_unit_cell()
 {
     libewald::PeriodicCell::matrix_type lattice;
@@ -147,4 +147,46 @@ TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[recipro
     libewald::TensorField<double, 3> empty_positions;
     REQUIRE_THROWS_AS(libewald::reciprocal_space_sum(cell, kernel, empty_positions, charges, 0.0),
                       std::invalid_argument);
+}
+
+TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_space_sum]")
+{
+    const auto cell      = reciprocal_unit_cell();
+    using FieldKernel    = libewald::CoulombFieldKernel<0>;
+    using GradientKernel = libewald::CoulombFieldKernel<1>;
+    const FieldKernel                field_kernel(0.7);
+    const GradientKernel             gradient_kernel(0.7);
+    libewald::TensorField<double, 3> positions(2);
+    positions(1, 0) = 0.5 * std::numbers::pi;
+    libewald::TensorField<double> charges(2);
+    charges(0) = 1.0;
+    charges(1) = 2.0;
+
+    const libewald::ReciprocalFieldPlan plan(cell, 1.01, field_kernel, gradient_kernel);
+    libewald::ReciprocalFieldWorkspace<FieldKernel, GradientKernel> workspace(positions.size(), 1);
+    libewald::TensorField<double, 3>                                field(positions.size());
+    libewald::TensorField<double, 3, 3>                             gradient(positions.size());
+    libewald::ReciprocalFieldViews<FieldKernel, GradientKernel>     results{field.view(),
+                                                                            gradient.view()};
+    libewald::reciprocal_space_sum_into(
+        plan, positions, charges, results, workspace, libewald::SerialExecutor{});
+
+    const auto field_reference =
+        libewald::reciprocal_space_sum(cell, field_kernel, positions, charges, 1.01);
+    const auto gradient_reference =
+        libewald::reciprocal_space_sum(cell, gradient_kernel, positions, charges, 1.01);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            REQUIRE(field(particle, axis) ==
+                    Catch::Approx(field_reference(particle, axis)).margin(1.0e-12));
+            for (std::size_t derivative = 0; derivative < 3; ++derivative)
+            {
+                REQUIRE(
+                    gradient(particle, axis, derivative) ==
+                    Catch::Approx(gradient_reference(particle, axis, derivative)).margin(1.0e-12));
+            }
+        }
+    }
 }

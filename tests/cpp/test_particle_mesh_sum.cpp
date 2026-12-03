@@ -4,6 +4,8 @@
 #include <libewald/backends/fftw.hpp>
 #include <libewald/kernels/coulomb_field.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/particle_mesh_ewald_sum.hpp>
+#include <libewald/particle_mesh_field.hpp>
 #include <libewald/particle_mesh_sum.hpp>
 #include <libewald/reciprocal_space_sum.hpp>
 #include <numbers>
@@ -215,4 +217,143 @@ TEST_CASE("Particle-mesh grid helper returns Nyquist-safe extents", "[particle_m
     const auto zero_mode_only = libewald::minimum_particle_mesh_grid(cell, 0.01);
     REQUIRE(zero_mode_only == (libewald::GridShape{.x = 2, .y = 2, .z = 2}));
     REQUIRE_THROWS_AS(libewald::minimum_particle_mesh_grid(cell, 0.0), std::invalid_argument);
+}
+
+TEST_CASE("Particle mesh shares one forward transform across field channels", "[particle_mesh]")
+{
+    const auto cell      = mesh_test_cell();
+    using FieldKernel    = libewald::CoulombFieldKernel<0>;
+    using GradientKernel = libewald::CoulombFieldKernel<1>;
+    const FieldKernel             field_kernel(0.7);
+    const GradientKernel          gradient_kernel(0.7);
+    const auto                    positions = grid_aligned_positions();
+    libewald::TensorField<double> charges(3);
+    charges(0)                                    = 1.0;
+    charges(1)                                    = -0.25;
+    charges(2)                                    = 0.75;
+    constexpr double                       cutoff = 1.01;
+    const libewald::ParticleMeshParameters parameters{
+        .grid                    = {.x = 5, .y = 5, .z = 5},
+        .reciprocal_space_cutoff = cutoff,
+    };
+    libewald::ParticleMeshFieldPlan      plan(cell,
+                                              parameters,
+                                              libewald::FftwBackend{},
+                                              libewald::TrilinearMeshInterpolation{},
+                                              field_kernel,
+                                              gradient_kernel);
+    libewald::ParticleMeshFieldWorkspace workspace(plan);
+    libewald::TensorField<double, 3>     field(positions.size());
+    libewald::TensorField<double, 3, 3>  gradient(positions.size());
+    libewald::ParticleMeshFieldViews<libewald::FftwBackend,
+                                     libewald::TrilinearMeshInterpolation,
+                                     FieldKernel,
+                                     GradientKernel>
+        results{field.view(), gradient.view()};
+    libewald::particle_mesh_reciprocal_field_sum_into(
+        plan, positions, charges, results, workspace, libewald::SerialExecutor{});
+
+    const libewald::ParticleMeshPlan field_plan(
+        cell, field_kernel, parameters, libewald::FftwBackend{});
+    const libewald::ParticleMeshPlan gradient_plan(
+        cell, gradient_kernel, parameters, libewald::FftwBackend{});
+    const auto reference_field =
+        libewald::particle_mesh_reciprocal_sum(field_plan, positions, charges);
+    const auto reference_gradient =
+        libewald::particle_mesh_reciprocal_sum(gradient_plan, positions, charges);
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            REQUIRE(field(particle, axis) ==
+                    Catch::Approx(reference_field(particle, axis)).margin(1.0e-12));
+            for (std::size_t derivative = 0; derivative < 3; ++derivative)
+            {
+                REQUIRE(
+                    gradient(particle, axis, derivative) ==
+                    Catch::Approx(reference_gradient(particle, axis, derivative)).margin(1.0e-12));
+            }
+        }
+    }
+}
+
+TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum", "[particle_mesh]")
+{
+    const auto cell      = mesh_test_cell();
+    using FieldKernel    = libewald::CoulombFieldKernel<0>;
+    using GradientKernel = libewald::CoulombFieldKernel<1>;
+    const FieldKernel             field_kernel(0.7);
+    const GradientKernel          gradient_kernel(0.7);
+    const auto                    positions = grid_aligned_positions();
+    libewald::TensorField<double> charges(3);
+    charges(0)                                               = 1.0;
+    charges(1)                                               = -0.25;
+    charges(2)                                               = 0.75;
+    constexpr double                       real_cutoff       = 3.0;
+    constexpr double                       reciprocal_cutoff = 1.01;
+    const libewald::ParticleMeshParameters parameters{
+        .grid                    = {.x = 5, .y = 5, .z = 5},
+        .reciprocal_space_cutoff = reciprocal_cutoff,
+    };
+    libewald::ParticleMeshFieldPlan      plan(cell,
+                                              parameters,
+                                              libewald::FftwBackend{},
+                                              libewald::TrilinearMeshInterpolation{},
+                                              field_kernel,
+                                              gradient_kernel);
+    libewald::ParticleMeshFieldWorkspace workspace(plan);
+    libewald::TensorField<double, 3>     field(positions.size());
+    libewald::TensorField<double, 3, 3>  gradient(positions.size());
+    libewald::ParticleMeshFieldViews<libewald::FftwBackend,
+                                     libewald::TrilinearMeshInterpolation,
+                                     FieldKernel,
+                                     GradientKernel>
+                                              results{field.view(), gradient.view()};
+    const FieldKernel::zero_mode_context_type context{};
+    const auto                                contexts = std::tuple{context, context};
+    const libewald::AllPairsNeighborList      neighbors(positions.size());
+    libewald::particle_mesh_field_sum_into(plan,
+                                           real_cutoff,
+                                           positions,
+                                           charges,
+                                           results,
+                                           contexts,
+                                           workspace,
+                                           neighbors,
+                                           libewald::SerialExecutor{});
+
+    const auto reference_field =
+        libewald::particle_mesh_ewald_sum(cell,
+                                          field_kernel,
+                                          positions,
+                                          charges,
+                                          libewald::EwaldCutoffs{real_cutoff, reciprocal_cutoff},
+                                          libewald::GridShape{.x = 5, .y = 5, .z = 5},
+                                          context,
+                                          libewald::FftwBackend{},
+                                          libewald::TrilinearMeshInterpolation{});
+    const auto reference_gradient =
+        libewald::particle_mesh_ewald_sum(cell,
+                                          gradient_kernel,
+                                          positions,
+                                          charges,
+                                          libewald::EwaldCutoffs{real_cutoff, reciprocal_cutoff},
+                                          libewald::GridShape{.x = 5, .y = 5, .z = 5},
+                                          context,
+                                          libewald::FftwBackend{},
+                                          libewald::TrilinearMeshInterpolation{});
+    for (std::size_t particle = 0; particle < positions.size(); ++particle)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            REQUIRE(field(particle, axis) ==
+                    Catch::Approx(reference_field(particle, axis)).margin(1.0e-12));
+            for (std::size_t derivative = 0; derivative < 3; ++derivative)
+            {
+                REQUIRE(
+                    gradient(particle, axis, derivative) ==
+                    Catch::Approx(reference_gradient(particle, axis, derivative)).margin(1.0e-12));
+            }
+        }
+    }
 }
