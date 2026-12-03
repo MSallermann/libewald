@@ -7,10 +7,10 @@ position has one source tensor of the type declared by the kernel.
 
 .. code-block:: cpp
 
-   #include <libewald/kernels/coulomb.hpp>
-   #include <libewald/reciprocal_space_sum.hpp>
+   #include <libewald/kernels/coulomb_potential.hpp>
+   #include <libewald/summation/reciprocal_space.hpp>
 
-   libewald::CoulombChargeKernel kernel(0.7);
+   libewald::CoulombPotentialKernel kernel(0.7);
    libewald::TensorField<double, 3> positions(2);
    libewald::TensorField<double> charges(2);
 
@@ -58,4 +58,4 @@ Both owning ``TensorField`` objects and strided ``TensorFieldView`` objects are
 accepted. The returned results form an owning ``TensorField``. The zero mode
 and self correction are separate terms and are not included. A finite zero mode
 still belongs in the complete Ewald sum and is evaluated through
-``libewald::zero_mode``.
+``libewald::zero_mode_into``.

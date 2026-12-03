@@ -8,16 +8,23 @@ long-range, tensor-valued functions using analytical kernels.
    :maxdepth: 2
    :caption: Contents
 
+   workflow
    ewald_sum
+   field_convergence
+   particle_mesh_convergence
    performance
    python
    tensors
    periodic_cells
    lattice_vectors
    real_space_sum
+   neighbor_list
    reciprocal_space_sum
+   mesh_interpolation
    particle_mesh_sum
    self_correction
+   observables
+   strain
    zero_mode
    kernels
    api

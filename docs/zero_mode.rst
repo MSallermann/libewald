@@ -4,9 +4,9 @@ Zero mode
 The reciprocal zero mode is the :math:`\mathbf k=0` term of the Fourier sum.
 It is spatially uniform because it has no position-dependent phase.
 ``libewald::reciprocal_space_sum`` leaves this term out of its nonzero-vector
-loop, and ``libewald::zero_mode`` evaluates it separately and returns the same
-result for every particle. Separating the term does not imply that it vanishes
-or should be discarded.
+loop, and ``libewald::zero_mode_into`` evaluates it separately and writes the
+same result for every particle. Separating the term does not imply that it
+vanishes or should be discarded.
 
 If the long-range kernel is integrable, its Fourier transform can have the
 finite value
@@ -32,26 +32,32 @@ For kernels whose zero mode is singular or conditionally convergent, the same
 method expresses the chosen regularization or boundary convention. Coulomb and
 dipole interactions fall into this category.
 
-The required context is declared by the kernel. For the dipole--dipole kernel,
+The required context is declared by the kernel. For the dipole field kernel,
 it contains the total dipole, cell volume, and exterior relative permittivity:
 
 .. code-block:: cpp
 
-   #include <libewald/kernels/dipole_dipole.hpp>
-   #include <libewald/zero_mode.hpp>
+   #include <libewald/kernels/multipole.hpp>
+   #include <libewald/summation/zero_mode.hpp>
 
-   libewald::DipoleDipoleKernel kernel(0.7);
-   libewald::DipoleDipoleKernel::zero_mode_context_type context;
+   libewald::MultipoleKernel<1, 0> kernel(0.7);
+   libewald::MultipoleKernel<1, 0>::zero_mode_context_type context;
    context.total_dipole(0) = 1.0;
    context.volume = cell.volume();
    context.external_permittivity = 1.0;  // Vacuum boundary.
 
-   auto field = libewald::zero_mode(kernel, context, positions.size());
+   libewald::TensorField<double, 3> field(positions.size());
+   libewald::OpenMPExecutor executor;
+   libewald::zero_mode_into(kernel, context, field.view(), executor);
 
 The default exterior permittivity of the dipole context is infinity, which
 represents conducting boundary conditions and produces a zero contribution.
-The Coulomb kernel uses an empty context and fixes the average electrostatic
-potential to zero. The quadrupole reciprocal operator approaches zero as
+The scalar-charge Coulomb field uses the same context because its boundary
+field is determined by the total dipole moment of the charges. Positive field
+derivatives and the quadrupole reciprocal operator approach zero at the origin,
+so their context values do not affect the result. The ordinary scalar Coulomb
+potential uses a separate charge zero-mode convention. The quadrupole
+reciprocal operator approaches zero as
 :math:`k^2`, so its empty context returns the ordinary vanishing zero mode.
 
 For the Yukawa kernel, the Fourier transform is finite at the origin. Its

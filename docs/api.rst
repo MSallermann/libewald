@@ -4,9 +4,10 @@ C++ API reference
 Complete Ewald sum
 ------------------
 
-.. doxygenfunction:: libewald::ewald_sum
+See :doc:`workflow` for the canonical prepared evaluation interface.
 
-.. doxygenfunction:: libewald::ewald_sum_into
+The ``evaluate_into`` entry point is documented in
+``include/libewald/direct.hpp`` and in :doc:`performance`.
 
 Prepared evaluation
 -------------------
@@ -28,6 +29,9 @@ Prepared evaluation
 
 .. doxygenconcept:: libewald::ExecutionPolicy
 
+The Python ``PreparedEwald`` wrapper exposes the same prepared plan and
+workspace path through a caller-owned output buffer.
+
 PeriodicCell
 ------------
 
@@ -46,7 +50,16 @@ Lattice-vector generation
 Real-space summation
 --------------------
 
-.. doxygenfunction:: libewald::real_space_sum
+The ``real_space_sum`` entry point is documented in
+``include/libewald/summation/real_space.hpp`` and in :doc:`real_space_sum`.
+
+.. doxygenconcept:: libewald::RealSpaceNeighborList
+
+.. doxygenclass:: libewald::AllPairsNeighborList
+   :members:
+
+.. doxygenclass:: libewald::VerletNeighborList
+   :members:
 
 Reciprocal-space summation
 --------------------------
@@ -67,6 +80,25 @@ FFT particle-mesh summation
 
 .. doxygenconcept:: libewald::HostFftBackend
 
+.. doxygenstruct:: libewald::GridFrequency
+   :members:
+
+.. doxygenconcept:: libewald::MeshBuffer
+
+.. doxygenconcept:: libewald::MeshInterpolation
+
+.. doxygenclass:: libewald::TrilinearMeshInterpolation
+   :members:
+
+.. doxygenclass:: libewald::BSplineMeshInterpolation
+   :members:
+
+.. doxygentypedef:: libewald::CubicBSplineMeshInterpolation
+
+.. doxygenfunction:: libewald::scatter_to_mesh
+
+.. doxygenfunction:: libewald::gather_from_mesh
+
 .. doxygenclass:: libewald::FftwBackend
    :members:
 
@@ -79,19 +111,49 @@ FFT particle-mesh summation
 .. doxygenclass:: libewald::ParticleMeshWorkspace
    :members:
 
-.. doxygenfunction:: libewald::particle_mesh_reciprocal_sum
+.. doxygenclass:: libewald::ReciprocalFieldPlan
+   :members:
+
+.. doxygenclass:: libewald::ReciprocalFieldWorkspace
+   :members:
+
+.. doxygenclass:: libewald::ParticleMeshFieldPlan
+   :members:
+
+.. doxygenclass:: libewald::ParticleMeshFieldWorkspace
+   :members:
+
 
 .. doxygenfunction:: libewald::particle_mesh_reciprocal_sum_into
+
+.. doxygenfunction:: libewald::reciprocal_space_sum_into
+
+
+.. doxygenfunction:: libewald::particle_mesh_reciprocal_field_sum_into
+
+
+The ``evaluate_into`` entry point is documented in
+``include/libewald/particle_mesh.hpp`` and in :doc:`particle_mesh_sum`.
 
 Self correction
 ---------------
 
-.. doxygenfunction:: libewald::self_correction
+.. doxygenfunction:: libewald::self_correction_into
 
 Zero mode
 ---------
 
-.. doxygenfunction:: libewald::zero_mode
+.. doxygenfunction:: libewald::zero_mode_into
+
+Cell-deformation derivatives
+----------------------------
+
+See :doc:`strain` for the prepared-plan workflow and field output conventions.
+
+.. doxygenconcept:: libewald::StrainKernel
+
+.. doxygenclass:: libewald::StrainDerivativeKernel
+   :members:
 
 Kernel concept
 --------------
@@ -101,33 +163,25 @@ Kernel concept
 .. doxygenstruct:: libewald::SplitComplexOperator
    :members:
 
-Coulomb charge kernel
----------------------
-
-.. doxygenclass:: libewald::CoulombChargeKernel
-   :members:
-
-Dipole--dipole kernel
----------------------
-
-.. doxygenclass:: libewald::DipoleDipoleKernel
-   :members:
-
-Dipole field derivatives
+Coulomb potential kernel
 ------------------------
 
-.. doxygenclass:: libewald::DipoleFieldKernel
+.. doxygenclass:: libewald::CoulombPotentialKernel
    :members:
 
-.. doxygentypedef:: libewald::DipoleFieldGradientKernel
+Multipole kernel
+----------------
 
-.. doxygenstruct:: libewald::DipoleZeroModeContext
+Charge, dipole, and quadrupole fields use the same template, with source rank
+and field derivative order specified explicitly. See :doc:`kernels` for the
+specializations and sign conventions.
+
+.. doxygenclass:: libewald::MultipoleKernel
    :members:
 
-Quadrupole--quadrupole kernel
------------------------------
+.. doxygenenum:: libewald::MultipoleKernelConvention
 
-.. doxygenclass:: libewald::QuadrupoleQuadrupoleKernel
+.. doxygenstruct:: libewald::MultipoleZeroModeContext
    :members:
 
 Yukawa charge kernel
@@ -169,8 +223,3 @@ Tensor contraction
 ------------------
 
 .. doxygenfunction:: libewald::contract
-
-Basic binding function
-----------------------
-
-.. doxygenfunction:: libewald::hello
