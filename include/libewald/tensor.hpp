@@ -43,6 +43,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <libewald/device.hpp>
 #include <type_traits>
 
 namespace libewald
@@ -63,15 +64,17 @@ struct TensorIndexing
     using strides_type = std::array<std::ptrdiff_t, rank>;
 
     /// @brief Return row-major strides, with the last axis varying fastest.
-    static constexpr strides_type contiguous_strides() noexcept
+    LIBEWALD_HOST_DEVICE static constexpr strides_type contiguous_strides() noexcept
     {
+        // Local shape storage can be runtime-indexed on both host and device.
+        constexpr auto shape = extents;
         strides_type   result{};
         std::ptrdiff_t stride = 1;
         // Walk backwards so each stride is the product of the trailing extents.
         for (std::size_t axis = rank; axis > 0; --axis)
         {
             result[axis - 1] = stride;
-            stride *= static_cast<std::ptrdiff_t>(extents[axis - 1]);
+            stride *= static_cast<std::ptrdiff_t>(shape[axis - 1]);
         }
         return result;
     }
@@ -80,14 +83,16 @@ struct TensorIndexing
     /// @pre Each index is nonnegative and smaller than its axis extent.
     template <std::integral... Indices>
         requires(sizeof...(Indices) == rank)
-    static constexpr std::ptrdiff_t offset(const strides_type& strides, Indices... indices) noexcept
+    LIBEWALD_HOST_DEVICE static constexpr std::ptrdiff_t offset(const strides_type& strides,
+                                                                Indices... indices) noexcept
     {
+        constexpr auto                         shape = extents;
         const std::array<std::ptrdiff_t, rank> coordinates{static_cast<std::ptrdiff_t>(indices)...};
         std::ptrdiff_t                         result = 0;
-        for (std::size_t axis = 0; axis < rank; ++axis)
+        for (std::size_t axis = 0; axis != rank; ++axis)
         {
             assert(coordinates[axis] >= 0);
-            assert(static_cast<std::size_t>(coordinates[axis]) < extents[axis]);
+            assert(static_cast<std::size_t>(coordinates[axis]) < shape[axis]);
             // Strides need not describe contiguous or even forward-moving storage.
             result += coordinates[axis] * strides[axis];
         }
@@ -128,7 +133,7 @@ class TensorView
 
     /// @brief View contiguous row-major storage.
     /// @param data Pointer to at least size live elements; must not be null.
-    explicit constexpr TensorView(T* data) noexcept
+    LIBEWALD_HOST_DEVICE explicit constexpr TensorView(T* data) noexcept
         : TensorView(data, Indexing::contiguous_strides())
     {
     }
@@ -138,7 +143,8 @@ class TensorView
     /// the beginning of the underlying allocation; must not be null.
     /// @param strides Signed strides measured in elements, not bytes.
     /// @pre Every logical index maps to a valid element in the underlying storage.
-    constexpr TensorView(T* data, strides_type strides) noexcept : data_(data), strides_(strides)
+    LIBEWALD_HOST_DEVICE constexpr TensorView(T* data, strides_type strides) noexcept
+        : data_(data), strides_(strides)
     {
         assert(data != nullptr);
     }
@@ -150,7 +156,7 @@ class TensorView
      */
     template <class U>
         requires std::is_convertible_v<U (*)[], T (*)[]>
-    constexpr TensorView(const TensorView<U, Extents...>& other) noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorView(const TensorView<U, Extents...>& other) noexcept
         : data_(other.data()), strides_(other.strides())
     {
     }
@@ -161,17 +167,17 @@ class TensorView
     /// @return Reference to the addressed element, preserving T's constness.
     template <std::integral... Indices>
         requires(sizeof...(Indices) == Indexing::rank)
-    constexpr T& operator()(Indices... indices) const noexcept
+    LIBEWALD_HOST_DEVICE constexpr T& operator()(Indices... indices) const noexcept
     {
         return data_[Indexing::offset(strides_, indices...)];
     }
 
     /// @brief Return the logical origin; this does not imply contiguous storage.
     /// @return Pointer to the element at logical index zero on every axis.
-    constexpr T* data() const noexcept { return data_; }
+    LIBEWALD_HOST_DEVICE constexpr T* data() const noexcept { return data_; }
     /// @brief Return the per-axis strides in elements.
     /// @return Reference to the runtime stride array owned by this view.
-    constexpr const strides_type& strides() const noexcept { return strides_; }
+    LIBEWALD_HOST_DEVICE constexpr const strides_type& strides() const noexcept { return strides_; }
 
    private:
     T*           data_;
@@ -218,7 +224,7 @@ class alignas(Alignment) AlignedTensor
     /// @return Mutable reference to the selected component.
     template <std::integral... Indices>
         requires(sizeof...(Indices) == Indexing::rank)
-    constexpr T& operator()(Indices... indices) noexcept
+    LIBEWALD_HOST_DEVICE constexpr T& operator()(Indices... indices) noexcept
     {
         return data_[Indexing::offset(Indexing::contiguous_strides(), indices...)];
     }
@@ -229,30 +235,30 @@ class alignas(Alignment) AlignedTensor
     /// @return Read-only reference to the selected component.
     template <std::integral... Indices>
         requires(sizeof...(Indices) == Indexing::rank)
-    constexpr const T& operator()(Indices... indices) const noexcept
+    LIBEWALD_HOST_DEVICE constexpr const T& operator()(Indices... indices) const noexcept
     {
         return data_[Indexing::offset(Indexing::contiguous_strides(), indices...)];
     }
 
     /// @brief Return the start of the size contiguous logical components.
     /// @return Pointer to the first component.
-    constexpr T* data() & noexcept { return data_.data(); }
+    LIBEWALD_HOST_DEVICE constexpr T* data() & noexcept { return data_.data(); }
     /// @brief Return read-only access to the contiguous logical components.
     /// @return Read-only pointer to the first component.
-    constexpr const T* data() const& noexcept { return data_.data(); }
+    LIBEWALD_HOST_DEVICE constexpr const T* data() const& noexcept { return data_.data(); }
     // A temporary would leave the returned pointer dangling at the end of the expression.
     T*       data() &&      = delete;
     const T* data() const&& = delete;
 
     /// @brief Borrow a mutable view without copying any components.
     /// @return Mutable view with the same compile-time extents.
-    constexpr TensorView<T, Extents...> view() & noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorView<T, Extents...> view() & noexcept
     {
         return TensorView<T, Extents...>(data());
     }
     /// @brief Borrow a read-only view without copying any components.
     /// @return Read-only view with the same compile-time extents.
-    constexpr TensorView<const T, Extents...> view() const& noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorView<const T, Extents...> view() const& noexcept
     {
         return TensorView<const T, Extents...>(data());
     }
@@ -261,7 +267,10 @@ class alignas(Alignment) AlignedTensor
 
     /// @brief Return row-major strides in elements, excluding object tail padding.
     /// @return Compile-time shape strides in row-major order.
-    static constexpr strides_type strides() noexcept { return Indexing::contiguous_strides(); }
+    LIBEWALD_HOST_DEVICE static constexpr strides_type strides() noexcept
+    {
+        return Indexing::contiguous_strides();
+    }
 
    private:
     std::array<T, Indexing::size> data_{};

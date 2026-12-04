@@ -87,29 +87,36 @@ class PeriodicCell
 
     /// @brief Return the matrix whose columns are the real-space lattice vectors.
     /// @return Read-only reference to the cell's lattice matrix.
-    [[nodiscard]] const matrix_type& lattice() const noexcept { return lattice_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const matrix_type& lattice() const noexcept
+    {
+        return lattice_;
+    }
 
     /// @brief Return the inverse real-space lattice matrix.
     /// @return Read-only reference to ``A^{-1}``.
-    [[nodiscard]] const matrix_type& inverse_lattice() const noexcept { return inverse_lattice_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const matrix_type& inverse_lattice() const noexcept
+    {
+        return inverse_lattice_;
+    }
 
     /// @brief Return the matrix whose columns are the reciprocal lattice vectors.
     /// @return Read-only reference to ``2 * pi * inverse(transpose(A))``.
-    [[nodiscard]] const matrix_type& reciprocal_lattice() const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const matrix_type& reciprocal_lattice() const noexcept
     {
         return reciprocal_lattice_;
     }
 
     /// @brief Return the positive cell volume.
     /// @return Absolute value of the lattice determinant.
-    [[nodiscard]] Real volume() const noexcept { return volume_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real volume() const noexcept { return volume_; }
 
     /**
      * @brief Convert fractional coordinates to Cartesian coordinates.
      * @param fractional Coordinates in the lattice-vector basis.
      * @return ``lattice() * fractional``.
      */
-    [[nodiscard]] vector_type fractional_to_cartesian(const vector_type& fractional) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
+    fractional_to_cartesian(const vector_type& fractional) const noexcept
     {
         return contract(lattice_, fractional);
     }
@@ -119,7 +126,8 @@ class PeriodicCell
      * @param cartesian Coordinates in the Cartesian basis.
      * @return ``inverse_lattice() * cartesian``.
      */
-    [[nodiscard]] vector_type cartesian_to_fractional(const vector_type& cartesian) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
+    cartesian_to_fractional(const vector_type& cartesian) const noexcept
     {
         return contract(inverse_lattice_, cartesian);
     }

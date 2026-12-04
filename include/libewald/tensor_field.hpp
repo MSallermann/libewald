@@ -60,7 +60,7 @@ class TensorFieldView
      * @param data Pointer to at least ``field_size * tensor_size`` live elements.
      * @param field_size Number of tensors in the field.
      */
-    constexpr TensorFieldView(T* data, std::size_t field_size) noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorFieldView(T* data, std::size_t field_size) noexcept
         : TensorFieldView(data, field_size, contiguous_strides())
     {
     }
@@ -72,7 +72,9 @@ class TensorFieldView
      * @param strides Field-axis stride followed by one stride per tensor axis.
      * @pre Every logical index maps to a live element in the underlying storage.
      */
-    constexpr TensorFieldView(T* data, std::size_t field_size, strides_type strides) noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorFieldView(T*           data,
+                                                   std::size_t  field_size,
+                                                   strides_type strides) noexcept
         : data_(data), field_size_(field_size), strides_(strides)
     {
         assert(data != nullptr || field_size == 0);
@@ -86,7 +88,8 @@ class TensorFieldView
      */
     template <class U>
         requires std::is_convertible_v<U (*)[], T (*)[]>
-    constexpr TensorFieldView(const TensorFieldView<U, Extents...>& other) noexcept
+    LIBEWALD_HOST_DEVICE constexpr TensorFieldView(
+        const TensorFieldView<U, Extents...>& other) noexcept
         : data_(other.data()), field_size_(other.size()), strides_(other.strides())
     {
     }
@@ -99,7 +102,8 @@ class TensorFieldView
      */
     template <std::integral... Indices>
         requires(sizeof...(Indices) == rank)
-    constexpr T& operator()(std::size_t field_index, Indices... indices) const noexcept
+    LIBEWALD_HOST_DEVICE constexpr T& operator()(std::size_t field_index,
+                                                 Indices... indices) const noexcept
     {
         return (*this)[field_index](indices...);
     }
@@ -109,7 +113,8 @@ class TensorFieldView
      * @param field_index Zero-based tensor index in the field.
      * @return Tensor view retaining the field's component strides.
      */
-    constexpr tensor_view_type operator[](std::size_t field_index) const noexcept
+    LIBEWALD_HOST_DEVICE constexpr tensor_view_type operator[](
+        std::size_t field_index) const noexcept
     {
         assert(field_index < field_size_);
         return tensor_view_type(data_ + static_cast<std::ptrdiff_t>(field_index) * strides_[0],
@@ -117,31 +122,41 @@ class TensorFieldView
     }
 
     /// @brief Return the number of tensors in the field.
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return field_size_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr std::size_t size() const noexcept
+    {
+        return field_size_;
+    }
     /// @brief Return whether the field contains no tensors.
-    [[nodiscard]] constexpr bool empty() const noexcept { return field_size_ == 0; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool empty() const noexcept
+    {
+        return field_size_ == 0;
+    }
     /// @brief Return the pointer to the logical origin.
-    [[nodiscard]] constexpr T* data() const noexcept { return data_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr T* data() const noexcept { return data_; }
     /// @brief Return all strides, beginning with the runtime field-axis stride.
-    [[nodiscard]] constexpr const strides_type& strides() const noexcept { return strides_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr const strides_type& strides() const noexcept
+    {
+        return strides_;
+    }
 
    private:
-    [[nodiscard]] static constexpr strides_type contiguous_strides() noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr strides_type contiguous_strides() noexcept
     {
         strides_type result{};
         result[0]                   = static_cast<std::ptrdiff_t>(tensor_size);
         const auto component_stride = Indexing::contiguous_strides();
-        for (std::size_t axis = 0; axis < rank; ++axis)
+        for (std::size_t axis = 0; axis != rank; ++axis)
         {
             result[axis + 1] = component_stride[axis];
         }
         return result;
     }
 
-    [[nodiscard]] constexpr typename tensor_view_type::strides_type tensor_strides() const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr typename tensor_view_type::strides_type
+    tensor_strides() const noexcept
     {
         typename tensor_view_type::strides_type result{};
-        for (std::size_t axis = 0; axis < rank; ++axis)
+        for (std::size_t axis = 0; axis != rank; ++axis)
         {
             result[axis] = strides_[axis + 1];
         }
@@ -297,7 +312,7 @@ consteval bool field_matches_tensor()
     }
     else
     {
-        for (std::size_t axis = 0; axis < field_type::rank; ++axis)
+        for (std::size_t axis = 0; axis != field_type::rank; ++axis)
         {
             if (field_type::extents[axis] != tensor_type::extents[axis])
             {

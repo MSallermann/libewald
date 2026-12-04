@@ -89,8 +89,8 @@ inline Tensor<Real, 3> integer_combination(const Tensor<Real, 3, 3>& basis,
 
 /// @brief Shift a displacement into the centered fractional cell.
 template <std::floating_point Real>
-inline Tensor<Real, 3> centered_displacement(const PeriodicCell<Real>& cell,
-                                             const Tensor<Real, 3>&    displacement) noexcept
+LIBEWALD_HOST_DEVICE inline Tensor<Real, 3> centered_displacement(
+    const PeriodicCell<Real>& cell, const Tensor<Real, 3>& displacement) noexcept
 {
     auto fractional = cell.cartesian_to_fractional(displacement);
     for (std::size_t axis = 0; axis < 3; ++axis)

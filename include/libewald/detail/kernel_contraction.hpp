@@ -38,9 +38,10 @@ concept KernelOperatorContractible =
  */
 template <class Kernel, class Operator, class Source>
     requires KernelOperatorContractible<Kernel, Operator, Source>
-[[nodiscard]] auto contract_with_kernel(const Kernel&   kernel,
-                                        const Operator& operator_value,
-                                        const Source&   source) -> typename Kernel::result_type
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto contract_with_kernel(const Kernel&   kernel,
+                                                             const Operator& operator_value,
+                                                             const Source&   source) ->
+    typename Kernel::result_type
 {
     if constexpr (requires {
                       {

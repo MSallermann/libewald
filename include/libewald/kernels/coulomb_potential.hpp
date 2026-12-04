@@ -87,8 +87,8 @@ class CoulombPotentialKernel
      * @return Scalar short-range Coulomb operator.
      * @pre The displacement norm is nonzero; checked in debug builds.
      */
-    [[nodiscard]] real_space_operator_type real_space(
-        const coordinate_type& displacement) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
+    real_space(const coordinate_type& displacement) const noexcept
     {
         const Real radius_squared = squared_norm(displacement);
         assert(radius_squared > Real{0});
@@ -100,9 +100,8 @@ class CoulombPotentialKernel
     }
 
     /** @brief Short-range field operator derivative r_b dK/dr_a. */
-    [[nodiscard]] real_space_operator_type real_space_strain(const coordinate_type& displacement,
-                                                             std::size_t            row,
-                                                             std::size_t column) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
+        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real radius_squared = squared_norm(displacement);
@@ -195,7 +194,8 @@ class CoulombPotentialKernel
     }
 
    private:
-    [[nodiscard]] static Real squared_norm(const coordinate_type& vector) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real squared_norm(
+        const coordinate_type& vector) noexcept
     {
         Real result = Real{0};
         for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)

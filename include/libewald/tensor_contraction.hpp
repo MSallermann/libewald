@@ -41,7 +41,7 @@ template <class Operator, class Source>
 consteval bool contraction_extents_match()
 {
     constexpr std::size_t result_rank = Operator::rank - Source::rank;
-    for (std::size_t axis = 0; axis < Source::rank; ++axis)
+    for (std::size_t axis = 0; axis != Source::rank; ++axis)
     {
         if (Operator::extents[result_rank + axis] != Source::extents[axis])
         {
@@ -58,8 +58,9 @@ auto contraction_result_type(std::index_sequence<Axes...>)
 
 /// @brief Return whether a tensor uses contiguous row-major strides.
 template <TensorArgument TensorType>
-bool is_contiguous(const TensorType& tensor) noexcept
+LIBEWALD_HOST_DEVICE bool is_contiguous(const TensorType& tensor) noexcept
 {
+    constexpr auto shape           = TensorType::extents;
     std::ptrdiff_t expected_stride = 1;
     for (std::size_t axis = TensorType::rank; axis > 0; --axis)
     {
@@ -68,7 +69,7 @@ bool is_contiguous(const TensorType& tensor) noexcept
         {
             return false;
         }
-        expected_stride *= static_cast<std::ptrdiff_t>(TensorType::extents[current_axis]);
+        expected_stride *= static_cast<std::ptrdiff_t>(shape[current_axis]);
     }
     return true;
 }
@@ -79,7 +80,7 @@ consteval std::size_t axis_product()
 {
     static_assert(FirstAxis + AxisCount <= TensorType::rank);
     std::size_t result = 1;
-    for (std::size_t axis = FirstAxis; axis < FirstAxis + AxisCount; ++axis)
+    for (std::size_t axis = FirstAxis; axis != FirstAxis + AxisCount; ++axis)
     {
         result *= TensorType::extents[axis];
     }
@@ -88,9 +89,10 @@ consteval std::size_t axis_product()
 
 /// @brief Precompute storage offsets for a consecutive group of logical axes.
 template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorType>
-auto logical_offsets(const TensorType& tensor) noexcept
+LIBEWALD_HOST_DEVICE auto logical_offsets(const TensorType& tensor) noexcept
     -> std::array<std::ptrdiff_t, axis_product<TensorType, FirstAxis, AxisCount>()>
 {
+    constexpr auto        shape           = TensorType::extents;
     constexpr std::size_t component_count = axis_product<TensorType, FirstAxis, AxisCount>();
     std::array<std::ptrdiff_t, component_count> offsets{};
     const auto                                  strides = tensor.strides();
@@ -102,8 +104,8 @@ auto logical_offsets(const TensorType& tensor) noexcept
         for (std::size_t axis = FirstAxis + AxisCount; axis > FirstAxis; --axis)
         {
             const std::size_t current_axis = axis - 1;
-            const std::size_t coordinate   = remainder % TensorType::extents[current_axis];
-            remainder /= TensorType::extents[current_axis];
+            const std::size_t coordinate   = remainder % shape[current_axis];
+            remainder /= shape[current_axis];
             offset += static_cast<std::ptrdiff_t>(coordinate) * strides[current_axis];
         }
         offsets[linear_index] = offset;
@@ -137,7 +139,8 @@ auto logical_offsets(const TensorType& tensor) noexcept
  */
 template <detail::TensorArgument Operator, detail::TensorArgument Source>
     requires(Operator::rank >= Source::rank)
-[[nodiscard]] auto contract(const Operator& tensor_operator, const Source& source)
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto contract(const Operator& tensor_operator,
+                                                 const Source&   source)
 {
     using operator_type = std::remove_cvref_t<Operator>;
     using source_type   = std::remove_cvref_t<Source>;

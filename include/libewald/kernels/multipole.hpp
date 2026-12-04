@@ -54,7 +54,8 @@ template <std::size_t Rank, std::floating_point Real = double>
 using CartesianTensor = decltype(cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
 
 template <std::size_t Rank>
-[[nodiscard]] std::array<std::size_t, Rank> cartesian_indices(std::size_t linear_index) noexcept
+[[nodiscard]] LIBEWALD_HOST_DEVICE std::array<std::size_t, Rank> cartesian_indices(
+    std::size_t linear_index) noexcept
 {
     std::array<std::size_t, Rank> indices{};
     for (std::size_t axis = Rank; axis > 0; --axis)
@@ -72,8 +73,8 @@ template <std::size_t Rank>
  * formulas specific to one Cartesian derivative rank.
  */
 template <std::size_t MaximumOrder, std::floating_point Real>
-[[nodiscard]] std::array<Real, MaximumOrder + 1> short_range_radial_derivatives(
-    Real alpha, Real radius_squared) noexcept
+[[nodiscard]] LIBEWALD_HOST_DEVICE std::array<Real, MaximumOrder + 1>
+short_range_radial_derivatives(Real alpha, Real radius_squared) noexcept
 {
     const Real radius       = std::sqrt(radius_squared);
     const Real scaled       = alpha * radius;
@@ -126,52 +127,60 @@ template <std::size_t MaximumOrder, std::floating_point Real>
  * with each compatible remaining index. ``used``, ``pair_count``, and
  * ``unpaired_product`` carry the state of the partially constructed pattern.
  */
-template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] Real sum_radial_derivative_pairings(
-    const std::array<std::size_t, Rank>& indices,
-    const Tensor<Real, 3>&               displacement,
-    const std::array<Real, Rank + 1>&    radial_derivatives,
-    std::array<bool, Rank>&              used,
-    std::size_t                          pair_count,
-    Real                                 unpaired_product) noexcept
+template <std::size_t Rank, std::floating_point Real, std::size_t First = 0>
+[[nodiscard]] LIBEWALD_HOST_DEVICE Real
+sum_radial_derivative_pairings(const std::array<std::size_t, Rank>& indices,
+                               const Tensor<Real, 3>&               displacement,
+                               const std::array<Real, Rank + 1>&    radial_derivatives,
+                               std::array<bool, Rank>&              used,
+                               std::size_t                          pair_count,
+                               Real                                 unpaired_product) noexcept
 {
-    std::size_t first = 0;
-    while (first < Rank && used[first])
-    {
-        ++first;
-    }
-    if (first == Rank)
+    // Advancing a compile-time index bounds the call graph. CUDA can inline
+    // these calls instead of requiring a dynamically sized recursion stack.
+    if constexpr (First == Rank)
     {
         const std::size_t radial_order = Rank - pair_count;
         return std::ldexp(radial_derivatives[radial_order], static_cast<int>(radial_order)) *
                unpaired_product;
     }
-
-    used[first] = true;
-    // Leave this index unpaired, which contributes the corresponding r_i.
-    Real result = sum_radial_derivative_pairings(indices,
-                                                 displacement,
-                                                 radial_derivatives,
-                                                 used,
-                                                 pair_count,
-                                                 unpaired_product * displacement(indices[first]));
-    for (std::size_t second = first + 1; second < Rank; ++second)
+    else
     {
-        // A pair contributes delta_ij, so it is nonzero only for equal axes.
-        if (!used[second] && indices[first] == indices[second])
+        if (used[First])
+            return sum_radial_derivative_pairings<Rank, Real, First + 1>(
+                indices, displacement, radial_derivatives, used, pair_count, unpaired_product);
+
+        used[First] = true;
+        // Leave this index unpaired, which contributes the corresponding r_i.
+        Real result = sum_radial_derivative_pairings<Rank, Real, First + 1>(
+            indices,
+            displacement,
+            radial_derivatives,
+            used,
+            pair_count,
+            unpaired_product * displacement(indices[First]));
+        for (std::size_t second = First + 1; second < Rank; ++second)
         {
-            used[second] = true;
-            result += sum_radial_derivative_pairings(
-                indices, displacement, radial_derivatives, used, pair_count + 1, unpaired_product);
-            used[second] = false;
+            // A pair contributes delta_ij, so it is nonzero only for equal axes.
+            if (!used[second] && indices[First] == indices[second])
+            {
+                used[second] = true;
+                result += sum_radial_derivative_pairings<Rank, Real, First + 1>(indices,
+                                                                                displacement,
+                                                                                radial_derivatives,
+                                                                                used,
+                                                                                pair_count + 1,
+                                                                                unpaired_product);
+                used[second] = false;
+            }
         }
+        used[First] = false;
+        return result;
     }
-    used[first] = false;
-    return result;
 }
 
 template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] CartesianTensor<Rank, Real> short_range_cartesian_derivative(
+[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
     Real alpha, const Tensor<Real, 3>& displacement) noexcept
 {
     Real radius_squared = Real{0};
@@ -364,8 +373,8 @@ class MultipoleKernel
      * @param displacement Nonzero real-space displacement vector.
      * @return Rank-``DerivativeOrder + 1`` short-range operator.
      */
-    [[nodiscard]] real_space_operator_type real_space(
-        const coordinate_type& displacement) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
+    real_space(const coordinate_type& displacement) const noexcept
     {
         auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
         constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
@@ -382,9 +391,8 @@ class MultipoleKernel
      * The additional Cartesian derivative is contracted with r_column.
      * Source components and alpha stay fixed; no energy contraction is involved.
      */
-    [[nodiscard]] real_space_operator_type real_space_strain(const coordinate_type& displacement,
-                                                             std::size_t            row,
-                                                             std::size_t column) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
+        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
         const auto gradient =

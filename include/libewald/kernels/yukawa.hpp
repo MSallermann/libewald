@@ -99,8 +99,8 @@ class YukawaChargeKernel
      * @return Scalar short-range operator.
      * @pre The displacement norm is nonzero; checked in debug builds.
      */
-    [[nodiscard]] real_space_operator_type real_space(
-        const coordinate_type& displacement) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
+    real_space(const coordinate_type& displacement) const noexcept
     {
         const Real radius = vector_norm(displacement);
         assert(radius > Real{0});
@@ -114,9 +114,8 @@ class YukawaChargeKernel
     }
 
     /** @brief Short-range field operator derivative r_b dK/dr_a. */
-    [[nodiscard]] real_space_operator_type real_space_strain(const coordinate_type& displacement,
-                                                             std::size_t            row,
-                                                             std::size_t column) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
+        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real radius_squared = squared_norm(displacement);
@@ -252,7 +251,8 @@ class YukawaChargeKernel
     }
 
    private:
-    [[nodiscard]] static Real squared_norm(const coordinate_type& vector) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real squared_norm(
+        const coordinate_type& vector) noexcept
     {
         Real result = Real{0};
         for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)
@@ -262,13 +262,15 @@ class YukawaChargeKernel
         return result;
     }
 
-    [[nodiscard]] static Real vector_norm(const coordinate_type& vector) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real vector_norm(
+        const coordinate_type& vector) noexcept
     {
         return std::sqrt(squared_norm(vector));
     }
 
     /** Evaluate ``exp(exponent) * erfc(argument)`` without overflow. */
-    [[nodiscard]] static Real scaled_erfc(Real exponent, Real argument) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real scaled_erfc(Real exponent,
+                                                               Real argument) noexcept
     {
         // Switch before erfc underflows in the selected precision.
         constexpr Real threshold = std::numeric_limits<Real>::digits <= 24 ? Real{8} : Real{26};

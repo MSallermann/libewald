@@ -121,7 +121,8 @@ class StrainDerivativeKernel
     explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel)) {}
 
     /// @brief Evaluate r_b dK/dr_a, plus any explicit cell dependence supplied by the kernel.
-    [[nodiscard]] real_space_operator_type real_space(const coordinate_type& r) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
+    real_space(const coordinate_type& r) const noexcept
     {
         real_space_operator_type result;
         for (std::size_t a = 0; a < 3; ++a)
@@ -183,8 +184,8 @@ class StrainDerivativeKernel
     /// @brief Apply each operator using the wrapped kernel's contraction customization.
     template <class Operator, class Source>
         requires detail::KernelOperatorContractible<Kernel, Operator, Source>
-    [[nodiscard]] result_type contract(const detail::StrainOperators<Operator>& op,
-                                       const Source&                            source) const
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    contract(const detail::StrainOperators<Operator>& op, const Source& source) const
     {
         result_type result;
         for (std::size_t strain = 0; strain < 9; ++strain)
