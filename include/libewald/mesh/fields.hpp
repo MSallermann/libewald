@@ -1,586 +1,134 @@
 #pragma once
-
-/**
- * @file fields.hpp
- * @brief Batched particle-mesh fields with shared Fourier work.
+/** @file fields.hpp
+ * @brief Multiple PME field channels sharing assignment and Fourier transforms.
  */
-
-#include <array>
-#include <cmath>
-#include <concepts>
-#include <cstddef>
 #include <libewald/direct.hpp>
-#include <libewald/lattice_vectors.hpp>
-#include <libewald/mesh/fft.hpp>
-#include <libewald/mesh/interpolation.hpp>
 #include <libewald/mesh/reciprocal.hpp>
-#include <libewald/neighbor_list.hpp>
-#include <libewald/tensor_field.hpp>
-#include <limits>
-#include <stdexcept>
-#include <tuple>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
 namespace libewald
 {
-namespace detail
-{
-template <class First, class... Rest>
-consteval bool same_source_type()
-{
-    return (std::same_as<typename First::source_type, typename Rest::source_type> && ...);
-}
-
-template <std::size_t Index, class... Kernels>
-consteval std::size_t result_component_offset()
-{
-    constexpr std::array<std::size_t, sizeof...(Kernels)> sizes{Kernels::result_type::size...};
-    std::size_t                                           offset = 0;
-    for (std::size_t channel = 0; channel < Index; ++channel)
-    {
-        offset += sizes[channel];
-    }
-    return offset;
-}
-}  // namespace detail
-
-/**
- * @brief Prepared mesh plan for several field channels sharing one source FFT.
- *
- * Each channel has its own analytical reciprocal operator and result tensor.
- * The forward transform is performed once. All result component grids are
- * transformed by one batched inverse plan.
- *
- * @tparam FftBackend Host FFT adapter.
- * @tparam Interpolation Particle assignment and interpolation policy.
- * @tparam Kernels Reciprocal Ewald kernels, one per output channel.
+/** @brief Prepared channels sharing one forward and one batched inverse FFT.
+ * Every kernel must use the same source tensor and coordinate type. Result
+ * shapes and analytical operators may differ, including spatial and strain
+ * derivatives. The executor selects host or device storage; it is never retained.
  */
-template <HostFftBackend    FftBackend,
+template <FftBackend        Backend,
           MeshInterpolation Interpolation,
+          ExecutionPolicy   Executor,
           detail::ReciprocalSpaceSummationKernel... Kernels>
     requires(sizeof...(Kernels) > 1)
 class ParticleMeshFieldPlan
+    : public detail::MeshPlanData<Backend, Interpolation, Executor, Kernels...>
 {
-    using kernel_tuple = std::tuple<Kernels...>;
-    using first_kernel = std::tuple_element_t<0, kernel_tuple>;
-
-    static_assert(detail::same_source_type<first_kernel, Kernels...>(),
-                  "All particle-mesh field channels must use the same source type");
-    static_assert(
-        (std::same_as<typename first_kernel::coordinate_type, typename Kernels::coordinate_type> &&
-         ...),
-        "All particle-mesh field channels must use the same coordinate type");
+    using Base = detail::MeshPlanData<Backend, Interpolation, Executor, Kernels...>;
 
    public:
-    /// @brief Scalar precision common to every field channel.
-    using scalar_type = detail::kernel_scalar_t<first_kernel>;
-    /// @brief Cell geometry in the selected precision.
-    using cell_type = PeriodicCell<scalar_type>;
-    static_assert(std::same_as<scalar_type, typename FftBackend::buffer_type::value_type>);
-    static_assert(std::same_as<scalar_type, typename Interpolation::scalar_type>);
-    /// @brief Common source tensor type accepted by every channel.
-    using source_type = typename first_kernel::source_type;
-    /// @brief Number of field channels in the plan.
-    static constexpr std::size_t channel_count = sizeof...(Kernels);
-    /// @brief Number of component grids in the batched inverse transform.
-    static constexpr std::size_t result_batch_size =
-        (std::size_t{0} + ... + Kernels::result_type::size);
-    /// @brief FFT plan type supplied by the backend.
-    using fft_plan_type = typename FftBackend::plan_type;
-    /// @brief Per-channel operator storage indexed by flattened mesh mode.
-    using reciprocal_operator_tuple =
-        std::tuple<std::vector<typename Kernels::reciprocal_space_operator_type>...>;
-
-    /** @brief Construct a multi-channel particle-mesh plan. */
-    ParticleMeshFieldPlan(cell_type                           cell,
-                          ParticleMeshParameters<scalar_type> parameters,
-                          FftBackend                          fft_backend,
-                          Interpolation                       interpolation,
-                          Kernels... kernels)
-        : cell_(cell),
-          parameters_(parameters),
-          point_count_(parameters.grid.point_count()),
-          kernels_(std::move(kernels)...),
-          interpolation_(std::move(interpolation)),
-          fft_backend_(std::move(fft_backend)),
-          forward_plan_(
-              fft_backend_.make_plan(parameters.grid, source_type::size, FftDirection::forward)),
-          backward_plan_(
-              fft_backend_.make_plan(parameters.grid, result_batch_size, FftDirection::backward))
-    {
-        rebuild_cell_dependent_data(cell_);
-    }
-
-    /** @brief Rebuild cell-dependent reciprocal operators. */
-    void update_cell(cell_type cell) { rebuild_cell_dependent_data(cell); }
-
-    /// @brief Return the periodic cell.
-    [[nodiscard]] const cell_type& cell() const noexcept { return cell_; }
-    /// @brief Return the mesh and reciprocal cutoff parameters.
-    [[nodiscard]] const ParticleMeshParameters<scalar_type>& parameters() const noexcept
-    {
-        return parameters_;
-    }
-    /// @brief Return the number of mesh points in one component grid.
-    [[nodiscard]] std::size_t point_count() const noexcept { return point_count_; }
-    /// @brief Return the particle interpolation policy.
-    [[nodiscard]] const Interpolation& interpolation() const noexcept { return interpolation_; }
-    /// @brief Return the FFT backend adapter.
-    [[nodiscard]] const FftBackend& fft_backend() const noexcept { return fft_backend_; }
-    /// @brief Return the shared forward FFT plan.
-    [[nodiscard]] const fft_plan_type& forward_plan() const noexcept { return forward_plan_; }
-    /// @brief Return the batched backward FFT plan.
-    [[nodiscard]] const fft_plan_type& backward_plan() const noexcept { return backward_plan_; }
-
-    /// @brief Return whether a flattened mesh mode is active.
-    [[nodiscard]] bool mode_is_active(std::size_t point) const noexcept
-    {
-        return active_modes_[point];
-    }
-    /// @brief Return the squared assignment-window correction for a mode.
-    [[nodiscard]] scalar_type reciprocal_correction(std::size_t point) const noexcept
-    {
-        return reciprocal_corrections_[point];
-    }
-
-    /// @brief Return channel ``Index``'s analytical kernel.
-    template <std::size_t Index>
+    using Base::Base;
+    /// @brief Borrow the analytical kernel for channel I.
+    template <std::size_t I>
     [[nodiscard]] const auto& kernel() const noexcept
     {
-        return std::get<Index>(kernels_);
+        return Base::template channel_kernel<I>();
     }
-    /// @brief Return channel ``Index``'s operator at one flattened mode.
-    template <std::size_t Index>
-    [[nodiscard]] const auto& reciprocal_operator(std::size_t point) const noexcept
-    {
-        return std::get<Index>(reciprocal_operators_)[point];
-    }
-    /// @brief Return the first component-grid offset for channel ``Index``.
-    template <std::size_t Index>
-    [[nodiscard]] static consteval std::size_t result_component_offset() noexcept
-    {
-        return detail::result_component_offset<Index, Kernels...>();
-    }
-
-    /// @brief Return the real-space cutoff used by complete evaluations.
-    [[nodiscard]] scalar_type real_space_cutoff() const noexcept
-    {
-        return parameters_.real_space_cutoff;
-    }
-    /// @brief Return cached periodic translations; rebuilt by update_cell().
-    [[nodiscard]] const std::vector<typename cell_type::vector_type>& real_space_translations()
-        const noexcept
-    {
-        return real_space_translations_;
-    }
-
-   private:
-    void rebuild_cell_dependent_data(const cell_type& cell)
-    {
-        detail::validate_grid_covers_cutoff(
-            cell, parameters_.grid, parameters_.reciprocal_space_cutoff);
-        auto translations = real_space_lattice_translations(cell, parameters_.real_space_cutoff);
-        std::vector<bool>         active_modes(point_count_, false);
-        std::vector<scalar_type>  corrections(point_count_, 0.0);
-        reciprocal_operator_tuple operators;
-        [&]<std::size_t... Index>(std::index_sequence<Index...>)
-        {
-            (std::get<Index>(operators).resize(point_count_), ...);
-        }(std::index_sequence_for<Kernels...>{});
-
-        for (std::size_t x = 0; x < parameters_.grid.x; ++x)
-        {
-            for (std::size_t y = 0; y < parameters_.grid.y; ++y)
-            {
-                for (std::size_t z = 0; z < parameters_.grid.z; ++z)
-                {
-                    const GridFrequency frequency =
-                        detail::grid_frequency(parameters_.grid, x, y, z);
-                    if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0)
-                    {
-                        continue;
-                    }
-                    const auto wavevector = detail::integer_combination(
-                        cell.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
-                    if (detail::vector_norm(wavevector) > parameters_.reciprocal_space_cutoff)
-                    {
-                        continue;
-                    }
-                    const scalar_type window =
-                        interpolation_.fourier_window(frequency, parameters_.grid);
-                    const scalar_type correction = scalar_type{1} / (window * window);
-                    if (!std::isfinite(window) || !std::isfinite(correction) ||
-                        correction <= scalar_type{0})
-                    {
-                        throw std::invalid_argument(
-                            "Mesh interpolation window is not invertible at an active mode");
-                    }
-                    const std::size_t point = detail::grid_offset(parameters_.grid, x, y, z);
-                    [&]<std::size_t... Index>(std::index_sequence<Index...>)
-                    {
-                        ((std::get<Index>(operators)[point] =
-                              std::get<Index>(kernels_).reciprocal_space(wavevector)),
-                         ...);
-                    }(std::index_sequence_for<Kernels...>{});
-                    corrections[point]  = correction;
-                    active_modes[point] = true;
-                }
-            }
-        }
-        real_space_translations_ = std::move(translations);
-        cell_                    = cell;
-        reciprocal_operators_    = std::move(operators);
-        reciprocal_corrections_  = std::move(corrections);
-        active_modes_            = std::move(active_modes);
-    }
-
-    std::vector<typename cell_type::vector_type> real_space_translations_;
-    cell_type                                    cell_;
-    ParticleMeshParameters<scalar_type>          parameters_;
-    std::size_t                                  point_count_;
-    kernel_tuple                                 kernels_;
-    reciprocal_operator_tuple                    reciprocal_operators_;
-    std::vector<scalar_type>                     reciprocal_corrections_;
-    std::vector<bool>                            active_modes_;
-    Interpolation                                interpolation_;
-    FftBackend                                   fft_backend_;
-    fft_plan_type                                forward_plan_;
-    fft_plan_type                                backward_plan_;
 };
+/// @brief Infer backend, interpolation, executor and kernel channel types.
+template <class Real, class B, class I, class E, class... K>
+ParticleMeshFieldPlan(PeriodicCell<Real>, ParticleMeshParameters<Real>, B, I, const E&, K...)
+    -> ParticleMeshFieldPlan<B, I, E, K...>;
 
-/** @brief Caller-owned scratch storage for ``ParticleMeshFieldPlan``. */
-template <HostFftBackend    FftBackend,
+/** @brief Reusable mesh storage and caller-owned FFT scratch for all channels. */
+template <FftBackend        Backend,
           MeshInterpolation Interpolation,
+          ExecutionPolicy   Executor,
           detail::ReciprocalSpaceSummationKernel... Kernels>
     requires(sizeof...(Kernels) > 1)
 class ParticleMeshFieldWorkspace
+    : public detail::MeshWorkspace<
+          ParticleMeshFieldPlan<Backend, Interpolation, Executor, Kernels...>>
 {
+    using Base =
+        detail::MeshWorkspace<ParticleMeshFieldPlan<Backend, Interpolation, Executor, Kernels...>>;
+
    public:
-    /// @brief Complex buffer type supplied by the FFT backend.
-    using buffer_type = typename FftBackend::buffer_type;
-
-    /// @brief Allocate scratch grids compatible with ``plan``.
-    explicit ParticleMeshFieldWorkspace(
-        const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-        std::size_t                                                         worker_count = 1)
-        : shape_(plan.parameters().grid),
-          source_grid_(plan.fft_backend().make_buffer(plan.forward_plan().required_buffer_size())),
-          result_grid_(plan.fft_backend().make_buffer(plan.backward_plan().required_buffer_size()))
-    {
-        if (worker_count == 0)
-        {
-            throw std::invalid_argument("Particle-mesh field workspace requires a worker");
-        }
-        source_partials_.reserve(worker_count);
-        for (std::size_t worker = 0; worker < worker_count; ++worker)
-        {
-            source_partials_.push_back(
-                plan.fft_backend().make_buffer(plan.forward_plan().required_buffer_size()));
-        }
-    }
-
-    /// @brief Return whether the workspace fits a plan and worker count.
-    [[nodiscard]] bool supports(
-        const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>& plan,
-        std::size_t worker_count = 1) const noexcept
-    {
-        return shape_ == plan.parameters().grid &&
-               source_grid_.size() == plan.forward_plan().required_buffer_size() &&
-               result_grid_.size() == plan.backward_plan().required_buffer_size() &&
-               worker_count > 0 && worker_count <= source_partials_.size();
-    }
-    /// @brief Borrow the merged source grid.
-    [[nodiscard]] buffer_type& source_grid() noexcept { return source_grid_; }
-    /// @brief Borrow one worker's private source grid.
-    [[nodiscard]] buffer_type& source_grid(std::size_t worker) noexcept
-    {
-        return source_partials_[worker];
-    }
-    /// @brief Borrow the batched result grid.
-    [[nodiscard]] buffer_type& result_grid() noexcept { return result_grid_; }
-
-   private:
-    GridShape                shape_{};
-    buffer_type              source_grid_;
-    std::vector<buffer_type> source_partials_;
-    buffer_type              result_grid_;
+    using Base::Base;
 };
+/// @brief Infer workspace types from the prepared channel plan.
+template <class B, class I, class E, class... K>
+ParticleMeshFieldWorkspace(const ParticleMeshFieldPlan<B, I, E, K...>&, const E&)
+    -> ParticleMeshFieldWorkspace<B, I, E, K...>;
 
-/**
- * @brief Evaluate several reciprocal mesh fields with one forward and one batched inverse FFT.
+/** @brief Overwrite multiple reciprocal fields with shared assignment and FFTs.
+ * Field sizes and plan/workspace devices are checked before submitting work. CUDA callers pass
+ * device views and keep plan, workspace and fields alive until completion.
  */
-template <HostFftBackend    FftBackend,
-          MeshInterpolation Interpolation,
+// clang-format off
+template <FftBackend Backend, MeshInterpolation Interpolation, ExecutionPolicy Executor,
           detail::ReciprocalSpaceSummationKernel... Kernels,
-          detail::TensorFieldArgument PositionField,
-          detail::TensorFieldArgument SourceField,
-          HostExecutionPolicy         Executor>
-    requires(sizeof...(Kernels) > 1 &&
-             detail::field_matches_tensor<
-                 PositionField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::coordinate_type>() &&
-             detail::field_matches_tensor<
-                 SourceField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
+          detail::TensorFieldArgument Positions, detail::TensorFieldArgument Sources>
+    requires(sizeof...(Kernels)>1 &&
+        detail::field_matches_tensor<Positions, typename std::tuple_element_t<0,std::tuple<Kernels...>>::coordinate_type>() &&
+        detail::field_matches_tensor<Sources, typename std::tuple_element_t<0,std::tuple<Kernels...>>::source_type>())
 void particle_mesh_reciprocal_field_sum_into(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
-    const PositionField&                                                          positions,
-    const SourceField&                                                            sources,
+    const ParticleMeshFieldPlan<Backend, Interpolation, Executor, Kernels...>& plan,
+    const Positions& positions, const Sources& sources,
     std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&            workspace,
-    const Executor&                                                               executor)
+    ParticleMeshFieldWorkspace<Backend, Interpolation, Executor, Kernels...>& workspace,
+    const Executor& executor)
+// clang-format on
 {
-    using scalar_type                = typename FftBackend::buffer_type::value_type;
-    const std::size_t particle_count = positions.size();
-    if (sources.size() != particle_count)
-    {
-        throw std::invalid_argument("Position and source counts must match");
-    }
-    const std::size_t worker_count = executor.concurrency();
-    if (!workspace.supports(plan, worker_count))
-    {
-        throw std::invalid_argument("Particle-mesh field workspace does not match the plan");
-    }
-    const bool result_counts_match = [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        return ((std::get<Index>(results).size() == particle_count) && ...);
-    }(std::index_sequence_for<Kernels...>{});
-    if (!result_counts_match)
-    {
+    const bool matching = std::apply(
+        [&](const auto&... field) { return ((field.size() == positions.size()) && ...); }, results);
+    if (!matching || positions.size() != sources.size())
         throw std::invalid_argument("Position, source, and result counts must match");
-    }
-
-    auto& source_grid = workspace.source_grid();
-    auto& result_grid = workspace.result_grid();
-    result_grid.clear();
-
-    executor.for_each_worker(
-        worker_count,
-        [&](std::size_t worker, std::size_t executor_worker)
-        {
-            static_cast<void>(executor_worker);
-            auto& private_grid = workspace.source_grid(worker);
-            private_grid.clear();
-            const std::size_t first_particle = particle_count * worker / worker_count;
-            const std::size_t last_particle  = particle_count * (worker + 1) / worker_count;
-            if (first_particle != last_particle)
-            {
-                scatter_to_mesh_range(plan.interpolation(),
-                                      plan.cell(),
-                                      plan.parameters().grid,
-                                      positions,
-                                      sources,
-                                      first_particle,
-                                      last_particle,
-                                      private_grid);
-            }
-        });
-    executor.for_each_worker(source_grid.size(),
-                             [&](std::size_t index, std::size_t worker)
-                             {
-                                 static_cast<void>(worker);
-                                 scalar_type value = 0.0;
-                                 for (std::size_t private_worker = 0; private_worker < worker_count;
-                                      ++private_worker)
-                                 {
-                                     value += workspace.source_grid(private_worker).real(index);
-                                 }
-                                 source_grid.real(index)      = value;
-                                 source_grid.imaginary(index) = 0.0;
-                             });
-    if (particle_count == 0)
-    {
-        return;
-    }
-
-    plan.forward_plan().execute(source_grid);
-    const std::size_t point_count    = plan.point_count();
-    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
-    executor.for_each_worker(
-        point_count,
-        [&](std::size_t point, std::size_t worker)
-        {
-            static_cast<void>(worker);
-            if (!plan.mode_is_active(point))
-            {
-                return;
-            }
-            const auto source_type_size =
-                std::tuple_element_t<0, std::tuple<Kernels...>>::source_type::size;
-            using source_type =
-                typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type;
-            source_type structure_real;
-            source_type structure_imaginary;
-            for (std::size_t component = 0; component < source_type_size; ++component)
-            {
-                const std::size_t index               = component * point_count + point;
-                structure_real.data()[component]      = source_grid.real(index);
-                structure_imaginary.data()[component] = source_grid.imaginary(index);
-            }
-            [&]<std::size_t... Index>(std::index_sequence<Index...>)
-            {
-                ((
-                     [&]
-                     {
-                         const auto mode = detail::apply_reciprocal_operator(
-                             plan.template kernel<Index>(),
-                             plan.template reciprocal_operator<Index>(point),
-                             structure_real,
-                             structure_imaginary);
-                         constexpr std::size_t offset =
-                             ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>::
-                                 template result_component_offset<Index>();
-                         const scalar_type scale =
-                             inverse_volume * plan.reciprocal_correction(point);
-                         for (std::size_t component = 0; component < Kernels::result_type::size;
-                              ++component)
-                         {
-                             const std::size_t grid_index =
-                                 (offset + component) * point_count + point;
-                             result_grid.real(grid_index) = scale * mode.real.data()[component];
-                             result_grid.imaginary(grid_index) =
-                                 scale * mode.imaginary.data()[component];
-                         }
-                     }()),
-                 ...);
-            }(std::index_sequence_for<Kernels...>{});
-        });
-    plan.backward_plan().execute(result_grid);
-
-    [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        ((
-             [&]
-             {
-                 using result_type =
-                     typename std::tuple_element_t<Index, std::tuple<Kernels...>>::result_type;
-                 const auto offsets =
-                     detail::logical_offsets<0, result_type::rank>(std::get<Index>(results)[0]);
-                 constexpr std::size_t grid_offset =
-                     ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>::
-                         template result_component_offset<Index>();
-                 executor.for_each_worker(
-                     particle_count,
-                     [&](std::size_t particle, std::size_t executor_worker)
-                     {
-                         static_cast<void>(executor_worker);
-                         auto result = std::get<Index>(results)[particle];
-                         for (std::size_t component = 0; component < result_type::size; ++component)
-                         {
-                             result.data()[offsets[component]] = 0.0;
-                         }
-                         plan.interpolation().for_each_point(
-                             plan.cell(),
-                             plan.parameters().grid,
-                             positions[particle],
-                             [&](std::size_t point, scalar_type weight)
-                             {
-                                 for (std::size_t component = 0; component < result_type::size;
-                                      ++component)
-                                 {
-                                     result.data()[offsets[component]] +=
-                                         weight *
-                                         result_grid.real((grid_offset + component) * point_count +
-                                                          point);
-                                 }
-                             });
-                     });
-             }()),
-         ...);
-    }(std::index_sequence_for<Kernels...>{});
+    plan.validate(executor);
+    workspace.validate(plan, executor);
+    detail::mesh_reciprocal(plan, positions, sources, results, workspace, executor);
 }
 
-}  // namespace libewald
-
-namespace libewald
+/** @brief Evaluate complete PME fields with a shared reciprocal pipeline.
+ * Each channel then applies its own real-space, self and zero-mode operators.
+ * Zero-mode contexts remain explicit host data; evaluation is asynchronous on
+ * CUDA and performs no allocation. Results must not alias each other or inputs.
+ */
+// clang-format off
+template <FftBackend Backend, MeshInterpolation Interpolation, ExecutionPolicy Executor,
+          detail::EwaldSummationKernel... Kernels,
+          detail::TensorFieldArgument Positions, detail::TensorFieldArgument Sources,
+          class Contexts, RealSpaceNeighborList Neighbors>
+    requires(sizeof...(Kernels)>1 &&
+        detail::field_matches_tensor<Positions, typename std::tuple_element_t<0,std::tuple<Kernels...>>::coordinate_type>() &&
+        detail::field_matches_tensor<Sources, typename std::tuple_element_t<0,std::tuple<Kernels...>>::source_type>())
+void evaluate_into(const ParticleMeshFieldPlan<Backend, Interpolation, Executor, Kernels...>& plan,
+    const Positions& positions, const Sources& sources,
+    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
+    const Contexts& contexts, ParticleMeshFieldWorkspace<Backend, Interpolation, Executor, Kernels...>& workspace,
+    const Neighbors& neighbors, const Executor& executor)
+// clang-format on
 {
-namespace detail
-{
-// Add each channel's real-space, self, and zero-mode terms after the shared FFT stage.
-template <class Plan,
-          class PositionField,
-          class SourceField,
-          class Results,
-          class Contexts,
-          class NeighborList,
-          class Executor>
-void accumulate_field_corrections(const Plan&          plan,
-                                  const PositionField& positions,
-                                  const SourceField&   sources,
-                                  Results              results,
-                                  const Contexts&      zero_mode_contexts,
-                                  const NeighborList&  neighbors,
-                                  const Executor&      executor)
-{
-    [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    if (neighbors.particle_count() != positions.size())
+        throw std::invalid_argument("Neighbor-list and field particle counts must match");
+    particle_mesh_reciprocal_field_sum_into(plan, positions, sources, results, workspace, executor);
+    [&]<std::size_t... I>(std::index_sequence<I...>)
     {
         (
             [&]
             {
-                detail::validate_ewald_fields<
-                    std::remove_cvref_t<decltype(plan.template kernel<Index>())>>(
-                    positions, sources, std::get<Index>(results));
                 detail::accumulate_real_space(plan.cell(),
-                                              plan.template kernel<Index>(),
+                                              plan.template kernel<I>(),
                                               plan.real_space_cutoff(),
                                               plan.real_space_translations(),
                                               positions,
                                               sources,
                                               neighbors,
-                                              std::get<Index>(results),
+                                              std::get<I>(results),
                                               executor);
-                detail::accumulate_self_and_zero(plan.template kernel<Index>(),
+                detail::accumulate_self_and_zero(plan.template kernel<I>(),
                                                  sources,
-                                                 std::get<Index>(results),
-                                                 std::get<Index>(zero_mode_contexts),
+                                                 std::get<I>(results),
+                                                 std::get<I>(contexts),
                                                  executor);
             }(),
             ...);
-    }(std::make_index_sequence<Plan::channel_count>{});
+    }(std::index_sequence_for<Kernels...>{});
 }
-}  // namespace detail
-
-/**
- * @brief Evaluate complete particle-mesh Ewald fields for all channels.
- *
- * The reciprocal contribution uses one shared source assignment and one
- * forward transform. Real-space, self, and zero-mode terms are then applied
- * independently for each channel because their analytical kernels may differ.
- */
-template <HostFftBackend    FftBackend,
-          MeshInterpolation Interpolation,
-          detail::ReciprocalSpaceSummationKernel... Kernels,
-          detail::TensorFieldArgument PositionField,
-          detail::TensorFieldArgument SourceField,
-          class ZeroModeContexts,
-          RealSpaceNeighborList NeighborList,
-          HostExecutionPolicy   Executor>
-    requires(sizeof...(Kernels) > 1 &&
-             detail::field_matches_tensor<
-                 PositionField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::coordinate_type>() &&
-             detail::field_matches_tensor<
-                 SourceField,
-                 typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type>())
-void evaluate_into(
-    const ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>&           plan,
-    const PositionField&                                                          positions,
-    const SourceField&                                                            sources,
-    std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...> results,
-    const ZeroModeContexts&                                            zero_mode_contexts,
-    ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>& workspace,
-    const NeighborList&                                                neighbors,
-    const Executor&                                                    executor)
-{
-    if (neighbors.particle_count() != positions.size())
-    {
-        throw std::invalid_argument("Neighbor-list and field particle counts must match");
-    }
-    particle_mesh_reciprocal_field_sum_into(plan, positions, sources, results, workspace, executor);
-    detail::accumulate_field_corrections(
-        plan, positions, sources, results, zero_mode_contexts, neighbors, executor);
-}
-
 }  // namespace libewald

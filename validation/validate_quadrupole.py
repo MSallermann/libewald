@@ -7,6 +7,8 @@ the quadrupole field gradient with a second rank-two test tensor.
 
 from __future__ import annotations
 
+from _plots import finite_difference_plot, output_prefix
+
 import libewald
 import numpy as np
 
@@ -64,6 +66,7 @@ def dipole_finite_difference(
 
 def main() -> None:
     """Compare a quadrupole Ewald contraction with dipole-pair limits."""
+    output = output_prefix(__doc__, "quadrupole")
     cell = libewald.PeriodicCell(np.eye(3) * 5.0)
     alpha = 0.8
     real_space_cutoff = 7.0
@@ -131,12 +134,17 @@ def main() -> None:
         (4.0 * differences[index + 1] - differences[index]) / 3.0
         for index in range(len(differences) - 1)
     ]
-    print("\nRichardson extrapolation")
+    print("\nRichardson extrapolation (step h combines centered values at 2h and h)")
     print("  step          value              absolute error")
-    for step, value in zip(steps[:-1], richardson):
+    for step, value in zip(steps[1:], richardson):
         print(
             f" {step:6.3f}   {value: .12e}   {abs(value - quadrupole_contraction):.6e}"
         )
+
+    finite_difference_plot(
+        output, "Quadrupole Ewald validation", "Dipole-pair differences",
+        steps, differences, richardson, quadrupole_contraction,
+    )
 
     error = abs(richardson[-1] - quadrupole_contraction)
     if error > 2.0e-8:

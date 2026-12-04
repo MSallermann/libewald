@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <libewald/detail/execution_storage.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/mesh/grid.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -72,10 +73,10 @@ inline std::size_t grid_extent(const GridShape& shape, std::size_t axis) noexcep
     return shape.z;
 }
 
-inline std::size_t grid_offset(const GridShape& shape,
-                               std::size_t      x,
-                               std::size_t      y,
-                               std::size_t      z) noexcept
+LIBEWALD_HOST_DEVICE inline std::size_t grid_offset(const GridShape& shape,
+                                                    std::size_t      x,
+                                                    std::size_t      y,
+                                                    std::size_t      z) noexcept
 {
     return (x * shape.y + y) * shape.z + z;
 }
@@ -172,13 +173,13 @@ class TrilinearMeshInterpolation
      * @param callback Invoked once for every neighboring mesh point.
      */
     template <detail::TensorArgument Position, class Callback>
-    void for_each_point(const PeriodicCell<Real>& cell,
-                        const GridShape&          shape,
-                        const Position&           position,
-                        Callback&&                callback) const
+    LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
+                                             const GridShape&          shape,
+                                             const Position&           position,
+                                             Callback&&                callback) const
     {
         static_assert(Position::rank == 1 && Position::size == 3);
-        static_cast<void>(shape.point_count());
+        // Grid dimensions are validated during preparation, before device dispatch.
 
         Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
@@ -302,13 +303,13 @@ class BSplineMeshInterpolation
      * correct periodic assignment weight.
      */
     template <detail::TensorArgument Position, class Callback>
-    void for_each_point(const PeriodicCell<Real>& cell,
-                        const GridShape&          shape,
-                        const Position&           position,
-                        Callback&&                callback) const
+    LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
+                                             const GridShape&          shape,
+                                             const Position&           position,
+                                             Callback&&                callback) const
     {
         static_assert(Position::rank == 1 && Position::size == 3);
-        static_cast<void>(shape.point_count());
+        // Grid dimensions are validated during preparation, before device dispatch.
 
         Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
@@ -386,7 +387,8 @@ class BSplineMeshInterpolation
     }
 
    private:
-    [[nodiscard]] static std::array<Real, Order> assignment_weights(Real offset) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static std::array<Real, Order> assignment_weights(
+        Real offset) noexcept
     {
         std::array<Real, Order> result{};
         if constexpr (Order == 1)
@@ -440,6 +442,58 @@ static_assert(MeshInterpolation<BSplineMeshInterpolation<1>>);
 static_assert(MeshInterpolation<BSplineMeshInterpolation<2>>);
 static_assert(MeshInterpolation<CubicBSplineMeshInterpolation<>>);
 
+namespace detail
+{
+// Only the additive update differs: CPU workers own private meshes; CUDA uses
+// atomic addition. Both backends evaluate exactly the same assignment stencil.
+template <class Interpolation, class Position, class Source, class Mesh, class Add>
+LIBEWALD_HOST_DEVICE void scatter_particle(
+    const Interpolation&                                     interpolation,
+    const PeriodicCell<typename Interpolation::scalar_type>& cell,
+    GridShape                                                shape,
+    std::size_t                                              points,
+    const Position&                                          position,
+    const Source&                                            source,
+    Mesh&                                                    mesh,
+    Add                                                      add)
+{
+    const auto offsets = logical_offsets<0, Source::rank>(source);
+    interpolation.for_each_point(cell,
+                                 shape,
+                                 position,
+                                 [&](std::size_t point, typename Interpolation::scalar_type weight)
+                                 {
+                                     for (std::size_t c = 0; c < Source::size; ++c)
+                                         add(mesh.real(c * points + point),
+                                             weight * source.data()[offsets[c]]);
+                                 });
+}
+
+template <class Interpolation, class Position, class Mesh, class Result>
+LIBEWALD_HOST_DEVICE void gather_particle(
+    const Interpolation&                                     interpolation,
+    const PeriodicCell<typename Interpolation::scalar_type>& cell,
+    GridShape                                                shape,
+    std::size_t                                              points,
+    const Position&                                          position,
+    const Mesh&                                              mesh,
+    Result                                                   result)
+{
+    using Real = typename Interpolation::scalar_type;
+    Tensor<Real, Result::size> value;
+    interpolation.for_each_point(cell,
+                                 shape,
+                                 position,
+                                 [&](std::size_t point, Real weight)
+                                 {
+                                     for (std::size_t c = 0; c < Result::size; ++c)
+                                         value(c) += weight * mesh.real(c * points + point);
+                                 });
+    const auto offsets = logical_offsets<0, Result::rank>(result);
+    for (std::size_t c = 0; c < Result::size; ++c) result.data()[offsets[c]] = value(c);
+}
+}  // namespace detail
+
 /**
  * @brief Assign a half-open particle range to an existing mesh.
  * @param interpolation Particle assignment policy.
@@ -473,26 +527,16 @@ void scatter_to_mesh_range(const Interpolation& interpolation,
                            Buffer& mesh)
 // clang-format on
 {
-    using source_field_type       = std::remove_cvref_t<SourceField>;
-    const std::size_t point_count = shape.point_count();
-    const auto source_offsets     = detail::logical_offsets<0, source_field_type::rank>(sources[0]);
+    const auto points = shape.point_count();
     for (std::size_t particle = first_particle; particle < last_particle; ++particle)
-    {
-        const auto source = sources[particle];
-        interpolation.for_each_point(
-            cell,
-            shape,
-            positions[particle],
-            [&](std::size_t point, typename Interpolation::scalar_type weight)
-            {
-                for (std::size_t component = 0; component < source_field_type::tensor_size;
-                     ++component)
-                {
-                    mesh.real(component * point_count + point) +=
-                        weight * source.data()[source_offsets[component]];
-                }
-            });
-    }
+        detail::scatter_particle(interpolation,
+                                 cell,
+                                 shape,
+                                 points,
+                                 positions[particle],
+                                 sources[particle],
+                                 mesh,
+                                 detail::AddMeshValue{});
 }
 
 /**
@@ -588,7 +632,6 @@ void gather_from_mesh(const Interpolation& interpolation,
                       const Executor& executor)
 // clang-format on
 {
-    using result_field_type = std::remove_cvref_t<ResultField>;
     if (positions.size() != results.size())
     {
         throw std::invalid_argument("Position and result counts must match");
@@ -604,31 +647,17 @@ void gather_from_mesh(const Interpolation& interpolation,
         return;
     }
 
-    const auto result_offsets = detail::logical_offsets<0, result_field_type::rank>(results[0]);
-    executor.for_each_worker(
-        positions.size(),
-        [&](std::size_t particle, std::size_t worker)
-        {
-            static_cast<void>(worker);
-            auto result = results[particle];
-            for (std::size_t component = 0; component < result_field_type::tensor_size; ++component)
-            {
-                result.data()[result_offsets[component]] = 0.0;
-            }
-            interpolation.for_each_point(
-                cell,
-                shape,
-                positions[particle],
-                [&](std::size_t point, typename Interpolation::scalar_type weight)
-                {
-                    for (std::size_t component = 0; component < result_field_type::tensor_size;
-                         ++component)
-                    {
-                        result.data()[result_offsets[component]] +=
-                            weight * mesh.real(component * point_count + point);
-                    }
-                });
-        });
+    executor.for_each(positions.size(),
+                      [&](std::size_t particle)
+                      {
+                          detail::gather_particle(interpolation,
+                                                  cell,
+                                                  shape,
+                                                  point_count,
+                                                  positions[particle],
+                                                  mesh,
+                                                  results[particle]);
+                      });
 }
 
 }  // namespace libewald

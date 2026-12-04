@@ -449,8 +449,9 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell<>&           cell,
                                            .real_space_cutoff       = cutoffs.real_space,
                                        },
                                        libewald::FftwBackend<>{executor.concurrency()},
-                                       Interpolation{});
-    Workspace                     workspace(plan, executor.concurrency());
+                                       Interpolation{},
+                                       executor);
+    Workspace                     workspace(plan, executor);
     libewald::TensorField<double> result(positions.size());
     const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode{};
     const auto                                                       timing = time_call(

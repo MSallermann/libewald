@@ -183,21 +183,34 @@ struct CountingFftBackend
         auto                               shape() const { return plan.shape(); }
         auto                               batch_size() const { return plan.batch_size(); }
         auto required_buffer_size() const { return plan.required_buffer_size(); }
-        void execute(buffer_type& buffer) const
+        auto workspace_size() const { return plan.workspace_size(); }
+        template <class E>
+        void validate(const E& executor) const
+        {
+            plan.validate(executor);
+        }
+        template <class E>
+        void execute(buffer_type& buffer, std::span<std::byte> scratch, const E& executor) const
         {
             ++*executions;
-            plan.execute(buffer);
+            plan.execute(buffer, scratch, executor);
         }
     };
     int*                    forwards;
     int*                    backwards;
     libewald::FftwBackend<> backend;
-    buffer_type make_buffer(std::size_t count) const { return backend.make_buffer(count); }
-    plan_type   make_plan(libewald::GridShape    shape,
-                          std::size_t            batch,
-                          libewald::FftDirection direction) const
+    template <class E>
+    buffer_type make_buffer(std::size_t count, const E& executor) const
     {
-        return {backend.make_plan(shape, batch, direction),
+        return backend.make_buffer(count, executor);
+    }
+    template <class E>
+    plan_type make_plan(libewald::GridShape    shape,
+                        std::size_t            batch,
+                        libewald::FftDirection direction,
+                        const E&               executor) const
+    {
+        return {backend.make_plan(shape, batch, direction, executor),
                 direction == libewald::FftDirection::forward ? forwards : backwards};
     }
 };
@@ -228,9 +241,10 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
                                         parameters,
                                         CountingFftBackend{&forwards, &backwards, FftwBackend<>{}},
                                         CubicBSplineMeshInterpolation<>{},
+                                        executor,
                                         kernel,
                                         derivative);
-    ParticleMeshFieldWorkspace     workspace(plan, executor.concurrency());
+    ParticleMeshFieldWorkspace     workspace(plan, executor);
     REQUIRE(plan.forward_plan().batch_size() == 2);
     REQUIRE(plan.backward_plan().batch_size() == 20);
     TensorField<double, 2> field(2);
@@ -267,7 +281,7 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
         for (std::size_t c = 0; c < 3; ++c) lattice(0, c) += 0.01 * cell.lattice()(1, c);
         for (std::size_t i = 0; i < 2; ++i) positions(i, 0) += 0.01 * positions(i, 1);
         cell = PeriodicCell<>(lattice);
-        plan.update_cell(cell);
+        plan.update_cell(cell, executor);
     }
 }
 #endif

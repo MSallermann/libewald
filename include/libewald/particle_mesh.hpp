@@ -24,7 +24,7 @@ namespace libewald
  * @tparam Interpolation Particle assignment and interpolation policy.
  * @tparam PositionField Owning field or field view of Cartesian positions.
  * @tparam SourceField Owning field or field view of tensor sources.
- * @tparam Executor Serial or parallel callback executor for non-mesh stages.
+ * @tparam Executor Host or CUDA executor selecting storage and execution.
  * @param plan Prepared particle-mesh reciprocal plan.
  * @param positions Cartesian particle positions.
  * @param sources Tensor sources carried by the particles.
@@ -32,7 +32,7 @@ namespace libewald
  * @param zero_mode_context Kernel-specific global information for the zero mode.
  * @param workspace Caller-owned FFT mesh storage compatible with ``plan``.
  * @param neighbors Duplicate-free candidate source indices for each target.
- * @param executor Loop executor used by the real-space, self, and zero stages.
+ * @param executor Explicit execution context for every stage, including FFTs.
  * @throws std::invalid_argument If the cutoff, fields, or workspace are invalid.
  *
  * The function evaluates
@@ -49,21 +49,21 @@ namespace libewald
 // clang-format currently produces an unreadable constrained function signature.
 // clang-format off
 template <detail::EwaldSummationKernel Kernel,
-          HostFftBackend                FftBackend,
+          FftBackend                FftBackend,
           MeshInterpolation             Interpolation,
           detail::TensorFieldArgument   PositionField,
           detail::TensorFieldArgument   SourceField,
           RealSpaceNeighborList         NeighborList,
-          HostExecutionPolicy               Executor>
+          ExecutionPolicy               Executor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void evaluate_into(
-    const ParticleMeshPlan<Kernel, FftBackend, Interpolation>&                    plan,
+    const ParticleMeshPlan<Kernel, FftBackend, Interpolation, Executor>&                    plan,
     const PositionField&                                                         positions,
     const SourceField&                                                           sources,
     detail::field_view_for_tensor_t<typename Kernel::result_type>                results,
     const typename Kernel::zero_mode_context_type&                               zero_mode_context,
-    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation>&                    workspace,
+    ParticleMeshWorkspace<Kernel, FftBackend, Interpolation, Executor>&                    workspace,
     const NeighborList&                                                           neighbors,
     const Executor&                                                              executor)
 // clang-format on
@@ -72,10 +72,6 @@ void evaluate_into(
     if (neighbors.particle_count() != positions.size())
     {
         throw std::invalid_argument("Neighbor-list and field particle counts must match");
-    }
-    if (!workspace.supports(plan, executor.concurrency()))
-    {
-        throw std::invalid_argument("Particle-mesh workspace does not match the plan");
     }
 
     particle_mesh_reciprocal_sum_into(plan, positions, sources, results, workspace, executor);

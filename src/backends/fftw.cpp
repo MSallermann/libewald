@@ -259,7 +259,7 @@ typename FftwBackend<Real>::Plan& FftwBackend<Real>::Plan::operator=(Plan&& othe
 }
 
 template <std::floating_point Real>
-void FftwBackend<Real>::Plan::execute(ComplexBuffer& buffer) const
+void FftwBackend<Real>::Plan::execute_impl(ComplexBuffer& buffer) const
 {
     if (buffer.size() != required_buffer_size())
     {
@@ -267,21 +267,6 @@ void FftwBackend<Real>::Plan::execute(ComplexBuffer& buffer) const
     }
     FftwApi<Real>::execute(
         as_fftw_plan<Real>(plan_), as_fftw_complex(buffer.data_), as_fftw_complex(buffer.data_));
-}
-
-template <std::floating_point Real>
-typename FftwBackend<Real>::buffer_type FftwBackend<Real>::make_buffer(
-    std::size_t complex_value_count) const
-{
-    return buffer_type(complex_value_count);
-}
-
-template <std::floating_point Real>
-typename FftwBackend<Real>::plan_type FftwBackend<Real>::make_plan(GridShape    shape,
-                                                                   std::size_t  batch_size,
-                                                                   FftDirection direction) const
-{
-    return plan_type(shape, batch_size, direction, thread_count_);
 }
 
 template class FftwBackend<float>;

@@ -49,7 +49,7 @@ struct ParticleMeshEwaldSettings
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
-          HostFftBackend               FftBackend,
+          FftBackend                   FftBackend,
           MeshInterpolation            Interpolation =
               CubicBSplineMeshInterpolation<detail::kernel_scalar_t<Kernel>>,
           class DifferenceNorm = FieldRmsDifference>
@@ -76,8 +76,9 @@ template <detail::EwaldSummationKernel Kernel,
                                         .reciprocal_space_cutoff = setting.cutoffs.reciprocal_space,
                                         .real_space_cutoff       = setting.cutoffs.real_space},
                                     fft_backend,
-                                    interpolation);
-        ParticleMeshWorkspace  workspace(plan, executor.concurrency());
+                                    interpolation,
+                                    executor);
+        ParticleMeshWorkspace  workspace(plan, executor);
         detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
         evaluate_into(plan,
                       positions,

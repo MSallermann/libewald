@@ -43,7 +43,7 @@ namespace test_support
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
-          HostFftBackend                FftBackend,
+          FftBackend                FftBackend,
           MeshInterpolation             Interpolation = CubicBSplineMeshInterpolation<>>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
@@ -71,9 +71,10 @@ template <detail::EwaldSummationKernel Kernel,
                                     .real_space_cutoff       = cutoffs.real_space,
                                 },
                                 std::move(fft_backend),
-                                std::move(interpolation));
+                                std::move(interpolation),
+                                executor);
 
-    ParticleMeshWorkspace workspace(plan, executor.concurrency());
+    ParticleMeshWorkspace workspace(plan, executor);
 
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
     const AllPairsNeighborList                               neighbors(positions.size());
@@ -90,7 +91,7 @@ template <detail::EwaldSummationKernel Kernel,
 
 // clang-format off
 template <detail::ReciprocalSpaceSummationKernel Kernel,
-          HostFftBackend                         FftBackend,
+          FftBackend                         FftBackend,
           MeshInterpolation                      Interpolation,
           detail::TensorFieldArgument            PositionField,
           detail::TensorFieldArgument            SourceField>
@@ -104,9 +105,9 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
 // clang-format on
 {
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
-    ParticleMeshWorkspace                                    workspace(plan);
+    ParticleMeshWorkspace workspace(plan, libewald::OpenMPExecutor{1});
     particle_mesh_reciprocal_sum_into(
-        plan, positions, sources, results.view(), workspace, SerialExecutor{});
+        plan, positions, sources, results.view(), workspace, OpenMPExecutor{1});
     return results;
 }
 

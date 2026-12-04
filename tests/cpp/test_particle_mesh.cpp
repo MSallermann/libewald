@@ -63,8 +63,9 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
                                               .real_space_cutoff       = cutoffs.real_space,
                                           },
                                           libewald::FftwBackend<>{parallel.concurrency()},
-                                          UnitWindowTrilinearInterpolation{});
-    libewald::ParticleMeshWorkspace  workspace(plan);
+                                          UnitWindowTrilinearInterpolation{},
+                                          libewald::OpenMPExecutor{1});
+    libewald::ParticleMeshWorkspace  workspace(plan, libewald::OpenMPExecutor{1});
     libewald::TensorField<double>    mesh_result(positions.size());
     libewald::evaluate_into(plan,
                             positions,
@@ -73,7 +74,7 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
                             zero_mode_context,
                             workspace,
                             all_pairs,
-                            libewald::SerialExecutor{});
+                            libewald::OpenMPExecutor{1});
 
     const auto direct_result =
         test_support::direct(cell, kernel, positions, charges, cutoffs, zero_mode_context);
@@ -84,7 +85,7 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
 
     libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, parallel);
-    libewald::ParticleMeshWorkspace neighbor_workspace(plan);
+    libewald::ParticleMeshWorkspace neighbor_workspace(plan, libewald::OpenMPExecutor{1});
     libewald::TensorField<double>   neighbor_result(positions.size());
     libewald::evaluate_into(plan,
                             positions,
@@ -93,13 +94,13 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
                             zero_mode_context,
                             neighbor_workspace,
                             neighbors,
-                            libewald::SerialExecutor{});
+                            libewald::OpenMPExecutor{1});
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(neighbor_result(particle) == Catch::Approx(mesh_result(particle)).margin(1.0e-12));
     }
 
-    libewald::ParticleMeshWorkspace parallel_workspace(plan, parallel.concurrency());
+    libewald::ParticleMeshWorkspace parallel_workspace(plan, parallel);
     libewald::TensorField<double>   parallel_result(positions.size());
     libewald::evaluate_into(plan,
                             positions,
@@ -149,8 +150,9 @@ TEST_CASE("Prepared particle-mesh Ewald plan uses cubic B-splines by default",
                                               .real_space_cutoff       = cutoffs.real_space,
                                           },
                                           libewald::FftwBackend<>{},
-                                          libewald::CubicBSplineMeshInterpolation<>{});
-    libewald::ParticleMeshWorkspace  workspace(plan);
+                                          libewald::CubicBSplineMeshInterpolation<>{},
+                                          libewald::OpenMPExecutor{1});
+    libewald::ParticleMeshWorkspace  workspace(plan, libewald::OpenMPExecutor{1});
     libewald::TensorField<double>    prepared_result(positions.size());
     const libewald::AllPairsNeighborList all_pairs(positions.size());
     libewald::evaluate_into(plan,
@@ -160,11 +162,47 @@ TEST_CASE("Prepared particle-mesh Ewald plan uses cubic B-splines by default",
                             zero_mode_context,
                             workspace,
                             all_pairs,
-                            libewald::SerialExecutor{});
+                            libewald::OpenMPExecutor{1});
 
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(allocating_result(particle) ==
                 Catch::Approx(prepared_result(particle)).margin(1.0e-12));
     }
+}
+
+TEST_CASE("Prepared PME accepts an explicit serial executor", "[particle_mesh][execution]")
+{
+    using namespace libewald;
+    const SerialExecutor executor;
+    Tensor<double, 3, 3> lattice;
+    for (std::size_t a = 0; a < 3; ++a) lattice(a, a) = 4.0;
+    const PeriodicCell                 cell(lattice);
+    const CoulombPotentialKernel<>     kernel(0.7);
+    const ParticleMeshParameters<>     parameters{{16, 16, 16}, 3.0, 4.0};
+    const TrilinearMeshInterpolation<> interpolation;
+    const ParticleMeshPlan plan(cell, kernel, parameters, FftwBackend<>{}, interpolation, executor);
+    ParticleMeshWorkspace  workspace(plan, executor);
+    TensorField<double, 3> positions(2);
+    positions(1, 0) = 1.0;
+    TensorField<double> charges(2), result(2);
+    charges(0) = 1.0;
+    charges(1) = -1.0;
+    evaluate_into(
+        plan, positions, charges, result.view(), {}, workspace, AllPairsNeighborList(2), executor);
+    const OpenMPExecutor   parallel(2);
+    const ParticleMeshPlan parallel_plan(
+        cell, kernel, parameters, FftwBackend<>{2}, interpolation, parallel);
+    ParticleMeshWorkspace parallel_workspace(parallel_plan, parallel);
+    TensorField<double>   reference(2);
+    evaluate_into(parallel_plan,
+                  positions,
+                  charges,
+                  reference.view(),
+                  {},
+                  parallel_workspace,
+                  AllPairsNeighborList(2),
+                  parallel);
+    for (std::size_t i = 0; i < 2; ++i)
+        CHECK(result(i) == Catch::Approx(reference(i)).margin(1.e-12));
 }

@@ -4,9 +4,11 @@ C++20 library with Python bindings for Ewald summation of long-range,
 tensor-valued functions using analytical kernels.
 
 The C++ API supports `float` and `double`; see [scalar precision](docs/precision.rst).
-The FFT particle-mesh backend uses the single- and double-precision FFTW 3
+The CPU particle-mesh backend uses the single- and double-precision FFTW 3
 libraries, including their threaded variants. Configure with
 `-DLIBEWALD_ENABLE_FFTW=OFF` to build without that adapter.
+The optional [CUDA backend](docs/cuda.rst) supports direct and particle-mesh
+Ewald evaluation using cuFFT, with explicit device buffers and streams.
 
 Start with the [prepared evaluation guide](docs/workflow.rst) and the
 [charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
@@ -40,6 +42,16 @@ Writes a convergence plot (PNG) and measurements (CSV) to `validation/results/`.
 Use `--help` to select mesh sizes, spline orders, and output paths. The dipole
 variant is `python validation/validate_particle_mesh_dipole.py`.
 
+Independent kernel checks also generate PNGs and CSVs in `validation/results/`:
+
+```sh
+python validation/validate_coulomb.py     # Coulomb against direct Yukawa sums
+python validation/validate_dipole.py      # Dipoles against charge-pair differences
+python validation/validate_quadrupole.py  # Quadrupoles against dipole-pair differences
+```
+
+Each accepts `--output PATH` to change the output filename prefix.
+
 ## Development
 
 ```sh
@@ -68,6 +80,9 @@ created before timing starts. The benchmark writes
 the matching PNG. The simulation cell scales with particle count to keep the
 average particle density fixed. Use `build/benchmark_particle_mesh --help` to
 change the sweep, mesh multipliers, thread count, or output path.
+
+For a fixed 1024-particle comparison of OpenMP (1–4 threads) and CUDA,
+see the [CPU/GPU benchmark](benchmark/README.md).
 
 ## Documentation
 

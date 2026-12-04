@@ -405,7 +405,8 @@ class PreparedParticleMesh
               libewald::GridShape             grid,
               std::size_t                     fft_threads,
               std::size_t                     threads)
-            : plan_(cell,
+            : executor_(threads),
+              plan_(cell,
                     kernel,
                     libewald::ParticleMeshParameters<>{
                         .grid                    = grid,
@@ -413,9 +414,9 @@ class PreparedParticleMesh
                         .real_space_cutoff       = cutoffs.real_space,
                     },
                     libewald::FftwBackend<>{fft_threads},
-                    interpolation{}),
-              executor_(threads),
-              workspace_(plan_, executor_.concurrency())
+                    interpolation{},
+                    executor_),
+              workspace_(plan_, executor_)
         {
         }
 
@@ -455,11 +456,14 @@ class PreparedParticleMesh
             }
         }
 
-        void update_cell(const libewald::PeriodicCell<>& cell) override { plan_.update_cell(cell); }
+        void update_cell(const libewald::PeriodicCell<>& cell) override
+        {
+            plan_.update_cell(cell, executor_);
+        }
 
        private:
-        plan                     plan_;
         libewald::OpenMPExecutor executor_;
+        plan                     plan_;
         workspace                workspace_;
     };
 

@@ -573,6 +573,7 @@ int main()
                                                           mesh_parameters,
                                                           libewald::FftwBackend<>(1),
                                                           libewald::BSplineMeshInterpolation<6>{},
+                                                          executor,
                                                           potential_plan.kernel(),
                                                           charge_field_plan.kernel(),
                                                           potential_strain,
@@ -581,17 +582,16 @@ int main()
                                                           mesh_parameters,
                                                           libewald::FftwBackend<>(1),
                                                           libewald::BSplineMeshInterpolation<6>{},
+                                                          executor,
                                                           dipole_field_plan.kernel(),
                                                           dipole_strain);
-    libewald::ParticleMeshFieldWorkspace charge_mesh_workspace(charge_mesh_plan,
-                                                               executor.concurrency());
-    libewald::ParticleMeshFieldWorkspace dipole_mesh_workspace(dipole_mesh_plan,
-                                                               executor.concurrency());
+    libewald::ParticleMeshFieldWorkspace charge_mesh_workspace(charge_mesh_plan, executor);
+    libewald::ParticleMeshFieldWorkspace dipole_mesh_workspace(dipole_mesh_plan, executor);
     const auto                           mesh_evaluate =
         [&](const auto& current_cell, const auto& points, double permittivity)
     {
-        charge_mesh_plan.update_cell(current_cell);
-        dipole_mesh_plan.update_cell(current_cell);
+        charge_mesh_plan.update_cell(current_cell, executor);
+        dipole_mesh_plan.update_cell(current_cell, executor);
         const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
         const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
         const libewald::CoulombPotentialKernel<>::zero_mode_context_type potential_context{};

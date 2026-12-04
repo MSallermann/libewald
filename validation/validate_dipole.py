@@ -7,6 +7,8 @@ observation point contracts the resulting electric field with a test dipole.
 
 from __future__ import annotations
 
+from _plots import finite_difference_plot, output_prefix
+
 import libewald
 import numpy as np
 
@@ -47,6 +49,7 @@ def coulomb_finite_difference(
 
 def main() -> None:
     """Compare a dipole Ewald contraction with Coulomb charge-pair limits."""
+    output = output_prefix(__doc__, "dipole")
     cell = libewald.PeriodicCell(np.eye(3) * 5.0)
     alpha = 0.8
     real_space_cutoff = 7.0
@@ -106,10 +109,15 @@ def main() -> None:
         (4.0 * differences[index + 1] - differences[index]) / 3.0
         for index in range(len(differences) - 1)
     ]
-    print("\nRichardson extrapolation")
+    print("\nRichardson extrapolation (step h combines centered values at 2h and h)")
     print("  step          value              absolute error")
-    for step, value in zip(steps[:-1], richardson):
+    for step, value in zip(steps[1:], richardson):
         print(f" {step:6.3f}   {value: .12e}   {abs(value - dipole_contraction):.6e}")
+
+    finite_difference_plot(
+        output, "Dipole Ewald validation", "Charge-pair differences",
+        steps, differences, richardson, dipole_contraction,
+    )
 
     error = abs(richardson[-1] - dipole_contraction)
     if error > 1.0e-8:

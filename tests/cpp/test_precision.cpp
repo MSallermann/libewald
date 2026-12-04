@@ -105,8 +105,9 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         using Interpolation = BSplineMeshInterpolation<4, Real>;
         static_assert(std::same_as<typename Backend::buffer_type::value_type, Real>);
         const ParticleMeshParameters<Real> parameters{{13, 13, 13}, Real{2.25}, Real{3.25}};
-        ParticleMeshFieldPlan plan(cell, parameters, Backend(2), Interpolation{}, kernel, strain);
-        ParticleMeshFieldWorkspace workspace(plan, executor.concurrency());
+        ParticleMeshFieldPlan              plan(
+            cell, parameters, Backend(2), Interpolation{}, executor, kernel, strain);
+        ParticleMeshFieldWorkspace workspace(plan, executor);
         evaluate_into(plan,
                       positions,
                       sources,
@@ -115,7 +116,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
                       workspace,
                       neighbors,
                       executor);
-        plan.update_cell(cell);
+        plan.update_cell(cell, executor);
         evaluate_into(plan,
                       positions,
                       sources,
@@ -124,8 +125,9 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
                       workspace,
                       neighbors,
                       executor);
-        ParticleMeshPlan      single_plan(cell, kernel, parameters, Backend(2), Interpolation{});
-        ParticleMeshWorkspace single_workspace(single_plan, executor.concurrency());
+        ParticleMeshPlan single_plan(
+            cell, kernel, parameters, Backend(2), Interpolation{}, executor);
+        ParticleMeshWorkspace single_workspace(single_plan, executor);
         evaluate_into(single_plan,
                       positions,
                       sources,
@@ -248,18 +250,19 @@ TEMPLATE_TEST_CASE("Observable contractions preserve scalar precision",
 TEMPLATE_TEST_CASE("Typed FFTW complex batches round trip", "[precision][fft]", float, double)
 {
     using Real = TestType;
-    libewald::FftwBackend<Real> backend(2);
-    const libewald::GridShape   shape{3, 4, 5};
-    auto forward  = backend.make_plan(shape, 2, libewald::FftDirection::forward);
-    auto backward = backend.make_plan(shape, 2, libewald::FftDirection::backward);
-    auto buffer   = backend.make_buffer(forward.required_buffer_size());
+    const libewald::SerialExecutor executor;
+    libewald::FftwBackend<Real>    backend(2);
+    const libewald::GridShape      shape{3, 4, 5};
+    auto forward  = backend.make_plan(shape, 2, libewald::FftDirection::forward, executor);
+    auto backward = backend.make_plan(shape, 2, libewald::FftDirection::backward, executor);
+    auto buffer   = backend.make_buffer(forward.required_buffer_size(), executor);
     for (std::size_t i = 0; i < buffer.size(); ++i)
     {
         buffer.real(i)      = static_cast<Real>(i % 7) / Real{4};
         buffer.imaginary(i) = -static_cast<Real>(i % 5) / Real{8};
     }
-    forward.execute(buffer);
-    backward.execute(buffer);
+    forward.execute(buffer, {}, executor);
+    backward.execute(buffer, {}, executor);
     const double tolerance = std::same_as<Real, float> ? 2.e-6 : 1.e-12;
     for (std::size_t i = 0; i < buffer.size(); ++i)
     {

@@ -212,10 +212,11 @@ int main()
                                          ParticleMeshParameters<>{{15, 15, 15}, 2.3, 7.2},
                                          FftwBackend<>{},
                                          CubicBSplineMeshInterpolation<>{},
+                                         executor,
                                          kernel,
                                          gradient_kernel,
                                          strain_kernel);
-    ParticleMeshFieldWorkspace mesh_workspace(mesh_plan, executor.concurrency());
+    ParticleMeshFieldWorkspace mesh_workspace(mesh_plan, executor);
     evaluate_into(mesh_plan,
                   positions,
                   sources,

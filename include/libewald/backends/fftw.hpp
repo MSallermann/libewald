@@ -68,6 +68,16 @@ class FftwBackend
         /// @brief Borrow the imaginary component at ``index`` as a constant.
         [[nodiscard]] const Real& imaginary(std::size_t index) const noexcept;
 
+        /// @brief Borrow storage for executor tasks.
+        [[nodiscard]] ComplexView<Real> view() noexcept { return {data_, size_}; }
+        /// @brief Borrow read-only storage for executor tasks.
+        [[nodiscard]] ComplexView<const Real> view() const noexcept { return {data_, size_}; }
+        /// @brief FFTW storage is accessible to every host executor.
+        template <HostExecutionPolicy Executor>
+        void validate(const Executor&) const noexcept
+        {
+        }
+
        private:
         friend class Plan;
 
@@ -107,9 +117,21 @@ class FftwBackend
          * @brief Execute the transform in place.
          * @throws std::invalid_argument If the buffer size does not match the plan.
          */
-        void execute(ComplexBuffer& buffer) const;
+        template <HostExecutionPolicy Executor>
+        void execute(ComplexBuffer& buffer, std::span<std::byte>, const Executor&) const
+        {
+            execute_impl(buffer);
+        }
+        /// @brief FFTW needs no caller-provided transform scratch.
+        [[nodiscard]] std::size_t workspace_size() const noexcept { return 0; }
+        /// @brief FFTW plans are usable with either host executor.
+        template <HostExecutionPolicy Executor>
+        void validate(const Executor&) const noexcept
+        {
+        }
 
        private:
+        void        execute_impl(ComplexBuffer& buffer) const;
         GridShape   shape_{};
         std::size_t batch_size_   = 0;
         std::size_t point_count_  = 0;
@@ -121,17 +143,26 @@ class FftwBackend
     using plan_type   = Plan;           ///< Reusable transform plan type.
 
     /// @brief Allocate a complex buffer compatible with this backend.
-    [[nodiscard]] buffer_type make_buffer(std::size_t complex_value_count) const;
+    template <HostExecutionPolicy Executor>
+    [[nodiscard]] buffer_type make_buffer(std::size_t complex_value_count, const Executor&) const
+    {
+        return buffer_type(complex_value_count);
+    }
     /// @brief Create a reusable in-place batched transform plan.
+    template <HostExecutionPolicy Executor>
     [[nodiscard]] plan_type make_plan(GridShape    shape,
                                       std::size_t  batch_size,
-                                      FftDirection direction) const;
+                                      FftDirection direction,
+                                      const Executor&) const
+    {
+        return plan_type(shape, batch_size, direction, thread_count_);
+    }
 
    private:
     std::size_t thread_count_ = 1;
 };
 
-static_assert(HostFftBackend<FftwBackend<>>);
-static_assert(HostFftBackend<FftwBackend<float>>);
+static_assert(FftBackendFor<FftwBackend<>, OpenMPExecutor>);
+static_assert(FftBackendFor<FftwBackend<float>, SerialExecutor>);
 
 }  // namespace libewald

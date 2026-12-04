@@ -418,6 +418,18 @@ class CudaBuffer
 #if defined(__CUDACC__)
 namespace detail
 {
+struct AtomicAddMeshValue
+{
+    template <class Real>
+    LIBEWALD_HOST_DEVICE void operator()(Real& destination, Real value) const
+    {
+#ifdef __CUDA_ARCH__
+        atomicAdd(&destination, value);
+#else
+        destination += value;
+#endif
+    }
+};
 // CUDA supplies only storage, loop dispatch and collectives. The real-space
 // evaluator and Verlet searches themselves are the same templates as on CPU.
 template <>
@@ -462,6 +474,18 @@ struct ExecutionStorage<CudaExecutor>
     static void for_each(std::size_t count, Task task, const CudaExecutor& executor)
     {
         executor.for_each(count, task);
+    }
+
+    static std::size_t scatter_workers(const CudaExecutor&) { return 0; }
+    template <class Task, class View>
+    static void scatter(std::size_t count,
+                        Task        task,
+                        View        output,
+                        std::span<const View>,
+                        const CudaExecutor& executor)
+    {
+        executor.for_each(output.size(), ClearMesh<View>{output});
+        executor.for_each(count, ScatterMesh<Task, View, AtomicAddMeshValue>{task, output, {}});
     }
 
     static std::size_t scan(const Buffer<std::size_t>& counts,

@@ -11,6 +11,8 @@ from __future__ import annotations
 import itertools
 import math
 
+from _plots import coulomb_plot, output_prefix
+
 import libewald
 import numpy as np
 
@@ -58,6 +60,7 @@ def extrapolate_at_zero(arguments: np.ndarray, values: list[np.ndarray]) -> np.n
 
 def main() -> None:
     """Compare a Coulomb Ewald result with the kappa -> 0 direct limit."""
+    output = output_prefix(__doc__, "coulomb")
     cell_length = 3.5
     cell = libewald.PeriodicCell(np.eye(3) * cell_length)
     positions = np.array([[0.2, 0.3, 0.4], [1.1, 1.4, 0.7]])
@@ -78,6 +81,8 @@ def main() -> None:
     kappas = np.array([0.4, 0.3, 0.2])
     compensated_sums: list[np.ndarray] = []
     largest_tail_change = 0.0
+    tail_changes: list[float] = []
+    image_cutoffs: list[int] = []
 
     print("Direct Yukawa regulator")
     print(" kappa  half-width   max tail change       compensated potentials")
@@ -90,6 +95,8 @@ def main() -> None:
         )
         tail_change = float(np.max(np.abs(fine - coarse)))
         largest_tail_change = max(largest_tail_change, tail_change)
+        tail_changes.append(tail_change)
+        image_cutoffs.append(image_cutoff + 3)
 
         # Omitting the central self pair leaves a universal +kappa*q_i term
         # relative to the periodic Coulomb potential.  After removing it, the
@@ -107,6 +114,11 @@ def main() -> None:
     print(f"\nCoulomb Ewald:       {coulomb}")
     print(f"Yukawa extrapolation: {extrapolated}")
     print(f"Maximum difference:   {error:.6e}")
+
+    coulomb_plot(
+        output, kappas, compensated_sums, coulomb, extrapolated,
+        tail_changes, image_cutoffs,
+    )
 
     if largest_tail_change > 2.0e-6:
         raise SystemExit("direct Yukawa image sum has not converged")

@@ -45,17 +45,17 @@ template <class Kernel,
           TensorFieldArgument   PositionField,
           TensorFieldArgument   SourceField,
           RealSpaceNeighborList NeighborList,
-          HostExecutionPolicy   Executor>
-void accumulate_real_space(
-    const PeriodicCell<detail::kernel_scalar_t<Kernel>>&           cell,
-    const Kernel&                                                  kernel,
-    detail::kernel_scalar_t<Kernel>                                cutoff,
-    const std::vector<Tensor<detail::kernel_scalar_t<Kernel>, 3>>& translations,
-    const PositionField&                                           positions,
-    const SourceField&                                             sources,
-    const NeighborList&                                            neighbors,
-    field_view_for_tensor_t<typename Kernel::result_type>          results,
-    const Executor&                                                executor)
+          ExecutionPolicy       Executor,
+          class Translations>
+void accumulate_real_space(const PeriodicCell<detail::kernel_scalar_t<Kernel>>&  cell,
+                           const Kernel&                                         kernel,
+                           detail::kernel_scalar_t<Kernel>                       cutoff,
+                           const Translations&                                   translations,
+                           const PositionField&                                  positions,
+                           const SourceField&                                    sources,
+                           const NeighborList&                                   neighbors,
+                           field_view_for_tensor_t<typename Kernel::result_type> results,
+                           const Executor&                                       executor)
 {
     const auto position_view = borrow_field(positions);
     const auto source_view   = borrow_field(sources);
