@@ -17,14 +17,14 @@
 
 namespace
 {
-libewald::PeriodicCell mesh_test_cell()
+libewald::PeriodicCell<> mesh_test_cell()
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = 2.0 * std::numbers::pi;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 libewald::TensorField<double, 3> grid_aligned_positions()
@@ -37,7 +37,7 @@ libewald::TensorField<double, 3> grid_aligned_positions()
     return positions;
 }
 
-class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpolation
+class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpolation<>
 {
    public:
     [[nodiscard]] double fourier_window(libewald::GridFrequency,
@@ -53,10 +53,10 @@ static_assert(libewald::MeshInterpolation<UnitWindowTrilinearInterpolation>);
 
 TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particle_mesh]")
 {
-    const auto                             cell = mesh_test_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    const auto                             positions = grid_aligned_positions();
-    libewald::TensorField<double>          charges(3);
+    const auto                               cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    const auto                               positions = grid_aligned_positions();
+    libewald::TensorField<double>            charges(3);
     charges(0) = 1.0;
     charges(1) = -0.25;
     charges(2) = 0.75;
@@ -64,16 +64,16 @@ TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particl
     constexpr double                 cutoff = 1.01;
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
-                                          libewald::ParticleMeshParameters{
+                                          libewald::ParticleMeshParameters<>{
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoff,
                                               .real_space_cutoff       = 2.0,
                                           },
-                                          libewald::FftwBackend{});
+                                          libewald::FftwBackend<>{});
 
     const auto   mesh   = test_support::mesh_reciprocal(plan, positions, charges);
     const auto   direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
-    const double window = libewald::TrilinearMeshInterpolation{}.fourier_window(
+    const double window = libewald::TrilinearMeshInterpolation<>{}.fourier_window(
         {.x = 1, .y = 0, .z = 0}, plan.parameters().grid);
     const double correction = 1.0 / (window * window);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
@@ -84,15 +84,15 @@ TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particl
 
 TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh]")
 {
-    const auto                          initial_cell = mesh_test_cell();
-    libewald::PeriodicCell::matrix_type updated_lattice;
+    const auto                            initial_cell = mesh_test_cell();
+    libewald::PeriodicCell<>::matrix_type updated_lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         updated_lattice(axis, axis) = 4.0 * std::numbers::pi;
     }
-    const libewald::PeriodicCell           updated_cell(updated_lattice);
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    libewald::TensorField<double, 3>       positions(3);
+    const libewald::PeriodicCell<>           updated_cell(updated_lattice);
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    libewald::TensorField<double, 3>         positions(3);
     positions(1, 0) = 4.0 * std::numbers::pi / 5.0;
     positions(1, 1) = 8.0 * std::numbers::pi / 5.0;
     positions(2, 0) = 12.0 * std::numbers::pi / 5.0;
@@ -105,12 +105,12 @@ TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh
     constexpr double                cutoff = 1.01;
     libewald::ParticleMeshPlan      plan(initial_cell,
                                          kernel,
-                                         libewald::ParticleMeshParameters{
+                                         libewald::ParticleMeshParameters<>{
                                              .grid                    = {.x = 5, .y = 5, .z = 5},
                                              .reciprocal_space_cutoff = cutoff,
                                              .real_space_cutoff       = 2.0,
                                          },
-                                         libewald::FftwBackend{},
+                                         libewald::FftwBackend<>{},
                                          UnitWindowTrilinearInterpolation{});
     libewald::ParticleMeshWorkspace workspace(plan);
     plan.update_cell(updated_cell);
@@ -141,12 +141,12 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
     constexpr double                 cutoff = 1.01;
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
-                                          libewald::ParticleMeshParameters{
+                                          libewald::ParticleMeshParameters<>{
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoff,
                                               .real_space_cutoff       = 2.0,
                                           },
-                                          libewald::FftwBackend{},
+                                          libewald::FftwBackend<>{},
                                           UnitWindowTrilinearInterpolation{});
 
     const auto mesh   = test_support::mesh_reciprocal(plan, positions, charges);
@@ -166,10 +166,10 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
 
 TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]")
 {
-    const auto                             cell = mesh_test_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    const auto                             positions = grid_aligned_positions();
-    libewald::TensorField<double>          charges(3);
+    const auto                               cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    const auto                               positions = grid_aligned_positions();
+    libewald::TensorField<double>            charges(3);
     charges(0) = 1.0;
     charges(1) = -0.25;
     charges(2) = 0.75;
@@ -177,13 +177,13 @@ TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]
     constexpr double                 cutoff = 1.01;
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
-                                          libewald::ParticleMeshParameters{
+                                          libewald::ParticleMeshParameters<>{
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoff,
                                               .real_space_cutoff       = 2.0,
                                           },
-                                          libewald::FftwBackend{},
-                                          libewald::CubicBSplineMeshInterpolation{});
+                                          libewald::FftwBackend<>{},
+                                          libewald::CubicBSplineMeshInterpolation<>{});
 
     const auto        shape  = plan.parameters().grid;
     const double      window = plan.interpolation().fourier_window({.x = 1, .y = 0, .z = 0}, shape);
@@ -199,27 +199,27 @@ TEST_CASE("Particle mesh accepts cubic B-spline interpolation", "[particle_mesh]
 
 TEST_CASE("Particle-mesh plans reject a grid that aliases retained modes", "[particle_mesh]")
 {
-    const auto                             cell = mesh_test_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                               cell = mesh_test_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
 
     REQUIRE_THROWS_AS(libewald::ParticleMeshPlan(cell,
                                                  kernel,
-                                                 libewald::ParticleMeshParameters{
+                                                 libewald::ParticleMeshParameters<>{
                                                      .grid = {.x = 3, .y = 3, .z = 3},
                                                      .reciprocal_space_cutoff = 2.01,
                                                      .real_space_cutoff       = 2.0,
                                                  },
-                                                 libewald::FftwBackend{}),
+                                                 libewald::FftwBackend<>{}),
                       std::invalid_argument);
 }
 
 TEST_CASE("Particle-mesh grid helper returns Nyquist-safe extents", "[particle_mesh]")
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 2.0 * std::numbers::pi;
     lattice(1, 1) = 4.0 * std::numbers::pi;
     lattice(2, 2) = 6.0 * std::numbers::pi;
-    const libewald::PeriodicCell cell(lattice);
+    const libewald::PeriodicCell<> cell(lattice);
 
     const auto grid = libewald::minimum_particle_mesh_grid(cell, 1.01);
     REQUIRE(grid == (libewald::GridShape{.x = 3, .y = 5, .z = 7}));
@@ -238,19 +238,19 @@ TEST_CASE("Particle mesh shares one forward transform across field channels", "[
     const GradientKernel          gradient_kernel(0.7);
     const auto                    positions = grid_aligned_positions();
     libewald::TensorField<double> charges(3);
-    charges(0)                                    = 1.0;
-    charges(1)                                    = -0.25;
-    charges(2)                                    = 0.75;
-    constexpr double                       cutoff = 1.01;
-    const libewald::ParticleMeshParameters parameters{
+    charges(0)                                      = 1.0;
+    charges(1)                                      = -0.25;
+    charges(2)                                      = 0.75;
+    constexpr double                         cutoff = 1.01;
+    const libewald::ParticleMeshParameters<> parameters{
         .grid                    = {.x = 5, .y = 5, .z = 5},
         .reciprocal_space_cutoff = cutoff,
         .real_space_cutoff       = 2.0,
     };
     libewald::ParticleMeshFieldPlan      plan(cell,
                                               parameters,
-                                              libewald::FftwBackend{},
-                                              libewald::TrilinearMeshInterpolation{},
+                                              libewald::FftwBackend<>{},
+                                              libewald::TrilinearMeshInterpolation<>{},
                                               field_kernel,
                                               gradient_kernel);
     libewald::ParticleMeshFieldWorkspace workspace(plan);
@@ -261,9 +261,9 @@ TEST_CASE("Particle mesh shares one forward transform across field channels", "[
         plan, positions, charges, results, workspace, libewald::SerialExecutor{});
 
     const libewald::ParticleMeshPlan field_plan(
-        cell, field_kernel, parameters, libewald::FftwBackend{});
+        cell, field_kernel, parameters, libewald::FftwBackend<>{});
     const libewald::ParticleMeshPlan gradient_plan(
-        cell, gradient_kernel, parameters, libewald::FftwBackend{});
+        cell, gradient_kernel, parameters, libewald::FftwBackend<>{});
     const auto reference_field = test_support::mesh_reciprocal(field_plan, positions, charges);
     const auto reference_gradient =
         test_support::mesh_reciprocal(gradient_plan, positions, charges);
@@ -292,20 +292,20 @@ TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum"
     const GradientKernel          gradient_kernel(0.7);
     const auto                    positions = grid_aligned_positions();
     libewald::TensorField<double> charges(3);
-    charges(0)                                               = 1.0;
-    charges(1)                                               = -0.25;
-    charges(2)                                               = 0.75;
-    constexpr double                       real_cutoff       = 3.0;
-    constexpr double                       reciprocal_cutoff = 1.01;
-    const libewald::ParticleMeshParameters parameters{
+    charges(0)                                                 = 1.0;
+    charges(1)                                                 = -0.25;
+    charges(2)                                                 = 0.75;
+    constexpr double                         real_cutoff       = 3.0;
+    constexpr double                         reciprocal_cutoff = 1.01;
+    const libewald::ParticleMeshParameters<> parameters{
         .grid                    = {.x = 5, .y = 5, .z = 5},
         .reciprocal_space_cutoff = reciprocal_cutoff,
         .real_space_cutoff       = real_cutoff,
     };
     libewald::ParticleMeshFieldPlan           plan(cell,
                                                    parameters,
-                                                   libewald::FftwBackend{},
-                                                   libewald::TrilinearMeshInterpolation{},
+                                                   libewald::FftwBackend<>{},
+                                                   libewald::TrilinearMeshInterpolation<>{},
                                                    field_kernel,
                                                    gradient_kernel);
     libewald::ParticleMeshFieldWorkspace      workspace(plan);
@@ -329,21 +329,21 @@ TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum"
                            field_kernel,
                            positions,
                            charges,
-                           libewald::EwaldCutoffs{real_cutoff, reciprocal_cutoff},
+                           libewald::EwaldCutoffs<>{real_cutoff, reciprocal_cutoff},
                            libewald::GridShape{.x = 5, .y = 5, .z = 5},
                            context,
-                           libewald::FftwBackend{},
-                           libewald::TrilinearMeshInterpolation{});
+                           libewald::FftwBackend<>{},
+                           libewald::TrilinearMeshInterpolation<>{});
     const auto reference_gradient =
         test_support::mesh(cell,
                            gradient_kernel,
                            positions,
                            charges,
-                           libewald::EwaldCutoffs{real_cutoff, reciprocal_cutoff},
+                           libewald::EwaldCutoffs<>{real_cutoff, reciprocal_cutoff},
                            libewald::GridShape{.x = 5, .y = 5, .z = 5},
                            context,
-                           libewald::FftwBackend{},
-                           libewald::TrilinearMeshInterpolation{});
+                           libewald::FftwBackend<>{},
+                           libewald::TrilinearMeshInterpolation<>{});
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         for (std::size_t axis = 0; axis < 3; ++axis)

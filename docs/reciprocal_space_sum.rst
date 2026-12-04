@@ -10,7 +10,7 @@ position has one source tensor of the type declared by the kernel.
    #include <libewald/kernels/coulomb_potential.hpp>
    #include <libewald/summation/reciprocal_space.hpp>
 
-   libewald::CoulombPotentialKernel kernel(0.7);
+   libewald::CoulombPotentialKernel<> kernel(0.7);
    libewald::TensorField<double, 3> positions(2);
    libewald::TensorField<double> charges(2);
 

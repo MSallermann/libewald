@@ -28,10 +28,11 @@ namespace libewald
  * };
  * @endcode
  */
+template <std::floating_point Real = double>
 struct EwaldCutoffs
 {
-    double real_space;        ///< Real-space cutoff in length units.
-    double reciprocal_space;  ///< Reciprocal-space cutoff in inverse-length units.
+    Real real_space;        ///< Real-space cutoff in length units.
+    Real reciprocal_space;  ///< Reciprocal-space cutoff in inverse-length units.
 };
 
 /**
@@ -47,8 +48,12 @@ template <EwaldKernel Kernel>
 class EwaldPlan
 {
    public:
+    /// @brief Scalar precision selected by the kernel.
+    using scalar_type = detail::kernel_scalar_t<Kernel>;
+    /// @brief Geometry in the kernel precision.
+    using cell_type = PeriodicCell<scalar_type>;
     /// @brief Construct a plan and precompute its lattice-vector data.
-    EwaldPlan(PeriodicCell cell, Kernel kernel, EwaldCutoffs cutoffs)
+    EwaldPlan(cell_type cell, Kernel kernel, EwaldCutoffs<scalar_type> cutoffs)
         : cell_(cell),
           kernel_(std::move(kernel)),
           real_space_cutoff_(cutoffs.real_space),
@@ -67,7 +72,7 @@ class EwaldPlan
      * Existing workspaces remain valid when their particle and worker
      * capacities are unchanged.
      */
-    void update_cell(PeriodicCell cell)
+    void update_cell(cell_type cell)
     {
         auto reciprocal_vectors      = reciprocal_space_vectors(cell, reciprocal_space_cutoff_);
         auto real_space_translations = real_space_lattice_translations(cell, real_space_cutoff_);
@@ -77,35 +82,36 @@ class EwaldPlan
     }
 
     /// @brief Return the periodic cell.
-    [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
+    [[nodiscard]] const cell_type& cell() const noexcept { return cell_; }
     /// @brief Return the analytical kernel.
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
     /// @brief Return the real-space cutoff.
-    [[nodiscard]] double real_space_cutoff() const noexcept { return real_space_cutoff_; }
+    [[nodiscard]] scalar_type real_space_cutoff() const noexcept { return real_space_cutoff_; }
     /// @brief Return the reciprocal-space cutoff.
-    [[nodiscard]] double reciprocal_space_cutoff() const noexcept
+    [[nodiscard]] scalar_type reciprocal_space_cutoff() const noexcept
     {
         return reciprocal_space_cutoff_;
     }
     /// @brief Return the precomputed nonzero reciprocal vectors.
-    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& reciprocal_vectors() const noexcept
+    [[nodiscard]] const std::vector<typename cell_type::vector_type>& reciprocal_vectors()
+        const noexcept
     {
         return reciprocal_vectors_;
     }
     /// @brief Return the precomputed candidate real-space lattice translations.
-    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& real_space_translations()
+    [[nodiscard]] const std::vector<typename cell_type::vector_type>& real_space_translations()
         const noexcept
     {
         return real_space_translations_;
     }
 
    private:
-    PeriodicCell                           cell_;
-    Kernel                                 kernel_;
-    double                                 real_space_cutoff_;
-    double                                 reciprocal_space_cutoff_;
-    std::vector<PeriodicCell::vector_type> reciprocal_vectors_;
-    std::vector<PeriodicCell::vector_type> real_space_translations_;
+    cell_type                                    cell_;
+    Kernel                                       kernel_;
+    scalar_type                                  real_space_cutoff_;
+    scalar_type                                  reciprocal_space_cutoff_;
+    std::vector<typename cell_type::vector_type> reciprocal_vectors_;
+    std::vector<typename cell_type::vector_type> real_space_translations_;
 };
 
 }  // namespace libewald

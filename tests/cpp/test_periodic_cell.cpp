@@ -8,12 +8,12 @@ using libewald::PeriodicCell;
 
 TEST_CASE("An orthorhombic periodic cell provides its derived geometry", "[periodic_cell]")
 {
-    PeriodicCell::matrix_type lattice;
+    PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 2.0;
     lattice(1, 1) = 3.0;
     lattice(2, 2) = 4.0;
 
-    const PeriodicCell cell(lattice);
+    const PeriodicCell<> cell(lattice);
     REQUIRE(cell.volume() == Catch::Approx(24.0));
     REQUIRE(cell.inverse_lattice()(0, 0) == Catch::Approx(0.5));
     REQUIRE(cell.inverse_lattice()(1, 1) == Catch::Approx(1.0 / 3.0));
@@ -25,16 +25,16 @@ TEST_CASE("An orthorhombic periodic cell provides its derived geometry", "[perio
 
 TEST_CASE("A triclinic periodic cell converts coordinates in both directions", "[periodic_cell]")
 {
-    PeriodicCell::matrix_type lattice;
+    PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 2.0;
     lattice(0, 1) = 0.5;
     lattice(0, 2) = 0.25;
     lattice(1, 1) = 3.0;
     lattice(1, 2) = 0.75;
     lattice(2, 2) = 4.0;
-    const PeriodicCell cell(lattice);
+    const PeriodicCell<> cell(lattice);
 
-    PeriodicCell::vector_type fractional;
+    PeriodicCell<>::vector_type fractional;
     fractional(0) = 0.2;
     fractional(1) = -0.4;
     fractional(2) = 0.5;
@@ -53,7 +53,7 @@ TEST_CASE("A triclinic periodic cell converts coordinates in both directions", "
 
 TEST_CASE("Real and reciprocal cell vectors have the two-pi duality", "[periodic_cell]")
 {
-    PeriodicCell::matrix_type lattice;
+    PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 2.0;
     lattice(0, 1) = 0.5;
     lattice(0, 2) = -0.25;
@@ -63,7 +63,7 @@ TEST_CASE("Real and reciprocal cell vectors have the two-pi duality", "[periodic
     lattice(2, 0) = -0.1;
     lattice(2, 1) = 0.4;
     lattice(2, 2) = 4.0;
-    const PeriodicCell cell(lattice);
+    const PeriodicCell<> cell(lattice);
 
     for (std::size_t reciprocal_vector = 0; reciprocal_vector < 3; ++reciprocal_vector)
     {
@@ -83,9 +83,9 @@ TEST_CASE("Real and reciprocal cell vectors have the two-pi duality", "[periodic
 
 TEST_CASE("A singular matrix does not define a periodic cell", "[periodic_cell]")
 {
-    PeriodicCell::matrix_type lattice;
+    PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 1.0;
     lattice(1, 0) = 2.0;
     lattice(2, 0) = 3.0;
-    REQUIRE_THROWS_AS(PeriodicCell(lattice), std::invalid_argument);
+    REQUIRE_THROWS_AS(PeriodicCell<>(lattice), std::invalid_argument);
 }

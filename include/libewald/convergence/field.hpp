@@ -48,8 +48,8 @@ double field_difference_rms(const FirstField& first, const SecondField& second)
 {
     using first_type  = std::remove_cvref_t<FirstField>;
     using second_type = std::remove_cvref_t<SecondField>;
-    static_assert(std::same_as<typename first_type::value_type, double>,
-                  "Field convergence currently supports double-valued fields");
+    static_assert(std::floating_point<typename first_type::value_type>,
+                  "Field convergence requires floating-point fields");
     if (first.size() != second.size())
     {
         throw std::invalid_argument("Fields being compared must have the same size");
@@ -68,8 +68,9 @@ double field_difference_rms(const FirstField& first, const SecondField& second)
         const auto second_value = second[particle];
         for (std::size_t component = 0; component < first_type::tensor_size; ++component)
         {
-            const double difference = first_value.data()[first_offsets[component]] -
-                                      second_value.data()[second_offsets[component]];
+            const double difference =
+                static_cast<double>(first_value.data()[first_offsets[component]]) -
+                static_cast<double>(second_value.data()[second_offsets[component]]);
             if (!std::isfinite(difference))
             {
                 throw std::runtime_error("Field convergence encountered a non-finite value");
@@ -87,8 +88,8 @@ double field_difference_maximum(const FirstField& first, const SecondField& seco
 {
     using first_type  = std::remove_cvref_t<FirstField>;
     using second_type = std::remove_cvref_t<SecondField>;
-    static_assert(std::same_as<typename first_type::value_type, double>,
-                  "Field convergence currently supports double-valued fields");
+    static_assert(std::floating_point<typename first_type::value_type>,
+                  "Field convergence requires floating-point fields");
     if (first.size() != second.size())
     {
         throw std::invalid_argument("Fields being compared must have the same size");
@@ -107,8 +108,9 @@ double field_difference_maximum(const FirstField& first, const SecondField& seco
         const auto second_value = second[particle];
         for (std::size_t component = 0; component < first_type::tensor_size; ++component)
         {
-            const double difference = first_value.data()[first_offsets[component]] -
-                                      second_value.data()[second_offsets[component]];
+            const double difference =
+                static_cast<double>(first_value.data()[first_offsets[component]]) -
+                static_cast<double>(second_value.data()[second_offsets[component]]);
             if (!std::isfinite(difference))
             {
                 throw std::runtime_error("Field convergence encountered a non-finite value");

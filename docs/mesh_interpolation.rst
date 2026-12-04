@@ -19,7 +19,7 @@ and perform no allocation.
 Trilinear interpolation
 -----------------------
 
-``libewald::TrilinearMeshInterpolation`` couples a particle to the two nearest
+``libewald::TrilinearMeshInterpolation<>`` couples a particle to the two nearest
 periodic grid points along every fractional cell axis, producing eight points
 in three dimensions. The weights form a partition of unity, so source totals
 are preserved by assignment.
@@ -77,8 +77,8 @@ argument. Trilinear interpolation is the default:
        cell,
        kernel,
        parameters,
-       libewald::FftwBackend{},
-       libewald::TrilinearMeshInterpolation{},
+       libewald::FftwBackend<>{},
+       libewald::TrilinearMeshInterpolation<>{},
    };
 
 A higher-order policy can replace it without changing the FFT adapter or
@@ -93,6 +93,6 @@ For example, select cubic B-spline interpolation with:
        cell,
        kernel,
        parameters,
-       libewald::FftwBackend{},
-       libewald::CubicBSplineMeshInterpolation{},
+       libewald::FftwBackend<>{},
+       libewald::CubicBSplineMeshInterpolation<>{},
    };

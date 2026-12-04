@@ -71,7 +71,7 @@ libewald::Tensor<double, 3> vector_from_buffer(const py::buffer& values,
     return result;
 }
 
-libewald::PeriodicCell::matrix_type matrix_from_buffer(const py::buffer& values)
+libewald::PeriodicCell<>::matrix_type matrix_from_buffer(const py::buffer& values)
 {
     const auto info = checked_buffer(values, "lattice");
     if (info.ndim != 2 || info.shape[0] != 3 || info.shape[1] != 3)
@@ -79,10 +79,10 @@ libewald::PeriodicCell::matrix_type matrix_from_buffer(const py::buffer& values)
         throw py::value_error("lattice must have shape (3, 3)");
     }
 
-    const auto                          row_stride    = element_stride(info.strides[0], "lattice");
-    const auto                          column_stride = element_stride(info.strides[1], "lattice");
-    const auto*                         data          = static_cast<const double*>(info.ptr);
-    libewald::PeriodicCell::matrix_type result;
+    const auto  row_stride    = element_stride(info.strides[0], "lattice");
+    const auto  column_stride = element_stride(info.strides[1], "lattice");
+    const auto* data          = static_cast<const double*>(info.ptr);
+    libewald::PeriodicCell<>::matrix_type result;
     for (std::size_t row = 0; row < 3; ++row)
     {
         for (std::size_t column = 0; column < 3; ++column)
@@ -105,7 +105,7 @@ py::array_t<double> vector_to_numpy(const libewald::Tensor<double, 3>& values)
     return result;
 }
 
-py::array_t<double> matrix_to_numpy(const libewald::PeriodicCell::matrix_type& values)
+py::array_t<double> matrix_to_numpy(const libewald::PeriodicCell<>::matrix_type& values)
 {
     py::array_t<double> result({3, 3});
     auto                output = result.mutable_unchecked<2>();
@@ -162,13 +162,13 @@ libewald::TensorFieldView<const double> scalar_field_from_buffer(const py::buffe
             {element_stride(info.strides[0], argument_name)}};
 }
 
-const libewald::VerletNeighborList* optional_neighbor_list(const py::object& value)
+const libewald::VerletNeighborList<>* optional_neighbor_list(const py::object& value)
 {
     if (value.is_none())
     {
         return nullptr;
     }
-    return &value.cast<const libewald::VerletNeighborList&>();
+    return &value.cast<const libewald::VerletNeighborList<>&>();
 }
 
 template <class T, std::size_t... Extents>
@@ -262,13 +262,13 @@ class PreparedEwald
     // the erased interface while retaining the compiled EwaldPlan<Kernel>.
     struct Concept
     {
-        virtual ~Concept()                                                   = default;
-        virtual void evaluate(const py::buffer_info&              positions,
-                              const py::buffer_info&              sources,
-                              const py::buffer_info&              output,
-                              const py::object&                   zero_mode_context,
-                              const libewald::VerletNeighborList* neighbors) = 0;
-        virtual void update_cell(const libewald::PeriodicCell& cell)         = 0;
+        virtual ~Concept()                                                     = default;
+        virtual void evaluate(const py::buffer_info&                positions,
+                              const py::buffer_info&                sources,
+                              const py::buffer_info&                output,
+                              const py::object&                     zero_mode_context,
+                              const libewald::VerletNeighborList<>* neighbors) = 0;
+        virtual void update_cell(const libewald::PeriodicCell<>& cell)         = 0;
     };
 
     template <class Kernel>
@@ -278,22 +278,22 @@ class PreparedEwald
         using result_traits = tensor_field_view_traits<typename Kernel::result_type>;
 
        public:
-        Model(const libewald::PeriodicCell& cell,
-              const Kernel&                 kernel,
-              libewald::EwaldCutoffs        cutoffs,
-              std::size_t                   particle_capacity,
-              std::size_t                   thread_count)
+        Model(const libewald::PeriodicCell<>& cell,
+              const Kernel&                   kernel,
+              libewald::EwaldCutoffs<>        cutoffs,
+              std::size_t                     particle_capacity,
+              std::size_t                     thread_count)
             : plan_(cell, kernel, cutoffs),
               executor_(thread_count),
               workspace_(particle_capacity, executor_.concurrency())
         {
         }
 
-        void evaluate(const py::buffer_info&              positions,
-                      const py::buffer_info&              sources,
-                      const py::buffer_info&              output,
-                      const py::object&                   zero_mode_context,
-                      const libewald::VerletNeighborList* neighbors) override
+        void evaluate(const py::buffer_info&                positions,
+                      const py::buffer_info&                sources,
+                      const py::buffer_info&                output,
+                      const py::object&                     zero_mode_context,
+                      const libewald::VerletNeighborList<>* neighbors) override
         {
             const auto position_field =
                 field_view_from_info<const double, 3>(positions, "positions");
@@ -323,7 +323,7 @@ class PreparedEwald
             }
         }
 
-        void update_cell(const libewald::PeriodicCell& cell) override { plan_.update_cell(cell); }
+        void update_cell(const libewald::PeriodicCell<>& cell) override { plan_.update_cell(cell); }
 
        private:
         libewald::EwaldPlan<Kernel>      plan_;
@@ -333,11 +333,11 @@ class PreparedEwald
 
    public:
     template <class Kernel>
-    PreparedEwald(const libewald::PeriodicCell& cell,
-                  const Kernel&                 kernel,
-                  libewald::EwaldCutoffs        cutoffs,
-                  std::size_t                   particle_capacity,
-                  std::size_t                   thread_count)
+    PreparedEwald(const libewald::PeriodicCell<>& cell,
+                  const Kernel&                   kernel,
+                  libewald::EwaldCutoffs<>        cutoffs,
+                  std::size_t                     particle_capacity,
+                  std::size_t                     thread_count)
         : implementation_(std::make_unique<Model<Kernel>>(
               cell, kernel, cutoffs, particle_capacity, thread_count))
     {
@@ -363,7 +363,7 @@ class PreparedEwald
                                   optional_neighbor_list(neighbor_list));
     }
 
-    void update_cell(const libewald::PeriodicCell& cell) { implementation_->update_cell(cell); }
+    void update_cell(const libewald::PeriodicCell<>& cell) { implementation_->update_cell(cell); }
 
    private:
     std::unique_ptr<Concept> implementation_;
@@ -377,52 +377,52 @@ class PreparedParticleMesh
     // while presenting one runtime Python class.
     struct Concept
     {
-        virtual ~Concept()                                                   = default;
-        virtual void evaluate(const py::buffer_info&              positions,
-                              const py::buffer_info&              sources,
-                              const py::buffer_info&              output,
-                              const py::object&                   zero_mode_context,
-                              const libewald::VerletNeighborList* neighbors) = 0;
+        virtual ~Concept()                                                     = default;
+        virtual void evaluate(const py::buffer_info&                positions,
+                              const py::buffer_info&                sources,
+                              const py::buffer_info&                output,
+                              const py::object&                     zero_mode_context,
+                              const libewald::VerletNeighborList<>* neighbors) = 0;
 
-        virtual void update_cell(const libewald::PeriodicCell& cell) = 0;
+        virtual void update_cell(const libewald::PeriodicCell<>& cell) = 0;
     };
 
     template <class Kernel, std::size_t SplineOrder>
     class Model final : public Concept
     {
         using interpolation = libewald::BSplineMeshInterpolation<SplineOrder>;
-        using plan = libewald::ParticleMeshPlan<Kernel, libewald::FftwBackend, interpolation>;
+        using plan = libewald::ParticleMeshPlan<Kernel, libewald::FftwBackend<>, interpolation>;
         using workspace =
-            libewald::ParticleMeshWorkspace<Kernel, libewald::FftwBackend, interpolation>;
+            libewald::ParticleMeshWorkspace<Kernel, libewald::FftwBackend<>, interpolation>;
         using source_traits = tensor_field_view_traits<typename Kernel::source_type>;
         using result_traits = tensor_field_view_traits<typename Kernel::result_type>;
 
        public:
-        Model(const libewald::PeriodicCell& cell,
-              const Kernel&                 kernel,
-              libewald::EwaldCutoffs        cutoffs,
-              libewald::GridShape           grid,
-              std::size_t                   fft_threads,
-              std::size_t                   threads)
+        Model(const libewald::PeriodicCell<>& cell,
+              const Kernel&                   kernel,
+              libewald::EwaldCutoffs<>        cutoffs,
+              libewald::GridShape             grid,
+              std::size_t                     fft_threads,
+              std::size_t                     threads)
             : plan_(cell,
                     kernel,
-                    libewald::ParticleMeshParameters{
+                    libewald::ParticleMeshParameters<>{
                         .grid                    = grid,
                         .reciprocal_space_cutoff = cutoffs.reciprocal_space,
                         .real_space_cutoff       = cutoffs.real_space,
                     },
-                    libewald::FftwBackend{fft_threads},
+                    libewald::FftwBackend<>{fft_threads},
                     interpolation{}),
               executor_(threads),
               workspace_(plan_, executor_.concurrency())
         {
         }
 
-        void evaluate(const py::buffer_info&              positions,
-                      const py::buffer_info&              sources,
-                      const py::buffer_info&              output,
-                      const py::object&                   zero_mode_context,
-                      const libewald::VerletNeighborList* neighbors) override
+        void evaluate(const py::buffer_info&                positions,
+                      const py::buffer_info&                sources,
+                      const py::buffer_info&                output,
+                      const py::object&                     zero_mode_context,
+                      const libewald::VerletNeighborList<>* neighbors) override
         {
             const auto position_field =
                 field_view_from_info<const double, 3>(positions, "positions");
@@ -454,7 +454,7 @@ class PreparedParticleMesh
             }
         }
 
-        void update_cell(const libewald::PeriodicCell& cell) override { plan_.update_cell(cell); }
+        void update_cell(const libewald::PeriodicCell<>& cell) override { plan_.update_cell(cell); }
 
        private:
         plan                     plan_;
@@ -463,13 +463,13 @@ class PreparedParticleMesh
     };
 
     template <class Kernel, std::size_t SplineOrder = 1>
-    static std::unique_ptr<Concept> make_model(const libewald::PeriodicCell& cell,
-                                               const Kernel&                 kernel,
-                                               libewald::EwaldCutoffs        cutoffs,
-                                               libewald::GridShape           grid,
-                                               std::size_t                   spline_order,
-                                               std::size_t                   fft_threads,
-                                               std::size_t                   threads)
+    static std::unique_ptr<Concept> make_model(const libewald::PeriodicCell<>& cell,
+                                               const Kernel&                   kernel,
+                                               libewald::EwaldCutoffs<>        cutoffs,
+                                               libewald::GridShape             grid,
+                                               std::size_t                     spline_order,
+                                               std::size_t                     fft_threads,
+                                               std::size_t                     threads)
     {
         if (spline_order == SplineOrder)
         {
@@ -486,13 +486,13 @@ class PreparedParticleMesh
 
    public:
     template <class Kernel>
-    PreparedParticleMesh(const libewald::PeriodicCell& cell,
-                         const Kernel&                 kernel,
-                         libewald::EwaldCutoffs        cutoffs,
-                         libewald::GridShape           grid,
-                         std::size_t                   spline_order,
-                         std::size_t                   fft_threads,
-                         std::size_t                   threads)
+    PreparedParticleMesh(const libewald::PeriodicCell<>& cell,
+                         const Kernel&                   kernel,
+                         libewald::EwaldCutoffs<>        cutoffs,
+                         libewald::GridShape             grid,
+                         std::size_t                     spline_order,
+                         std::size_t                     fft_threads,
+                         std::size_t                     threads)
         : implementation_(
               make_model(cell, kernel, cutoffs, grid, spline_order, fft_threads, threads))
     {
@@ -518,7 +518,7 @@ class PreparedParticleMesh
                                   optional_neighbor_list(neighbor_list));
     }
 
-    void update_cell(const libewald::PeriodicCell& cell) { implementation_->update_cell(cell); }
+    void update_cell(const libewald::PeriodicCell<>& cell) { implementation_->update_cell(cell); }
 
    private:
     std::unique_ptr<Concept> implementation_;
@@ -544,7 +544,7 @@ class PreparedParticleMesh
             "PreparedParticleMesh requires a libewald build with FFTW enabled");
     }
 
-    void update_cell(const libewald::PeriodicCell&)
+    void update_cell(const libewald::PeriodicCell<>&)
     {
         throw std::runtime_error(
             "PreparedParticleMesh requires a libewald build with FFTW enabled");
@@ -556,18 +556,18 @@ template <class Kernel>
 void bind_prepared_ewald_constructor(py::class_<PreparedEwald>& type)
 {
     type.def(py::init(
-                 [](const libewald::PeriodicCell& cell,
-                    const Kernel&                 kernel,
-                    double                        real_space_cutoff,
-                    double                        reciprocal_space_cutoff,
-                    std::size_t                   particle_capacity,
-                    std::size_t                   threads)
+                 [](const libewald::PeriodicCell<>& cell,
+                    const Kernel&                   kernel,
+                    double                          real_space_cutoff,
+                    double                          reciprocal_space_cutoff,
+                    std::size_t                     particle_capacity,
+                    std::size_t                     threads)
                  {
                      return PreparedEwald(
                          cell,
                          kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
+                         libewald::EwaldCutoffs<>{.real_space       = real_space_cutoff,
+                                                  .reciprocal_space = reciprocal_space_cutoff},
                          particle_capacity,
                          threads);
                  }),
@@ -583,20 +583,20 @@ template <class Kernel>
 void bind_prepared_particle_mesh_constructor(py::class_<PreparedParticleMesh>& type)
 {
     type.def(py::init(
-                 [](const libewald::PeriodicCell& cell,
-                    const Kernel&                 kernel,
-                    double                        real_space_cutoff,
-                    double                        reciprocal_space_cutoff,
-                    libewald::GridShape           grid,
-                    std::size_t                   spline_order,
-                    std::size_t                   fft_threads,
-                    std::size_t                   threads)
+                 [](const libewald::PeriodicCell<>& cell,
+                    const Kernel&                   kernel,
+                    double                          real_space_cutoff,
+                    double                          reciprocal_space_cutoff,
+                    libewald::GridShape             grid,
+                    std::size_t                     spline_order,
+                    std::size_t                     fft_threads,
+                    std::size_t                     threads)
                  {
                      return PreparedParticleMesh(
                          cell,
                          kernel,
-                         libewald::EwaldCutoffs{.real_space       = real_space_cutoff,
-                                                .reciprocal_space = reciprocal_space_cutoff},
+                         libewald::EwaldCutoffs<>{.real_space       = real_space_cutoff,
+                                                  .reciprocal_space = reciprocal_space_cutoff},
                          grid,
                          spline_order,
                          fft_threads,
@@ -687,27 +687,27 @@ PYBIND11_MODULE(_core, module)
 {
     module.doc() = "Python bindings for libewald.";
 
-    py::class_<libewald::PeriodicCell>(module, "PeriodicCell", R"doc(
+    py::class_<libewald::PeriodicCell<>>(module, "PeriodicCell", R"doc(
 Geometry of a three-dimensional periodic simulation cell.
 
 The columns of ``lattice`` are the real-space lattice vectors.
 )doc")
         .def(py::init([](const py::buffer& lattice)
-                      { return libewald::PeriodicCell(matrix_from_buffer(lattice)); }),
+                      { return libewald::PeriodicCell<>(matrix_from_buffer(lattice)); }),
              py::arg("lattice"))
         .def_property_readonly("lattice",
-                               [](const libewald::PeriodicCell& cell)
+                               [](const libewald::PeriodicCell<>& cell)
                                { return matrix_to_numpy(cell.lattice()); })
         .def_property_readonly("inverse_lattice",
-                               [](const libewald::PeriodicCell& cell)
+                               [](const libewald::PeriodicCell<>& cell)
                                { return matrix_to_numpy(cell.inverse_lattice()); })
         .def_property_readonly("reciprocal_lattice",
-                               [](const libewald::PeriodicCell& cell)
+                               [](const libewald::PeriodicCell<>& cell)
                                { return matrix_to_numpy(cell.reciprocal_lattice()); })
-        .def_property_readonly("volume", &libewald::PeriodicCell::volume)
+        .def_property_readonly("volume", &libewald::PeriodicCell<>::volume)
         .def(
             "fractional_to_cartesian",
-            [](const libewald::PeriodicCell& cell, const py::buffer& fractional)
+            [](const libewald::PeriodicCell<>& cell, const py::buffer& fractional)
             {
                 return vector_to_numpy(
                     cell.fractional_to_cartesian(vector_from_buffer(fractional, "fractional")));
@@ -715,7 +715,7 @@ The columns of ``lattice`` are the real-space lattice vectors.
             py::arg("fractional"))
         .def(
             "cartesian_to_fractional",
-            [](const libewald::PeriodicCell& cell, const py::buffer& cartesian)
+            [](const libewald::PeriodicCell<>& cell, const py::buffer& cartesian)
             {
                 return vector_to_numpy(
                     cell.cartesian_to_fractional(vector_from_buffer(cartesian, "cartesian")));
@@ -741,24 +741,24 @@ The columns of ``lattice`` are the real-space lattice vectors.
 
     module.def(
         "minimum_particle_mesh_grid",
-        &libewald::minimum_particle_mesh_grid,
+        &libewald::minimum_particle_mesh_grid<double>,
         py::arg("cell"),
         py::arg("reciprocal_space_cutoff"),
         R"doc(Return the smallest Nyquist-safe particle-mesh grid for a cell and cutoff.)doc");
 
-    py::class_<libewald::VerletNeighborList>(
+    py::class_<libewald::VerletNeighborList<>>(
         module,
         "VerletNeighborList",
         "Parallel Verlet candidate list for repeated real-space Ewald evaluations.")
         .def(py::init<>())
         .def(
             "rebuild",
-            [](libewald::VerletNeighborList& self,
-               const libewald::PeriodicCell& cell,
-               const py::buffer&             positions,
-               double                        cutoff,
-               double                        skin,
-               std::size_t                   threads)
+            [](libewald::VerletNeighborList<>& self,
+               const libewald::PeriodicCell<>& cell,
+               const py::buffer&               positions,
+               double                          cutoff,
+               double                          skin,
+               std::size_t                     threads)
             {
                 const auto position_buffer = checked_buffer(positions, "positions");
                 const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
@@ -774,10 +774,10 @@ The columns of ``lattice`` are the real-space lattice vectors.
             R"doc(Build the list from Cartesian positions using parallel OpenMP work.)doc")
         .def(
             "needs_rebuild",
-            [](const libewald::VerletNeighborList& self,
-               const libewald::PeriodicCell&       cell,
-               const py::buffer&                   positions,
-               double                              cutoff)
+            [](const libewald::VerletNeighborList<>& self,
+               const libewald::PeriodicCell<>&       cell,
+               const py::buffer&                     positions,
+               double                                cutoff)
             {
                 const auto position_buffer = checked_buffer(positions, "positions");
                 const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
@@ -786,8 +786,8 @@ The columns of ``lattice`` are the real-space lattice vectors.
             py::arg("cell"),
             py::arg("positions"),
             py::arg("cutoff"))
-        .def_property_readonly("particle_count", &libewald::VerletNeighborList::particle_count)
-        .def_property_readonly("skin", &libewald::VerletNeighborList::skin);
+        .def_property_readonly("particle_count", &libewald::VerletNeighborList<>::particle_count)
+        .def_property_readonly("skin", &libewald::VerletNeighborList<>::skin);
 
     auto prepared_particle_mesh = py::class_<PreparedParticleMesh>(module,
                                                                    "PreparedParticleMesh",
@@ -801,9 +801,9 @@ buffers may be strided. A StrainDerivativeKernel produces field derivatives
 into a caller-provided buffer. ``update_cell`` rebuilds only cell-dependent reciprocal
 operators; the FFT plans and mesh storage remain reusable.
 )doc");
-    bind_prepared_particle_mesh_constructor<libewald::CoulombPotentialKernel>(
+    bind_prepared_particle_mesh_constructor<libewald::CoulombPotentialKernel<>>(
         prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::YukawaChargeKernel>(prepared_particle_mesh);
+    bind_prepared_particle_mesh_constructor<libewald::YukawaChargeKernel<>>(prepared_particle_mesh);
     bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<1, 0>>(
         prepared_particle_mesh);
     bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<0, 0>>(
@@ -841,8 +841,8 @@ The constructor allocates the plan and workspace. ``evaluate`` reuses them and
 writes into the caller-provided ``out`` buffer, whose shape must match the
 kernel result field. The position and source buffers may be strided.
 )doc");
-    bind_prepared_ewald_constructor<libewald::CoulombPotentialKernel>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::YukawaChargeKernel>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::CoulombPotentialKernel<>>(prepared_ewald);
+    bind_prepared_ewald_constructor<libewald::YukawaChargeKernel<>>(prepared_ewald);
     bind_prepared_ewald_constructor<libewald::MultipoleKernel<1, 0>>(prepared_ewald);
     bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 0>>(prepared_ewald);
     bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 1>>(prepared_ewald);
@@ -867,16 +867,16 @@ kernel result field. The position and source buffers may be strided.
             py::arg("neighbor_list")     = py::none())
         .def("update_cell", &PreparedEwald::update_cell, py::arg("cell"));
 
-    py::class_<libewald::CoulombPotentialKernel>(
+    py::class_<libewald::CoulombPotentialKernel<>>(
         module, "CoulombPotentialKernel", "Gaussian Ewald splitting for scalar charges.")
         .def(py::init(
                  [](double alpha)
                  {
                      validate_alpha(alpha);
-                     return libewald::CoulombPotentialKernel(alpha);
+                     return libewald::CoulombPotentialKernel<>(alpha);
                  }),
              py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombPotentialKernel::alpha);
+        .def_property_readonly("alpha", &libewald::CoulombPotentialKernel<>::alpha);
 
     using Convention = libewald::MultipoleKernelConvention;
     py::enum_<Convention>(module, "MultipoleKernelConvention")
@@ -935,22 +935,22 @@ kernel result field. The position and source buffers may be strided.
         "Cartesian axes; results have derivative_order + 1. Supported orders are "
         "(0, 0), (0, 1), (1, 0), (1, 1) for physical_field and (2, 1) for raw_derivative.");
 
-    py::class_<libewald::YukawaChargeKernel>(
+    py::class_<libewald::YukawaChargeKernel<>>(
         module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
         .def(py::init(
                  [](double alpha, double kappa)
                  {
                      validate_alpha(alpha);
                      validate_kappa(kappa);
-                     return libewald::YukawaChargeKernel(alpha, kappa);
+                     return libewald::YukawaChargeKernel<>(alpha, kappa);
                  }),
              py::arg("alpha"),
              py::arg("kappa"))
-        .def_property_readonly("alpha", &libewald::YukawaChargeKernel::alpha)
-        .def_property_readonly("kappa", &libewald::YukawaChargeKernel::kappa);
+        .def_property_readonly("alpha", &libewald::YukawaChargeKernel<>::alpha)
+        .def_property_readonly("kappa", &libewald::YukawaChargeKernel<>::kappa);
 
-    using MultipoleZeroModeContext = libewald::MultipoleZeroModeContext;
-    py::class_<MultipoleZeroModeContext>(
+    using MultipoleContext = libewald::MultipoleZeroModeContext<>;
+    py::class_<MultipoleContext>(
         module,
         "MultipoleZeroModeContext",
         "Dipole moment and boundary conditions for a Coulomb field zero mode.")
@@ -959,39 +959,37 @@ kernel result field. The position and source buffers may be strided.
                  {
                      validate_volume(volume);
                      validate_external_permittivity(external_permittivity);
-                     return MultipoleZeroModeContext{
-                         vector_from_buffer(total_dipole, "total_dipole"),
-                         volume,
-                         external_permittivity};
+                     return MultipoleContext{vector_from_buffer(total_dipole, "total_dipole"),
+                                             volume,
+                                             external_permittivity};
                  }),
              py::arg("total_dipole"),
              py::arg("volume"),
              py::arg("external_permittivity") = std::numeric_limits<double>::infinity())
         .def_property(
             "total_dipole",
-            [](const MultipoleZeroModeContext& context)
-            { return vector_to_numpy(context.total_dipole); },
-            [](MultipoleZeroModeContext& context, const py::buffer& total_dipole)
+            [](const MultipoleContext& context) { return vector_to_numpy(context.total_dipole); },
+            [](MultipoleContext& context, const py::buffer& total_dipole)
             { context.total_dipole = vector_from_buffer(total_dipole, "total_dipole"); })
         .def_property(
             "volume",
-            [](const MultipoleZeroModeContext& context) { return context.volume; },
-            [](MultipoleZeroModeContext& context, double volume)
+            [](const MultipoleContext& context) { return context.volume; },
+            [](MultipoleContext& context, double volume)
             {
                 validate_volume(volume);
                 context.volume = volume;
             })
         .def_property(
             "external_permittivity",
-            [](const MultipoleZeroModeContext& context) { return context.external_permittivity; },
-            [](MultipoleZeroModeContext& context, double external_permittivity)
+            [](const MultipoleContext& context) { return context.external_permittivity; },
+            [](MultipoleContext& context, double external_permittivity)
             {
                 validate_external_permittivity(external_permittivity);
                 context.external_permittivity = external_permittivity;
             });
 
-    using YukawaZeroModeContext = libewald::YukawaChargeKernel::zero_mode_context_type;
-    py::class_<YukawaZeroModeContext>(
+    using YukawaContext = libewald::YukawaChargeKernel<>::zero_mode_context_type;
+    py::class_<YukawaContext>(
         module,
         "YukawaZeroModeContext",
         "Total charge and cell volume for the finite Yukawa reciprocal zero mode.")
@@ -999,22 +997,22 @@ kernel result field. The position and source buffers may be strided.
                  [](double total_charge, double volume)
                  {
                      validate_volume(volume);
-                     return YukawaZeroModeContext{total_charge, volume};
+                     return YukawaContext{total_charge, volume};
                  }),
              py::arg("total_charge"),
              py::arg("volume"))
-        .def_readwrite("total_charge", &YukawaZeroModeContext::total_charge)
+        .def_readwrite("total_charge", &YukawaContext::total_charge)
         .def_property(
             "volume",
-            [](const YukawaZeroModeContext& context) { return context.volume; },
-            [](YukawaZeroModeContext& context, double volume)
+            [](const YukawaContext& context) { return context.volume; },
+            [](YukawaContext& context, double volume)
             {
                 validate_volume(volume);
                 context.volume = volume;
             });
-    bind_strain_kernel<libewald::CoulombPotentialKernel>(
+    bind_strain_kernel<libewald::CoulombPotentialKernel<>>(
         module, "_CoulombPotentialStrain", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::YukawaChargeKernel>(
+    bind_strain_kernel<libewald::YukawaChargeKernel<>>(
         module, "_YukawaStrain", prepared_ewald, prepared_particle_mesh);
     bind_strain_kernel<libewald::MultipoleKernel<0, 0>>(
         module, "_MultipoleStrain_0_0", prepared_ewald, prepared_particle_mesh);

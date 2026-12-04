@@ -21,6 +21,38 @@ std::mutex& fftw_planner_mutex()
     return mutex;
 }
 
+// FFTW exposes independent float/double APIs. Keep precision dispatch inside
+// the adapter so mesh algorithms only depend on the typed buffer contract.
+template <class Real>
+struct FftwApi;
+template <>
+struct FftwApi<float>
+{
+    using plan_type                          = fftwf_plan;
+    using complex_type                       = fftwf_complex;
+    static constexpr auto initialize_threads = fftwf_init_threads;
+    static constexpr auto plan_with_threads  = fftwf_plan_with_nthreads;
+    static constexpr auto allocate           = fftwf_alloc_complex;
+    static constexpr auto free               = fftwf_free;
+    static constexpr auto plan_many          = fftwf_plan_many_dft;
+    static constexpr auto destroy            = fftwf_destroy_plan;
+    static constexpr auto execute            = fftwf_execute_dft;
+};
+template <>
+struct FftwApi<double>
+{
+    using plan_type                          = fftw_plan;
+    using complex_type                       = fftw_complex;
+    static constexpr auto initialize_threads = fftw_init_threads;
+    static constexpr auto plan_with_threads  = fftw_plan_with_nthreads;
+    static constexpr auto allocate           = fftw_alloc_complex;
+    static constexpr auto free               = fftw_free;
+    static constexpr auto plan_many          = fftw_plan_many_dft;
+    static constexpr auto destroy            = fftw_destroy_plan;
+    static constexpr auto execute            = fftw_execute_dft;
+};
+
+template <std::floating_point Real>
 void initialize_fftw_threads()
 {
     static std::once_flag initialization_flag;
@@ -28,23 +60,27 @@ void initialize_fftw_threads()
         initialization_flag,
         []
         {
-            if (fftw_init_threads() == 0)
-            {
+            if (FftwApi<Real>::initialize_threads() == 0)
                 throw std::runtime_error("FFTW could not initialize its threading support");
-            }
         });
 }
 
-fftw_plan as_fftw_plan(void* plan) noexcept { return static_cast<fftw_plan>(plan); }
-
-fftw_complex* as_fftw_complex(double* data) noexcept
+template <std::floating_point Real>
+auto as_fftw_plan(void* plan) noexcept
 {
-    return reinterpret_cast<fftw_complex*>(data);
+    return static_cast<typename FftwApi<Real>::plan_type>(plan);
+}
+
+template <std::floating_point Real>
+auto as_fftw_complex(Real* data) noexcept
+{
+    return reinterpret_cast<typename FftwApi<Real>::complex_type*>(data);
 }
 
 }  // namespace
 
-FftwBackend::FftwBackend(std::size_t thread_count) : thread_count_(thread_count)
+template <std::floating_point Real>
+FftwBackend<Real>::FftwBackend(std::size_t thread_count) : thread_count_(thread_count)
 {
     if (thread_count_ == 0 || thread_count_ > static_cast<std::size_t>(INT_MAX))
     {
@@ -52,8 +88,9 @@ FftwBackend::FftwBackend(std::size_t thread_count) : thread_count_(thread_count)
     }
 }
 
-FftwBackend::ComplexBuffer::ComplexBuffer(std::size_t complex_value_count)
-    : data_(reinterpret_cast<double*>(fftw_alloc_complex(complex_value_count))),
+template <std::floating_point Real>
+FftwBackend<Real>::ComplexBuffer::ComplexBuffer(std::size_t complex_value_count)
+    : data_(reinterpret_cast<Real*>(FftwApi<Real>::allocate(complex_value_count))),
       size_(complex_value_count)
 {
     if (complex_value_count != 0 && data_ == nullptr)
@@ -63,54 +100,70 @@ FftwBackend::ComplexBuffer::ComplexBuffer(std::size_t complex_value_count)
     clear();
 }
 
-FftwBackend::ComplexBuffer::~ComplexBuffer() { fftw_free(data_); }
+template <std::floating_point Real>
+FftwBackend<Real>::ComplexBuffer::~ComplexBuffer()
+{
+    FftwApi<Real>::free(data_);
+}
 
-FftwBackend::ComplexBuffer::ComplexBuffer(ComplexBuffer&& other) noexcept
+template <std::floating_point Real>
+FftwBackend<Real>::ComplexBuffer::ComplexBuffer(ComplexBuffer&& other) noexcept
     : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0))
 {
 }
 
-FftwBackend::ComplexBuffer& FftwBackend::ComplexBuffer::operator=(ComplexBuffer&& other) noexcept
+template <std::floating_point Real>
+typename FftwBackend<Real>::ComplexBuffer& FftwBackend<Real>::ComplexBuffer::operator=(
+    ComplexBuffer&& other) noexcept
 {
     if (this != &other)
     {
-        fftw_free(data_);
+        FftwApi<Real>::free(data_);
         data_ = std::exchange(other.data_, nullptr);
         size_ = std::exchange(other.size_, 0);
     }
     return *this;
 }
 
-void FftwBackend::ComplexBuffer::clear() noexcept { std::fill_n(data_, 2 * size_, 0.0); }
+template <std::floating_point Real>
+void FftwBackend<Real>::ComplexBuffer::clear() noexcept
+{
+    std::fill_n(data_, 2 * size_, 0.0);
+}
 
-double& FftwBackend::ComplexBuffer::real(std::size_t index) noexcept
+template <std::floating_point Real>
+Real& FftwBackend<Real>::ComplexBuffer::real(std::size_t index) noexcept
 {
     assert(index < size_);
     return data_[2 * index];
 }
 
-const double& FftwBackend::ComplexBuffer::real(std::size_t index) const noexcept
+template <std::floating_point Real>
+const Real& FftwBackend<Real>::ComplexBuffer::real(std::size_t index) const noexcept
 {
     assert(index < size_);
     return data_[2 * index];
 }
 
-double& FftwBackend::ComplexBuffer::imaginary(std::size_t index) noexcept
+template <std::floating_point Real>
+Real& FftwBackend<Real>::ComplexBuffer::imaginary(std::size_t index) noexcept
 {
     assert(index < size_);
     return data_[2 * index + 1];
 }
 
-const double& FftwBackend::ComplexBuffer::imaginary(std::size_t index) const noexcept
+template <std::floating_point Real>
+const Real& FftwBackend<Real>::ComplexBuffer::imaginary(std::size_t index) const noexcept
 {
     assert(index < size_);
     return data_[2 * index + 1];
 }
 
-FftwBackend::Plan::Plan(GridShape    shape,
-                        std::size_t  batch_size,
-                        FftDirection direction,
-                        std::size_t  thread_count)
+template <std::floating_point Real>
+FftwBackend<Real>::Plan::Plan(GridShape    shape,
+                              std::size_t  batch_size,
+                              FftDirection direction,
+                              std::size_t  thread_count)
     : shape_(shape),
       batch_size_(batch_size),
       point_count_(shape.point_count()),
@@ -145,37 +198,39 @@ FftwBackend::Plan::Plan(GridShape    shape,
     // FFTW planner state is process-global. Serializing plan construction and
     // destruction lets independent libewald plans be prepared safely.
     const std::lock_guard lock(fftw_planner_mutex());
-    initialize_fftw_threads();
-    fftw_plan_with_nthreads(static_cast<int>(thread_count_));
-    plan_ = fftw_plan_many_dft(3,
-                               dimensions,
-                               static_cast<int>(batch_size_),
-                               as_fftw_complex(planning_buffer.data_),
-                               nullptr,
-                               1,
-                               static_cast<int>(point_count_),
-                               as_fftw_complex(planning_buffer.data_),
-                               nullptr,
-                               1,
-                               static_cast<int>(point_count_),
-                               sign,
-                               FFTW_ESTIMATE);
+    initialize_fftw_threads<Real>();
+    FftwApi<Real>::plan_with_threads(static_cast<int>(thread_count_));
+    plan_ = FftwApi<Real>::plan_many(3,
+                                     dimensions,
+                                     static_cast<int>(batch_size_),
+                                     as_fftw_complex(planning_buffer.data_),
+                                     nullptr,
+                                     1,
+                                     static_cast<int>(point_count_),
+                                     as_fftw_complex(planning_buffer.data_),
+                                     nullptr,
+                                     1,
+                                     static_cast<int>(point_count_),
+                                     sign,
+                                     FFTW_ESTIMATE);
     if (plan_ == nullptr)
     {
         throw std::runtime_error("FFTW could not create a three-dimensional plan");
     }
 }
 
-FftwBackend::Plan::~Plan()
+template <std::floating_point Real>
+FftwBackend<Real>::Plan::~Plan()
 {
     if (plan_ != nullptr)
     {
         const std::lock_guard lock(fftw_planner_mutex());
-        fftw_destroy_plan(as_fftw_plan(plan_));
+        FftwApi<Real>::destroy(as_fftw_plan<Real>(plan_));
     }
 }
 
-FftwBackend::Plan::Plan(Plan&& other) noexcept
+template <std::floating_point Real>
+FftwBackend<Real>::Plan::Plan(Plan&& other) noexcept
     : shape_(other.shape_),
       batch_size_(std::exchange(other.batch_size_, 0)),
       point_count_(std::exchange(other.point_count_, 0)),
@@ -184,14 +239,15 @@ FftwBackend::Plan::Plan(Plan&& other) noexcept
 {
 }
 
-FftwBackend::Plan& FftwBackend::Plan::operator=(Plan&& other) noexcept
+template <std::floating_point Real>
+typename FftwBackend<Real>::Plan& FftwBackend<Real>::Plan::operator=(Plan&& other) noexcept
 {
     if (this != &other)
     {
         if (plan_ != nullptr)
         {
             const std::lock_guard lock(fftw_planner_mutex());
-            fftw_destroy_plan(as_fftw_plan(plan_));
+            FftwApi<Real>::destroy(as_fftw_plan<Real>(plan_));
         }
         shape_        = other.shape_;
         batch_size_   = std::exchange(other.batch_size_, 0);
@@ -202,26 +258,33 @@ FftwBackend::Plan& FftwBackend::Plan::operator=(Plan&& other) noexcept
     return *this;
 }
 
-void FftwBackend::Plan::execute(ComplexBuffer& buffer) const
+template <std::floating_point Real>
+void FftwBackend<Real>::Plan::execute(ComplexBuffer& buffer) const
 {
     if (buffer.size() != required_buffer_size())
     {
         throw std::invalid_argument("FFT buffer size does not match the plan");
     }
-    fftw_execute_dft(
-        as_fftw_plan(plan_), as_fftw_complex(buffer.data_), as_fftw_complex(buffer.data_));
+    FftwApi<Real>::execute(
+        as_fftw_plan<Real>(plan_), as_fftw_complex(buffer.data_), as_fftw_complex(buffer.data_));
 }
 
-FftwBackend::buffer_type FftwBackend::make_buffer(std::size_t complex_value_count) const
+template <std::floating_point Real>
+typename FftwBackend<Real>::buffer_type FftwBackend<Real>::make_buffer(
+    std::size_t complex_value_count) const
 {
     return buffer_type(complex_value_count);
 }
 
-FftwBackend::plan_type FftwBackend::make_plan(GridShape    shape,
-                                              std::size_t  batch_size,
-                                              FftDirection direction) const
+template <std::floating_point Real>
+typename FftwBackend<Real>::plan_type FftwBackend<Real>::make_plan(GridShape    shape,
+                                                                   std::size_t  batch_size,
+                                                                   FftDirection direction) const
 {
     return plan_type(shape, batch_size, direction, thread_count_);
 }
+
+template class FftwBackend<float>;
+template class FftwBackend<double>;
 
 }  // namespace libewald

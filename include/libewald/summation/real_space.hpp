@@ -26,17 +26,20 @@ namespace detail
 /// @brief Kernel whose real-space operator can be applied by tensor contraction.
 template <class Kernel>
 concept RealSpaceSummationKernel =
-    EwaldKernel<Kernel> &&
-    std::same_as<typename Kernel::coordinate_type, PeriodicCell::vector_type> &&
+    EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
+    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::source_type::value_type> &&
+    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
+    std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
     TensorArgument<typename Kernel::result_type> &&
     KernelOperatorContractible<Kernel,
                                typename Kernel::real_space_operator_type,
                                typename Kernel::source_type>;
 
 /// @brief Return whether a Cartesian vector is exactly the origin.
-inline bool is_zero_vector(const PeriodicCell::vector_type& vector) noexcept
+template <std::floating_point Real>
+inline bool is_zero_vector(const Tensor<Real, 3>& vector) noexcept
 {
-    return vector(0) == 0.0 && vector(1) == 0.0 && vector(2) == 0.0;
+    return vector(0) == Real{0} && vector(1) == Real{0} && vector(2) == Real{0};
 }
 }  // namespace detail
 
@@ -76,12 +79,12 @@ template <detail::RealSpaceSummationKernel Kernel,
           RealSpaceNeighborList            NeighborList>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto real_space_sum(const PeriodicCell&  cell,
-                                  const Kernel&        kernel,
-                                  const PositionField& positions,
-                                  const SourceField&   sources,
-                                  double               cutoff,
-                                  const NeighborList&  neighbors)
+[[nodiscard]] auto real_space_sum(const PeriodicCell<detail::kernel_scalar_t<Kernel>>& cell,
+                                  const Kernel&                                        kernel,
+                                  const PositionField&                                 positions,
+                                  const SourceField&                                   sources,
+                                  detail::kernel_scalar_t<Kernel>                      cutoff,
+                                  const NeighborList&                                  neighbors)
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
     detail::validate_cutoff(cutoff);

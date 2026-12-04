@@ -16,7 +16,7 @@ For example, a dipole field mesh refinement can be evaluated as follows:
 
 .. code-block:: cpp
 
-   using Settings = libewald::ParticleMeshEwaldSettings;
+   using Settings = libewald::ParticleMeshEwaldSettings<>;
    const std::array<Settings, 3> settings{
        Settings{cutoffs, {.x = 16, .y = 16, .z = 16}},
        Settings{cutoffs, {.x = 24, .y = 24, .z = 24}},
@@ -25,7 +25,7 @@ For example, a dipole field mesh refinement can be evaluated as follows:
 
    const auto estimate = libewald::estimate_particle_mesh_field_convergence(
        settings, cell, libewald::MultipoleKernel<1, 0>{alpha}, positions, dipoles,
-       zero_mode_context, libewald::FftwBackend{});
+       zero_mode_context, libewald::FftwBackend<>{});
 
    if (estimate.converged() && estimate.fine_error <= target_field_tolerance) {
        // The finest setting is suitable for this configuration and target.

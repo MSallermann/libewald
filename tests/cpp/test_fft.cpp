@@ -9,7 +9,7 @@ TEST_CASE("Batched FFTW transforms use component-major grids", "[fft]")
     constexpr libewald::GridShape shape{.x = 2, .y = 2, .z = 2};
     constexpr std::size_t         batch_size  = 2;
     const std::size_t             point_count = shape.point_count();
-    const libewald::FftwBackend   backend(2);
+    const libewald::FftwBackend<> backend(2);
     auto                          values = backend.make_buffer(batch_size * point_count);
     values.real(0)                       = 1.25;
     values.real(point_count)             = -2.5;
@@ -41,8 +41,8 @@ TEST_CASE("FFT plans validate grid and buffer sizes", "[fft]")
     REQUIRE_THROWS_AS((libewald::GridShape{.x = 0, .y = 2, .z = 2}.point_count()),
                       std::invalid_argument);
 
-    const libewald::FftwBackend backend;
-    const auto                  plan =
+    const libewald::FftwBackend<> backend;
+    const auto                    plan =
         backend.make_plan({.x = 3, .y = 3, .z = 3}, 1, libewald::FftDirection::forward);
     auto wrong_size = backend.make_buffer(26);
     REQUIRE_THROWS_AS(plan.execute(wrong_size), std::invalid_argument);

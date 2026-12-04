@@ -14,7 +14,7 @@ namespace
 using namespace libewald;
 using Kernel = example::CoupledYukawaKernel;
 
-Kernel::zero_mode_context_type context_for(const PeriodicCell&           cell,
+Kernel::zero_mode_context_type context_for(const PeriodicCell<>&         cell,
                                            const TensorField<double, 2>& sources)
 {
     Kernel::zero_mode_context_type context;
@@ -28,13 +28,13 @@ Kernel::zero_mode_context_type context_for(const PeriodicCell&           cell,
 int main()
 {
     using namespace libewald;
-    PeriodicCell::matrix_type lattice;
+    PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 6.1;
     lattice(1, 1) = 6.4;
     lattice(2, 2) = 6.7;
     lattice(0, 1) = 0.4;
     lattice(1, 2) = 0.3;
-    const PeriodicCell     cell(lattice);
+    const PeriodicCell<>   cell(lattice);
     TensorField<double, 3> positions(2);
     positions(0, 0) = 0.4;
     positions(0, 1) = 0.7;
@@ -51,7 +51,7 @@ int main()
     const Kernel                               kernel(0.7, 0.6);
     const example::CoupledYukawaGradientKernel gradient_kernel(0.7, 0.6);
     const StrainDerivativeKernel               strain_kernel(kernel);
-    const EwaldCutoffs                         cutoffs{.real_space = 7.2, .reciprocal_space = 2.3};
+    const EwaldCutoffs<>                       cutoffs{.real_space = 7.2, .reciprocal_space = 2.3};
     const OpenMPExecutor                       executor(2);
     const AllPairsNeighborList                 neighbors(positions.size());
     const auto                                 context = context_for(cell, sources);
@@ -168,7 +168,7 @@ int main()
                 auto shifted  = positions;
                 for (std::size_t c = 0; c < 3; ++c) deformed(a, c) += sign * h * lattice(b, c);
                 for (std::size_t i = 0; i < 2; ++i) shifted(i, a) += sign * h * positions(i, b);
-                const PeriodicCell strained_cell(deformed);
+                const PeriodicCell<> strained_cell(deformed);
                 field_plan.update_cell(strained_cell);
                 auto& output = sign > 0 ? plus : minus;
                 evaluate_into(field_plan,
@@ -207,9 +207,9 @@ int main()
 #ifdef LIBEWALD_HAS_FFTW
     // The same custom kernels work together with one source FFT and a batched inverse.
     ParticleMeshFieldPlan      mesh_plan(cell,
-                                         ParticleMeshParameters{{15, 15, 15}, 2.3, 7.2},
-                                         FftwBackend{},
-                                         CubicBSplineMeshInterpolation{},
+                                         ParticleMeshParameters<>{{15, 15, 15}, 2.3, 7.2},
+                                         FftwBackend<>{},
+                                         CubicBSplineMeshInterpolation<>{},
                                          kernel,
                                          gradient_kernel,
                                          strain_kernel);

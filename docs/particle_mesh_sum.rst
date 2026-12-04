@@ -23,18 +23,18 @@ Complete particle-mesh sum
 
    libewald::OpenMPExecutor executor{4};
    libewald::ParticleMeshPlan plan{
-       cell, libewald::CoulombPotentialKernel{0.7},
-       libewald::ParticleMeshParameters{
+       cell, libewald::CoulombPotentialKernel<>{0.7},
+       libewald::ParticleMeshParameters<>{
            .grid = {.x = 32, .y = 32, .z = 32},
            .reciprocal_space_cutoff = 8.0,
            .real_space_cutoff = 6.0,
        },
-       libewald::FftwBackend{executor.concurrency()},
-       libewald::CubicBSplineMeshInterpolation{}};
+       libewald::FftwBackend<>{executor.concurrency()},
+       libewald::CubicBSplineMeshInterpolation<>{}};
    libewald::ParticleMeshWorkspace workspace{plan, executor.concurrency()};
    libewald::TensorField<double> potential(positions.size());
    libewald::AllPairsNeighborList neighbors(positions.size());
-   libewald::CoulombPotentialKernel::zero_mode_context_type context;
+   libewald::CoulombPotentialKernel<>::zero_mode_context_type context;
 
    libewald::evaluate_into(
        plan, positions, charges, potential.view(), context,
@@ -59,8 +59,8 @@ path for several reciprocal kernels:
    libewald::ParticleMeshFieldPlan plan{
        cell,
        parameters,
-       libewald::FftwBackend{},
-       libewald::TrilinearMeshInterpolation{},
+       libewald::FftwBackend<>{},
+       libewald::TrilinearMeshInterpolation<>{},
        Field{0.7},
        Gradient{0.7},
    };
@@ -99,13 +99,13 @@ particle-mesh plan:
 
    libewald::ParticleMeshPlan plan{
        cell,
-       libewald::CoulombPotentialKernel{0.7},
-       libewald::ParticleMeshParameters{
+       libewald::CoulombPotentialKernel<>{0.7},
+       libewald::ParticleMeshParameters<>{
            .grid = {.x = 32, .y = 32, .z = 32},
            .reciprocal_space_cutoff = 8.0,
            .real_space_cutoff = 2.0,
        },
-       libewald::FftwBackend{8},
+       libewald::FftwBackend<>{8},
    };
 
    libewald::OpenMPExecutor executor{8};
@@ -133,7 +133,7 @@ Backend interface
 
 The particle-mesh templates depend on ``libewald::HostFftBackend``, not on
 FFTW. A host backend supplies a complex buffer type and a reusable batched 3D
-transform plan. ``libewald::FftwBackend`` is the first adapter. Other CPU FFT
+transform plan. ``libewald::FftwBackend<>`` is the first adapter. Other CPU FFT
 libraries can implement the same contract without changing the particle-mesh
 algorithm.
 
@@ -145,7 +145,7 @@ than a transform-only substitution in the current host loop.
 Assignment accuracy
 -------------------
 
-The default ``libewald::TrilinearMeshInterpolation`` uses cloud-in-cell source
+The default ``libewald::TrilinearMeshInterpolation<>`` uses cloud-in-cell source
 assignment and the same weights for result interpolation. Each operation has
 the continuous Fourier window
 

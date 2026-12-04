@@ -87,6 +87,7 @@ class AllPairsNeighborList
  * control of the real-space evaluator, which keeps the list valid when a
  * wrapped particle crosses a cell boundary.
  */
+template <std::floating_point Real = double>
 class VerletNeighborList
 {
    public:
@@ -109,14 +110,14 @@ class VerletNeighborList
      */
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     template <class PositionField, ExecutionPolicy Executor>
-    void rebuild(const PeriodicCell&  cell,
-                 const PositionField& positions,
-                 double               cutoff,
-                 double               skin,
-                 const Executor&      executor)
+    void rebuild(const PeriodicCell<Real>& cell,
+                 const PositionField&      positions,
+                 Real                      cutoff,
+                 Real                      skin,
+                 const Executor&           executor)
     {
         detail::validate_cutoff(cutoff);
-        if (!(skin >= 0.0) || !std::isfinite(skin))
+        if (!(skin >= Real{0}) || !std::isfinite(skin))
         {
             throw std::invalid_argument("Verlet neighbor-list skin must be finite and nonnegative");
         }
@@ -125,11 +126,11 @@ class VerletNeighborList
             throw std::length_error("Verlet neighbor-list particle count exceeds ptrdiff_t");
         }
 
-        const double candidate_cutoff = cutoff + skin;
+        const Real candidate_cutoff = cutoff + skin;
         detail::validate_cutoff(candidate_cutoff);
         const auto translations = real_space_lattice_translations(cell, candidate_cutoff);
 
-        TensorField<double, 3> reference_positions(positions.size());
+        TensorField<Real, 3> reference_positions(positions.size());
         executor.for_each(positions.size(),
                           [&](std::size_t particle, std::size_t)
                           {
@@ -146,7 +147,7 @@ class VerletNeighborList
             {
                 for (std::size_t source = 0; source < positions.size(); ++source)
                 {
-                    PeriodicCell::vector_type displacement;
+                    typename PeriodicCell<Real>::vector_type displacement;
                     for (std::size_t axis = 0; axis < 3; ++axis)
                     {
                         displacement(axis) = positions[target](axis) - positions[source](axis);
@@ -179,7 +180,7 @@ class VerletNeighborList
                 std::size_t output = offsets[target];
                 for (std::size_t source = 0; source < positions.size(); ++source)
                 {
-                    PeriodicCell::vector_type displacement;
+                    typename PeriodicCell<Real>::vector_type displacement;
                     for (std::size_t axis = 0; axis < 3; ++axis)
                     {
                         displacement(axis) = positions[target](axis) - positions[source](axis);
@@ -216,9 +217,9 @@ class VerletNeighborList
      * usable across periodic boundaries.
      */
     template <class PositionField>
-    [[nodiscard]] bool needs_rebuild(const PeriodicCell&  cell,
-                                     const PositionField& positions,
-                                     double               cutoff) const
+    [[nodiscard]] bool needs_rebuild(const PeriodicCell<Real>& cell,
+                                     const PositionField&      positions,
+                                     Real                      cutoff) const
     {
         if (!prepared_ || positions.size() != particle_count() || cutoff != cutoff_ ||
             !same_lattice(cell, *cell_))
@@ -226,10 +227,10 @@ class VerletNeighborList
             return true;
         }
 
-        const double displacement_limit = 0.5 * skin_;
+        const Real displacement_limit = Real{0.5} * skin_;
         for (std::size_t particle = 0; particle < positions.size(); ++particle)
         {
-            PeriodicCell::vector_type displacement;
+            typename PeriodicCell<Real>::vector_type displacement;
             for (std::size_t axis = 0; axis < 3; ++axis)
             {
                 displacement(axis) =
@@ -251,7 +252,7 @@ class VerletNeighborList
     }
 
     /// @brief Return the configured skin distance.
-    [[nodiscard]] double skin() const noexcept { return skin_; }
+    [[nodiscard]] Real skin() const noexcept { return skin_; }
 
     /// @brief Return source candidates for one target particle.
     [[nodiscard]] std::span<const std::size_t> neighbors(std::size_t target) const noexcept
@@ -261,10 +262,11 @@ class VerletNeighborList
     }
 
    private:
-    [[nodiscard]] static bool same_lattice(const PeriodicCell& lhs,
-                                           const PeriodicCell& rhs) noexcept
+    [[nodiscard]] static bool same_lattice(const PeriodicCell<Real>& lhs,
+                                           const PeriodicCell<Real>& rhs) noexcept
     {
-        for (std::size_t component = 0; component < PeriodicCell::matrix_type::size; ++component)
+        for (std::size_t component = 0; component < PeriodicCell<Real>::matrix_type::size;
+             ++component)
         {
             if (lhs.lattice().data()[component] != rhs.lattice().data()[component])
             {
@@ -274,13 +276,13 @@ class VerletNeighborList
         return true;
     }
 
-    std::optional<PeriodicCell> cell_;
-    TensorField<double, 3>      reference_positions_;
-    std::vector<std::size_t>    offsets_;
-    std::vector<std::size_t>    indices_;
-    double                      cutoff_   = 0.0;
-    double                      skin_     = 0.0;
-    bool                        prepared_ = false;
+    std::optional<PeriodicCell<Real>> cell_;
+    TensorField<Real, 3>              reference_positions_;
+    std::vector<std::size_t>          offsets_;
+    std::vector<std::size_t>          indices_;
+    Real                              cutoff_   = Real{0};
+    Real                              skin_     = Real{0};
+    bool                              prepared_ = false;
 };
 
 }  // namespace libewald

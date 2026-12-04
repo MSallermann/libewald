@@ -11,23 +11,23 @@
 
 namespace
 {
-libewald::PeriodicCell reciprocal_unit_cell(double side_length = 2.0 * std::numbers::pi)
+libewald::PeriodicCell<> reciprocal_unit_cell(double side_length = 2.0 * std::numbers::pi)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = side_length;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
 {
     const auto initial_cell = reciprocal_unit_cell();
     const auto updated_cell = reciprocal_unit_cell(4.0 * std::numbers::pi);
-    const libewald::CoulombPotentialKernel                         kernel(0.7);
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
-    constexpr libewald::EwaldCutoffs                               cutoffs{
+    const libewald::CoulombPotentialKernel<>                         kernel(0.7);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
+    constexpr libewald::EwaldCutoffs<>                               cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
@@ -42,9 +42,9 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
     libewald::EwaldPlan plan(initial_cell, kernel, cutoffs);
     plan.update_cell(updated_cell);
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> workspace(2, 1);
-    libewald::TensorField<double>                              prepared_result(2);
-    const libewald::AllPairsNeighborList                       all_pairs(positions.size());
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> workspace(2, 1);
+    libewald::TensorField<double>                                prepared_result(2);
+    const libewald::AllPairsNeighborList                         all_pairs(positions.size());
     libewald::evaluate_into(plan,
                             positions,
                             charges,
@@ -72,10 +72,10 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
 
 TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]")
 {
-    constexpr double                                               alpha = 0.7;
-    const auto                                                     cell  = reciprocal_unit_cell();
-    const libewald::CoulombPotentialKernel                         kernel(alpha);
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    constexpr double                                                 alpha = 0.7;
+    const auto                                                       cell  = reciprocal_unit_cell();
+    const libewald::CoulombPotentialKernel<>                         kernel(alpha);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 0.5 * std::numbers::pi;
@@ -87,7 +87,7 @@ TEST_CASE("Complete Coulomb Ewald sum combines all contributions", "[ewald_sum]"
                                              kernel,
                                              positions,
                                              charges,
-                                             libewald::EwaldCutoffs{
+                                             libewald::EwaldCutoffs<>{
                                                  .real_space       = 2.0,
                                                  .reciprocal_space = 1.01,
                                              },
@@ -131,7 +131,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
                                                   kernel,
                                                   positions,
                                                   dipoles,
-                                                  libewald::EwaldCutoffs{
+                                                  libewald::EwaldCutoffs<>{
                                                       .real_space       = 0.5,
                                                       .reciprocal_space = 0.5,
                                                   },

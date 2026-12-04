@@ -22,7 +22,7 @@ passed to the ``*_into`` APIs:
 
 .. code-block:: cpp
 
-   libewald::VerletNeighborList neighbors;
+   libewald::VerletNeighborList<> neighbors;
    libewald::OpenMPExecutor executor;
    neighbors.rebuild(plan.cell(), positions, plan.real_space_cutoff(), 0.5, executor);
 

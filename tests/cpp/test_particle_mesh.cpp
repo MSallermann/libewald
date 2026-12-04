@@ -15,17 +15,17 @@
 
 namespace
 {
-libewald::PeriodicCell particle_mesh_ewald_cell()
+libewald::PeriodicCell<> particle_mesh_ewald_cell()
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = 2.0 * std::numbers::pi;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
-class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpolation
+class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpolation<>
 {
    public:
     [[nodiscard]] double fourier_window(libewald::GridFrequency,
@@ -40,29 +40,29 @@ class UnitWindowTrilinearInterpolation : public libewald::TrilinearMeshInterpola
 TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligned particles",
           "[particle_mesh_ewald_sum]")
 {
-    const auto                             cell = particle_mesh_ewald_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    libewald::TensorField<double, 3>       positions(2);
+    const auto                               cell = particle_mesh_ewald_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    libewald::TensorField<double, 3>         positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
     libewald::TensorField<double> charges(2);
     charges(0) = 1.0;
     charges(1) = -1.0;
-    constexpr libewald::EwaldCutoffs cutoffs{
+    constexpr libewald::EwaldCutoffs<> cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
-    const libewald::OpenMPExecutor                                 parallel(2);
-    const libewald::AllPairsNeighborList                           all_pairs(positions.size());
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
+    const libewald::OpenMPExecutor                                   parallel(2);
+    const libewald::AllPairsNeighborList                             all_pairs(positions.size());
 
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
-                                          libewald::ParticleMeshParameters{
+                                          libewald::ParticleMeshParameters<>{
                                               .grid                    = {.x = 5, .y = 5, .z = 5},
                                               .reciprocal_space_cutoff = cutoffs.reciprocal_space,
                                               .real_space_cutoff       = cutoffs.real_space,
                                           },
-                                          libewald::FftwBackend{parallel.concurrency()},
+                                          libewald::FftwBackend<>{parallel.concurrency()},
                                           UnitWindowTrilinearInterpolation{});
     libewald::ParticleMeshWorkspace  workspace(plan);
     libewald::TensorField<double>    mesh_result(positions.size());
@@ -82,7 +82,7 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
         REQUIRE(mesh_result(particle) == Catch::Approx(direct_result(particle)).margin(1.0e-12));
     }
 
-    libewald::VerletNeighborList neighbors;
+    libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, parallel);
     libewald::ParticleMeshWorkspace neighbor_workspace(plan);
     libewald::TensorField<double>   neighbor_result(positions.size());
@@ -118,19 +118,19 @@ TEST_CASE("Complete particle-mesh Ewald sum matches direct modes for grid-aligne
 TEST_CASE("Prepared particle-mesh Ewald plan uses cubic B-splines by default",
           "[particle_mesh_ewald_sum]")
 {
-    const auto                             cell = particle_mesh_ewald_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    libewald::TensorField<double, 3>       positions(2);
+    const auto                               cell = particle_mesh_ewald_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    libewald::TensorField<double, 3>         positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
     libewald::TensorField<double> charges(2);
     charges(0) = 1.0;
     charges(1) = -1.0;
-    constexpr libewald::EwaldCutoffs cutoffs{
+    constexpr libewald::EwaldCutoffs<> cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
-    constexpr libewald::GridShape                                  grid{.x = 5, .y = 5, .z = 5};
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    constexpr libewald::GridShape                                    grid{.x = 5, .y = 5, .z = 5};
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
 
     const auto allocating_result = test_support::mesh(cell,
                                                       kernel,
@@ -139,17 +139,17 @@ TEST_CASE("Prepared particle-mesh Ewald plan uses cubic B-splines by default",
                                                       cutoffs,
                                                       grid,
                                                       zero_mode_context,
-                                                      libewald::FftwBackend{});
+                                                      libewald::FftwBackend<>{});
 
     const libewald::ParticleMeshPlan plan(cell,
                                           kernel,
-                                          libewald::ParticleMeshParameters{
+                                          libewald::ParticleMeshParameters<>{
                                               .grid                    = grid,
                                               .reciprocal_space_cutoff = cutoffs.reciprocal_space,
                                               .real_space_cutoff       = cutoffs.real_space,
                                           },
-                                          libewald::FftwBackend{},
-                                          libewald::CubicBSplineMeshInterpolation{});
+                                          libewald::FftwBackend<>{},
+                                          libewald::CubicBSplineMeshInterpolation<>{});
     libewald::ParticleMeshWorkspace  workspace(plan);
     libewald::TensorField<double>    prepared_result(positions.size());
     const libewald::AllPairsNeighborList all_pairs(positions.size());

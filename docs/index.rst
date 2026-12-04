@@ -9,6 +9,7 @@ long-range, tensor-valued functions using analytical kernels.
    :caption: Contents
 
    workflow
+   precision
    ewald_sum
    field_convergence
    particle_mesh_convergence

@@ -94,7 +94,7 @@ class CoupledYukawaKernel
     }
 
    private:
-    libewald::YukawaChargeKernel radial_;
+    libewald::YukawaChargeKernel<> radial_;
 };
 
 /** @brief Spatial gradient of the coupled field, with result axes (component, direction). */
@@ -141,6 +141,6 @@ class CoupledYukawaGradientKernel
     result_type        zero_mode(const zero_mode_context_type&) const noexcept { return {}; }
 
    private:
-    libewald::YukawaChargeKernel radial_;
+    libewald::YukawaChargeKernel<> radial_;
 };
 }  // namespace example

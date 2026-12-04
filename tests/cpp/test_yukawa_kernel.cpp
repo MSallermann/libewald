@@ -12,18 +12,18 @@
 
 namespace
 {
-libewald::PeriodicCell cubic_cell(double side_length)
+libewald::PeriodicCell<> cubic_cell(double side_length)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = side_length;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 libewald::TensorField<double> direct_periodic_yukawa_sum(
-    const libewald::PeriodicCell&           cell,
+    const libewald::PeriodicCell<>&         cell,
     double                                  kappa,
     const libewald::TensorField<double, 3>& positions,
     const libewald::TensorField<double>&    charges,
@@ -34,7 +34,7 @@ libewald::TensorField<double> direct_periodic_yukawa_sum(
     {
         for (std::size_t source = 0; source < positions.size(); ++source)
         {
-            libewald::PeriodicCell::vector_type displacement;
+            libewald::PeriodicCell<>::vector_type displacement;
             for (std::size_t axis = 0; axis < 3; ++axis)
             {
                 displacement(axis) = positions(target, axis) - positions(source, axis);
@@ -58,11 +58,11 @@ libewald::TensorField<double> direct_periodic_yukawa_sum(
 
 TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][yukawa]")
 {
-    constexpr double                   alpha = 0.8;
-    constexpr double                   kappa = 1.3;
-    const libewald::YukawaChargeKernel kernel(alpha, kappa);
+    constexpr double                     alpha = 0.8;
+    constexpr double                     kappa = 1.3;
+    const libewald::YukawaChargeKernel<> kernel(alpha, kappa);
 
-    libewald::YukawaChargeKernel::coordinate_type displacement;
+    libewald::YukawaChargeKernel<>::coordinate_type displacement;
     displacement(0)            = 1.7;
     const double radius        = 1.7;
     const double shift         = kappa / (2.0 * alpha);
@@ -71,7 +71,7 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
                                  (2.0 * radius);
     REQUIRE(kernel.real_space(displacement)() == Catch::Approx(expected_real));
 
-    libewald::YukawaChargeKernel::coordinate_type wavevector;
+    libewald::YukawaChargeKernel<>::coordinate_type wavevector;
     wavevector(0)                   = 1.0;
     wavevector(1)                   = 2.0;
     const double wavevector_squared = 5.0;
@@ -84,7 +84,7 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
                                  kappa * std::erfc(shift);
     REQUIRE(kernel.self()() == Catch::Approx(expected_self));
 
-    libewald::YukawaChargeKernel::zero_mode_context_type context;
+    libewald::YukawaChargeKernel<>::zero_mode_context_type context;
     context.total_charge       = -1.2;
     context.volume             = 7.5;
     const double expected_zero = 4.0 * std::numbers::pi *
@@ -96,10 +96,10 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
 TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
           "[ewald_sum][yukawa]")
 {
-    constexpr double                   alpha = 0.9;
-    constexpr double                   kappa = 1.1;
-    const auto                         cell  = cubic_cell(3.5);
-    const libewald::YukawaChargeKernel kernel(alpha, kappa);
+    constexpr double                     alpha = 0.9;
+    constexpr double                     kappa = 1.1;
+    const auto                           cell  = cubic_cell(3.5);
+    const libewald::YukawaChargeKernel<> kernel(alpha, kappa);
 
     libewald::TensorField<double, 3> positions(3);
     positions(0, 0) = 0.1;
@@ -117,7 +117,7 @@ TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
     charges(1) = -0.4;
     charges(2) = 0.7;
 
-    libewald::YukawaChargeKernel::zero_mode_context_type context;
+    libewald::YukawaChargeKernel<>::zero_mode_context_type context;
     context.total_charge = charges(0) + charges(1) + charges(2);
     context.volume       = cell.volume();
 
@@ -125,7 +125,7 @@ TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
                                                 kernel,
                                                 positions,
                                                 charges,
-                                                libewald::EwaldCutoffs{
+                                                libewald::EwaldCutoffs<>{
                                                     .real_space       = 6.0,
                                                     .reciprocal_space = 7.5,
                                                 },

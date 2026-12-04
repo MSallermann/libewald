@@ -9,11 +9,11 @@ template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  SourceField>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto direct(const PeriodicCell&                            cell,
+[[nodiscard]] auto direct(const PeriodicCell<>&                          cell,
                           const Kernel&                                  kernel,
                           const PositionField&                           positions,
                           const SourceField&                             sources,
-                          EwaldCutoffs                                   cutoffs,
+                          EwaldCutoffs<>                                 cutoffs,
                           const typename Kernel::zero_mode_context_type& zero_mode_context)
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
@@ -44,15 +44,15 @@ template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
           HostFftBackend                FftBackend,
-          MeshInterpolation             Interpolation = CubicBSplineMeshInterpolation>
+          MeshInterpolation             Interpolation = CubicBSplineMeshInterpolation<>>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 [[nodiscard]] auto mesh(
-    const PeriodicCell&                            cell,
+    const PeriodicCell<>&                            cell,
     const Kernel&                                  kernel,
     const PositionField&                           positions,
     const SourceField&                             sources,
-    EwaldCutoffs                                   cutoffs,
+    EwaldCutoffs<>                                   cutoffs,
     GridShape                                      grid,
     const typename Kernel::zero_mode_context_type& zero_mode_context,
     FftBackend                                     fft_backend,
@@ -65,7 +65,7 @@ template <detail::EwaldSummationKernel Kernel,
 
     const ParticleMeshPlan plan(cell,
                                 kernel,
-                                ParticleMeshParameters{
+                                ParticleMeshParameters<>{
                                     .grid                    = grid,
                                     .reciprocal_space_cutoff = cutoffs.reciprocal_space,
                                     .real_space_cutoff       = cutoffs.real_space,

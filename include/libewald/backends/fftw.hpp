@@ -15,9 +15,12 @@
 namespace libewald
 {
 /** @brief Adapter from libewald's host FFT interface to FFTW. */
+template <std::floating_point Real = double>
 class FftwBackend
 {
    public:
+    static_assert(std::same_as<Real, float> || std::same_as<Real, double>);
+    using scalar_type = Real;  ///< Transform precision.
     /**
      * @brief Construct an FFTW backend.
      * @param thread_count Number of worker threads used by new FFTW plans.
@@ -37,6 +40,7 @@ class FftwBackend
     class ComplexBuffer
     {
        public:
+        using value_type = Real;  ///< Scalar stored in each complex component.
         /// @brief Construct an empty buffer.
         ComplexBuffer() = default;
         /// @brief Allocate space for the requested number of complex values.
@@ -56,18 +60,18 @@ class FftwBackend
         void clear() noexcept;
 
         /// @brief Borrow the real component at ``index``.
-        [[nodiscard]] double& real(std::size_t index) noexcept;
+        [[nodiscard]] Real& real(std::size_t index) noexcept;
         /// @brief Borrow the real component at ``index`` as a constant.
-        [[nodiscard]] const double& real(std::size_t index) const noexcept;
+        [[nodiscard]] const Real& real(std::size_t index) const noexcept;
         /// @brief Borrow the imaginary component at ``index``.
-        [[nodiscard]] double& imaginary(std::size_t index) noexcept;
+        [[nodiscard]] Real& imaginary(std::size_t index) noexcept;
         /// @brief Borrow the imaginary component at ``index`` as a constant.
-        [[nodiscard]] const double& imaginary(std::size_t index) const noexcept;
+        [[nodiscard]] const Real& imaginary(std::size_t index) const noexcept;
 
        private:
         friend class Plan;
 
-        double*     data_ = nullptr;
+        Real*       data_ = nullptr;
         std::size_t size_ = 0;
     };
 
@@ -127,6 +131,7 @@ class FftwBackend
     std::size_t thread_count_ = 1;
 };
 
-static_assert(HostFftBackend<FftwBackend>);
+static_assert(HostFftBackend<FftwBackend<>>);
+static_assert(HostFftBackend<FftwBackend<float>>);
 
 }  // namespace libewald

@@ -27,12 +27,13 @@ namespace libewald
  * derivatives have a vanishing zero mode, but retain this context type so one
  * generic kernel can represent all of them.
  */
+template <std::floating_point Real = double>
 struct MultipoleZeroModeContext
 {
-    Tensor<double, 3> total_dipole;  ///< Dipole moment of the source distribution.
-    double            volume = 1.0;  ///< Positive periodic-cell volume.
-    double            external_permittivity =
-        std::numeric_limits<double>::infinity();  ///< Relative exterior permittivity.
+    Tensor<Real, 3> total_dipole;      ///< Dipole moment of the source distribution.
+    Real            volume = Real{1};  ///< Positive periodic-cell volume.
+    Real            external_permittivity =
+        std::numeric_limits<Real>::infinity();  ///< Relative exterior permittivity.
 };
 
 /** @brief Sign convention used by a multipole interaction operator. */
@@ -44,13 +45,13 @@ enum class MultipoleKernelConvention
 
 namespace detail
 {
-template <std::size_t... Axes>
+template <std::floating_point Real, std::size_t... Axes>
 auto cartesian_tensor_type(std::index_sequence<Axes...>)
-    -> Tensor<double, (static_cast<void>(Axes), std::size_t{3})...>;
+    -> Tensor<Real, (static_cast<void>(Axes), std::size_t{3})...>;
 
 /// @brief Rank-``Rank`` Cartesian tensor with extent three on every axis.
-template <std::size_t Rank>
-using CartesianTensor = decltype(cartesian_tensor_type(std::make_index_sequence<Rank>{}));
+template <std::size_t Rank, std::floating_point Real = double>
+using CartesianTensor = decltype(cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
 
 template <std::size_t Rank>
 [[nodiscard]] std::array<std::size_t, Rank> cartesian_indices(std::size_t linear_index) noexcept
@@ -70,27 +71,28 @@ template <std::size_t Rank>
  * The upper incomplete-gamma recurrence evaluates all orders without symbolic
  * formulas specific to one Cartesian derivative rank.
  */
-template <std::size_t MaximumOrder>
-[[nodiscard]] std::array<double, MaximumOrder + 1> short_range_radial_derivatives(
-    double alpha, double radius_squared) noexcept
+template <std::size_t MaximumOrder, std::floating_point Real>
+[[nodiscard]] std::array<Real, MaximumOrder + 1> short_range_radial_derivatives(
+    Real alpha, Real radius_squared) noexcept
 {
-    const double radius       = std::sqrt(radius_squared);
-    const double scaled       = alpha * radius;
-    const double scaled_sq    = scaled * scaled;
-    const double gaussian     = std::exp(-scaled_sq);
-    const double screened     = std::erfc(scaled);
-    double       gamma_upper  = screened / std::numbers::inv_sqrtpi;
-    double       scaled_power = scaled;
-    double       radius_power = radius;
+    const Real radius       = std::sqrt(radius_squared);
+    const Real scaled       = alpha * radius;
+    const Real scaled_sq    = scaled * scaled;
+    const Real gaussian     = std::exp(-scaled_sq);
+    const Real screened     = std::erfc(scaled);
+    Real       gamma_upper  = screened / std::numbers::inv_sqrtpi_v<Real>;
+    Real       scaled_power = scaled;
+    Real       radius_power = radius;
 
-    std::array<double, MaximumOrder + 1> derivatives{};
+    std::array<Real, MaximumOrder + 1> derivatives{};
     derivatives[0] = screened / radius;
     for (std::size_t order = 1; order <= MaximumOrder; ++order)
     {
-        gamma_upper = (static_cast<double>(order) - 0.5) * gamma_upper + scaled_power * gaussian;
+        gamma_upper =
+            (static_cast<Real>(order) - Real{0.5}) * gamma_upper + scaled_power * gaussian;
         radius_power *= radius_squared;
-        const double sign  = order % 2 == 0 ? 1.0 : -1.0;
-        derivatives[order] = sign * gamma_upper * std::numbers::inv_sqrtpi / radius_power;
+        const Real sign    = order % 2 == 0 ? Real{1} : -Real{1};
+        derivatives[order] = sign * gamma_upper * std::numbers::inv_sqrtpi_v<Real> / radius_power;
         scaled_power *= scaled_sq;
     }
     return derivatives;
@@ -124,14 +126,14 @@ template <std::size_t MaximumOrder>
  * with each compatible remaining index. ``used``, ``pair_count``, and
  * ``unpaired_product`` carry the state of the partially constructed pattern.
  */
-template <std::size_t Rank>
-[[nodiscard]] double sum_radial_derivative_pairings(
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] Real sum_radial_derivative_pairings(
     const std::array<std::size_t, Rank>& indices,
-    const Tensor<double, 3>&             displacement,
-    const std::array<double, Rank + 1>&  radial_derivatives,
+    const Tensor<Real, 3>&               displacement,
+    const std::array<Real, Rank + 1>&    radial_derivatives,
     std::array<bool, Rank>&              used,
     std::size_t                          pair_count,
-    double                               unpaired_product) noexcept
+    Real                                 unpaired_product) noexcept
 {
     std::size_t first = 0;
     while (first < Rank && used[first])
@@ -147,12 +149,12 @@ template <std::size_t Rank>
 
     used[first] = true;
     // Leave this index unpaired, which contributes the corresponding r_i.
-    double result = sum_radial_derivative_pairings(indices,
-                                                   displacement,
-                                                   radial_derivatives,
-                                                   used,
-                                                   pair_count,
-                                                   unpaired_product * displacement(indices[first]));
+    Real result = sum_radial_derivative_pairings(indices,
+                                                 displacement,
+                                                 radial_derivatives,
+                                                 used,
+                                                 pair_count,
+                                                 unpaired_product * displacement(indices[first]));
     for (std::size_t second = first + 1; second < Rank; ++second)
     {
         // A pair contributes delta_ij, so it is nonzero only for equal axes.
@@ -168,25 +170,25 @@ template <std::size_t Rank>
     return result;
 }
 
-template <std::size_t Rank>
-[[nodiscard]] CartesianTensor<Rank> short_range_cartesian_derivative(
-    double alpha, const Tensor<double, 3>& displacement) noexcept
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] CartesianTensor<Rank, Real> short_range_cartesian_derivative(
+    Real alpha, const Tensor<Real, 3>& displacement) noexcept
 {
-    double radius_squared = 0.0;
+    Real radius_squared = Real{0};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         radius_squared += displacement(axis) * displacement(axis);
     }
-    assert(radius_squared > 0.0);
+    assert(radius_squared > Real{0});
 
     const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
-    CartesianTensor<Rank> result;
+    CartesianTensor<Rank, Real> result;
     for (std::size_t component = 0; component < result.size; ++component)
     {
         const auto             indices = cartesian_indices<Rank>(component);
         std::array<bool, Rank> used{};
-        result.data()[component] =
-            sum_radial_derivative_pairings(indices, displacement, radial_derivatives, used, 0, 1.0);
+        result.data()[component] = sum_radial_derivative_pairings(
+            indices, displacement, radial_derivatives, used, 0, Real{1});
     }
     return result;
 }
@@ -207,9 +209,9 @@ template <std::size_t Rank>
  * component described by ``indices``. Pairing unequal axes is omitted because
  * its Kronecker delta is zero.
  */
-template <std::size_t Rank>
-[[nodiscard]] double count_complete_delta_pairings(const std::array<std::size_t, Rank>& indices,
-                                                   std::array<bool, Rank>& used) noexcept
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] Real count_complete_delta_pairings(const std::array<std::size_t, Rank>& indices,
+                                                 std::array<bool, Rank>&              used) noexcept
 {
     std::size_t first = 0;
     while (first < Rank && used[first])
@@ -218,17 +220,17 @@ template <std::size_t Rank>
     }
     if (first == Rank)
     {
-        return 1.0;
+        return Real{1};
     }
 
-    used[first]   = true;
-    double result = 0.0;
+    used[first] = true;
+    Real result = Real{0};
     for (std::size_t second = first + 1; second < Rank; ++second)
     {
         if (!used[second] && indices[first] == indices[second])
         {
             used[second] = true;
-            result += count_complete_delta_pairings(indices, used);
+            result += count_complete_delta_pairings<Rank, Real>(indices, used);
             used[second] = false;
         }
     }
@@ -236,43 +238,45 @@ template <std::size_t Rank>
     return result;
 }
 
-template <std::size_t Rank>
-[[nodiscard]] CartesianTensor<Rank> long_range_derivative_at_origin(double alpha) noexcept
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] CartesianTensor<Rank, Real> long_range_derivative_at_origin(Real alpha) noexcept
 {
-    CartesianTensor<Rank> result;
+    CartesianTensor<Rank, Real> result;
     if constexpr (Rank % 2 != 0)
     {
         return result;
     }
 
     constexpr std::size_t pair_count  = Rank / 2;
-    double                alpha_power = 1.0;
+    Real                  alpha_power = Real{1};
     for (std::size_t power = 0; power < Rank + 1; ++power)
     {
         alpha_power *= alpha;
     }
-    const double sign        = pair_count % 2 == 0 ? 1.0 : -1.0;
-    const double coefficient = sign * std::ldexp(2.0, static_cast<int>(pair_count)) * alpha_power *
-                               std::numbers::inv_sqrtpi / static_cast<double>(Rank + 1);
+    const Real sign        = pair_count % 2 == 0 ? Real{1} : -Real{1};
+    const Real coefficient = sign * std::ldexp(Real{2}, static_cast<int>(pair_count)) *
+                             alpha_power * std::numbers::inv_sqrtpi_v<Real> /
+                             static_cast<Real>(Rank + 1);
 
     for (std::size_t component = 0; component < result.size; ++component)
     {
         const auto             indices = cartesian_indices<Rank>(component);
         std::array<bool, Rank> used{};
-        result.data()[component] = coefficient * count_complete_delta_pairings(indices, used);
+        result.data()[component] =
+            coefficient * count_complete_delta_pairings<Rank, Real>(indices, used);
     }
     return result;
 }
 
-template <std::size_t Rank>
-void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
-                                const Tensor<double, 3>& wavevector,
-                                double                   prefactor) noexcept
+template <std::size_t Rank, std::floating_point Real>
+void fill_reciprocal_derivative(CartesianTensor<Rank, Real>& result,
+                                const Tensor<Real, 3>&       wavevector,
+                                Real                         prefactor) noexcept
 {
     for (std::size_t component = 0; component < result.size; ++component)
     {
         const auto indices = cartesian_indices<Rank>(component);
-        double     value   = prefactor;
+        Real       value   = prefactor;
         for (const std::size_t axis : indices)
         {
             value *= wavevector(axis);
@@ -284,6 +288,7 @@ void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
 
 /**
  * @brief Gaussian Ewald kernel for a Cartesian multipole and its derivatives.
+ * @tparam Real Floating-point scalar used for coordinates, sources, and results.
  * @tparam MultipoleOrder Rank of each source multipole.
  * @tparam DerivativeOrder Number of spatial derivatives applied to the field.
  * @tparam Convention Sign convention for the source multipole coupling.
@@ -312,23 +317,27 @@ void fill_reciprocal_derivative(CartesianTensor<Rank>&   result,
  */
 template <std::size_t               MultipoleOrder,
           std::size_t               DerivativeOrder = 0,
-          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field>
+          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field,
+          std::floating_point       Real            = double>
 class MultipoleKernel
 {
     static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder + 1;
-    using operator_tensor_type                 = detail::CartesianTensor<operator_rank>;
+    using operator_tensor_type                 = detail::CartesianTensor<operator_rank, Real>;
 
    public:
     /// Rank of each source multipole.
     static constexpr std::size_t multipole_order = MultipoleOrder;
     /// Number of spatial derivatives of the electric field.
     static constexpr std::size_t derivative_order = DerivativeOrder;
-    /// Three-dimensional displacement or reciprocal vector.
-    using coordinate_type = Tensor<double, 3>;
+    /** @brief Precision used throughout the kernel. */
+    using scalar_type = Real;
+
+    /** @brief Three-dimensional displacement or reciprocal vector. */
+    using coordinate_type = Tensor<Real, 3>;
     /// Cartesian point multipole source.
-    using source_type = detail::CartesianTensor<MultipoleOrder>;
+    using source_type = detail::CartesianTensor<MultipoleOrder, Real>;
     /// Electric field tensor with rank ``DerivativeOrder + 1``.
-    using result_type = detail::CartesianTensor<DerivativeOrder + 1>;
+    using result_type = detail::CartesianTensor<DerivativeOrder + 1, Real>;
     /// Short-range derivative operator with rank ``DerivativeOrder + 1``.
     using real_space_operator_type = operator_tensor_type;
     /// Real operator for even rank; split-complex operator for odd rank.
@@ -339,16 +348,16 @@ class MultipoleKernel
     /// Smooth long-range derivative at zero displacement.
     using self_operator_type = operator_tensor_type;
     /// Boundary data for the uniform field zero mode.
-    using zero_mode_context_type = MultipoleZeroModeContext;
+    using zero_mode_context_type = MultipoleZeroModeContext<Real>;
 
     /**
      * @brief Construct a Cartesian multipole kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      */
-    explicit MultipoleKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
+    explicit MultipoleKernel(Real alpha) noexcept : alpha_(alpha) { assert(alpha > Real{0}); }
 
     /// @brief Return the Gaussian splitting parameter.
-    [[nodiscard]] double alpha() const noexcept { return alpha_; }
+    [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
     /**
      * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
@@ -359,9 +368,9 @@ class MultipoleKernel
         const coordinate_type& displacement) const noexcept
     {
         auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
-        constexpr double sign = Convention == MultipoleKernelConvention::raw_derivative
-                                    ? 1.0
-                                    : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
+                                  ? Real{1}
+                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -380,9 +389,9 @@ class MultipoleKernel
         assert(row < 3 && column < 3);
         const auto gradient =
             detail::short_range_cartesian_derivative<operator_rank + 1>(alpha_, displacement);
-        constexpr double         sign = Convention == MultipoleKernelConvention::raw_derivative
-                                            ? 1.0
-                                            : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        constexpr Real           sign = Convention == MultipoleKernelConvention::raw_derivative
+                                            ? Real{1}
+                                            : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
         real_space_operator_type result;
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] =
@@ -398,24 +407,24 @@ class MultipoleKernel
     [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
         const coordinate_type& wavevector) const noexcept
     {
-        double wavevector_squared = 0.0;
+        Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             wavevector_squared += wavevector(axis) * wavevector(axis);
         }
-        assert(wavevector_squared > 0.0);
+        assert(wavevector_squared > Real{0});
 
-        const double          magnitude = 4.0 * std::numbers::pi *
-                                          std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
-                                          wavevector_squared;
-        constexpr std::size_t phase     = operator_rank % 4;
-        constexpr double      source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? 1.0
-                                                : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
+                                      std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
+                                      wavevector_squared;
+        constexpr std::size_t phase = operator_rank % 4;
+        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? Real{1}
+                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
         if constexpr (operator_rank % 2 == 0)
         {
             reciprocal_space_operator_type result;
-            constexpr double               derivative_sign = phase == 0 ? 1.0 : -1.0;
+            constexpr Real                 derivative_sign = phase == 0 ? Real{1} : -Real{1};
             detail::fill_reciprocal_derivative<operator_rank>(
                 result, wavevector, source_sign * derivative_sign * magnitude);
             return result;
@@ -423,7 +432,7 @@ class MultipoleKernel
         else
         {
             reciprocal_space_operator_type result;
-            constexpr double               derivative_sign = phase == 1 ? 1.0 : -1.0;
+            constexpr Real                 derivative_sign = phase == 1 ? Real{1} : -Real{1};
             detail::fill_reciprocal_derivative<operator_rank>(
                 result.imaginary, wavevector, source_sign * derivative_sign * magnitude);
             return result;
@@ -446,24 +455,24 @@ class MultipoleKernel
     {
         assert(row < 3);
         assert(column < 3);
-        double wavevector_squared = 0.0;
+        Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             wavevector_squared += wavevector(axis) * wavevector(axis);
         }
-        assert(wavevector_squared > 0.0);
+        assert(wavevector_squared > Real{0});
 
-        const double          magnitude = 4.0 * std::numbers::pi *
-                                          std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
-                                          wavevector_squared;
-        constexpr std::size_t phase     = operator_rank % 4;
-        constexpr double      source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? 1.0
-                                                : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
-        constexpr double      derivative_sign = phase == 0 || phase == 1 ? 1.0 : -1.0;
-        const double          coefficient     = source_sign * derivative_sign * magnitude;
-        const double          radial_log_derivative =
-            -1.0 / (2.0 * alpha_ * alpha_) - 2.0 / wavevector_squared;
+        const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
+                                      std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
+                                      wavevector_squared;
+        constexpr std::size_t phase = operator_rank % 4;
+        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? Real{1}
+                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
+        const Real            coefficient     = source_sign * derivative_sign * magnitude;
+        const Real            radial_log_derivative =
+            -Real{1} / (Real{2} * alpha_ * alpha_) - Real{2} / wavevector_squared;
 
         if constexpr (operator_rank % 2 == 0)
         {
@@ -471,13 +480,13 @@ class MultipoleKernel
             for (std::size_t component = 0; component < result.size; ++component)
             {
                 const auto indices = detail::cartesian_indices<operator_rank>(component);
-                double     product = 1.0;
+                Real       product = Real{1};
                 for (const std::size_t axis : indices)
                 {
                     product *= wavevector(axis);
                 }
 
-                double derivative_product = 0.0;
+                Real derivative_product = Real{0};
                 for (std::size_t differentiated = 0; differentiated < operator_rank;
                      ++differentiated)
                 {
@@ -485,7 +494,7 @@ class MultipoleKernel
                     {
                         continue;
                     }
-                    double term = 1.0;
+                    Real term = Real{1};
                     for (std::size_t factor = 0; factor < operator_rank; ++factor)
                     {
                         if (factor != differentiated)
@@ -496,9 +505,9 @@ class MultipoleKernel
                     derivative_product += term;
                 }
 
-                const double base = coefficient * product;
+                const Real base = coefficient * product;
                 result.data()[component] =
-                    -(row == column ? base : 0.0) -
+                    -(row == column ? base : Real{0}) -
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
@@ -510,13 +519,13 @@ class MultipoleKernel
             for (std::size_t component = 0; component < result.imaginary.size; ++component)
             {
                 const auto indices = detail::cartesian_indices<operator_rank>(component);
-                double     product = 1.0;
+                Real       product = Real{1};
                 for (const std::size_t axis : indices)
                 {
                     product *= wavevector(axis);
                 }
 
-                double derivative_product = 0.0;
+                Real derivative_product = Real{0};
                 for (std::size_t differentiated = 0; differentiated < operator_rank;
                      ++differentiated)
                 {
@@ -524,7 +533,7 @@ class MultipoleKernel
                     {
                         continue;
                     }
-                    double term = 1.0;
+                    Real term = Real{1};
                     for (std::size_t factor = 0; factor < operator_rank; ++factor)
                     {
                         if (factor != differentiated)
@@ -535,9 +544,9 @@ class MultipoleKernel
                     derivative_product += term;
                 }
 
-                const double base = coefficient * product;
+                const Real base = coefficient * product;
                 result.imaginary.data()[component] =
-                    -(row == column ? base : 0.0) -
+                    -(row == column ? base : Real{0}) -
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
@@ -551,10 +560,10 @@ class MultipoleKernel
      */
     [[nodiscard]] self_operator_type self() const noexcept
     {
-        auto             result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
-        constexpr double sign   = Convention == MultipoleKernelConvention::raw_derivative
-                                      ? 1.0
-                                      : (MultipoleOrder % 2 == 0 ? -1.0 : 1.0);
+        auto           result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
+        constexpr Real sign   = Convention == MultipoleKernelConvention::raw_derivative
+                                    ? Real{1}
+                                    : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -577,10 +586,11 @@ class MultipoleKernel
     {
         if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
         {
-            assert(context.volume > 0.0);
-            assert(context.external_permittivity >= 1.0);
-            const double prefactor = -4.0 * std::numbers::pi /
-                                     ((2.0 * context.external_permittivity + 1.0) * context.volume);
+            assert(context.volume > Real{0});
+            assert(context.external_permittivity >= Real{1});
+            const Real prefactor =
+                -Real{4} * std::numbers::pi_v<Real> /
+                ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
 
             result_type result;
             for (std::size_t axis = 0; axis < 3; ++axis)
@@ -616,7 +626,7 @@ class MultipoleKernel
             for (std::size_t axis = 0; axis < 3; ++axis)
             {
                 // d(1/V)/d epsilon_ab = -delta_ab/V.
-                result(axis) = row == column ? -field(axis) : 0.0;
+                result(axis) = row == column ? -field(axis) : Real{0};
                 if constexpr (MultipoleOrder == 0)
                 {
                     // dM_c/d epsilon_ab = delta_ca M_b for position-carried charge moments.
@@ -628,7 +638,7 @@ class MultipoleKernel
     }
 
    private:
-    double alpha_;
+    Real alpha_;
 };
 
 static_assert(EwaldKernel<MultipoleKernel<0>>);

@@ -10,13 +10,13 @@
 
 namespace
 {
-libewald::PeriodicCell cubic_cell(double side_length)
+libewald::PeriodicCell<> cubic_cell(double side_length)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = side_length;
     lattice(1, 1) = side_length;
     lattice(2, 2) = side_length;
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 class TwoParticleNeighbors
@@ -39,8 +39,8 @@ class TwoParticleNeighbors
 
 TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor_list]")
 {
-    const auto                             cell = cubic_cell(10.0);
-    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                               cell = cubic_cell(10.0);
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 1.0;
@@ -60,12 +60,12 @@ TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor
 
 TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]")
 {
-    const auto                             cell = cubic_cell(10.0);
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    libewald::TensorField<double, 3>       positions(2);
+    const auto                               cell = cubic_cell(10.0);
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    libewald::TensorField<double, 3>         positions(2);
     positions(1, 0) = 1.0;
 
-    libewald::VerletNeighborList neighbors;
+    libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, 1.1, 0.5, libewald::OpenMPExecutor{2});
     REQUIRE(neighbors.particle_count() == positions.size());
     REQUIRE(neighbors.neighbors(0).size() == 2);
@@ -91,13 +91,13 @@ TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]
 
 TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[neighbor_list]")
 {
-    const auto                             cell = cubic_cell(2.0);
-    const libewald::CoulombPotentialKernel kernel(0.5);
-    libewald::TensorField<double, 3>       positions(1);
-    libewald::TensorField<double>          charges(1);
+    const auto                               cell = cubic_cell(2.0);
+    const libewald::CoulombPotentialKernel<> kernel(0.5);
+    libewald::TensorField<double, 3>         positions(1);
+    libewald::TensorField<double>            charges(1);
     charges(0) = 1.0;
 
-    libewald::VerletNeighborList neighbors;
+    libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, 2.01, 0.1, libewald::OpenMPExecutor{2});
     REQUIRE(neighbors.neighbors(0).size() == 1);
 
@@ -110,9 +110,9 @@ TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[nei
 
 TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list]")
 {
-    const auto                             cell = cubic_cell(2.0 * std::numbers::pi);
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    constexpr libewald::EwaldCutoffs       cutoffs{
+    const auto                               cell = cubic_cell(2.0 * std::numbers::pi);
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    constexpr libewald::EwaldCutoffs<>       cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 1.01,
     };
@@ -123,14 +123,14 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
     charges(0) = 1.0;
     charges(1) = -1.0;
 
-    libewald::VerletNeighborList neighbors;
+    libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, libewald::OpenMPExecutor{2});
-    libewald::EwaldPlan                                            plan(cell, kernel, cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel>     workspace(2, 1);
-    libewald::TensorField<double>                                  filtered(2);
-    libewald::TensorField<double>                                  direct(2);
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
-    const libewald::AllPairsNeighborList                           all_pairs(positions.size());
+    libewald::EwaldPlan                                              plan(cell, kernel, cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>>     workspace(2, 1);
+    libewald::TensorField<double>                                    filtered(2);
+    libewald::TensorField<double>                                    direct(2);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
+    const libewald::AllPairsNeighborList                             all_pairs(positions.size());
 
     libewald::evaluate_into(plan,
                             positions,

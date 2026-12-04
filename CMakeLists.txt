@@ -26,16 +26,21 @@ set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(LIBEWALD_ENABLE_FFTW)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+    pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
     find_package(Threads REQUIRED)
     find_library(FFTW3_THREADS_LIBRARY
         NAMES fftw3_threads
         HINTS ${FFTW3_LIBRARY_DIRS})
-    if(NOT FFTW3_THREADS_LIBRARY)
+    find_library(FFTW3F_THREADS_LIBRARY
+        NAMES fftw3f_threads
+        HINTS ${FFTW3F_LIBRARY_DIRS})
+    if(NOT FFTW3_THREADS_LIBRARY OR NOT FFTW3F_THREADS_LIBRARY)
         message(FATAL_ERROR
-            "LIBEWALD_ENABLE_FFTW requires the FFTW pthreads library (libfftw3_threads)")
+            "LIBEWALD_ENABLE_FFTW requires both FFTW pthreads libraries (libfftw3_threads, libfftw3f_threads)")
     endif()
     target_sources(ewald PRIVATE src/backends/fftw.cpp)
-    target_link_libraries(ewald PUBLIC PkgConfig::FFTW3 ${FFTW3_THREADS_LIBRARY} Threads::Threads)
+    target_link_libraries(ewald PUBLIC PkgConfig::FFTW3 PkgConfig::FFTW3F
+        ${FFTW3_THREADS_LIBRARY} ${FFTW3F_THREADS_LIBRARY} Threads::Threads)
     target_compile_definitions(ewald PUBLIC LIBEWALD_HAS_FFTW=1)
 endif()
 
@@ -152,6 +157,7 @@ if(BUILD_TESTING)
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_multipole_observables.cpp
+        tests/cpp/test_precision.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_strain.cpp
         tests/cpp/test_particle_mesh.cpp

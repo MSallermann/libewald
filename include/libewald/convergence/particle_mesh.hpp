@@ -19,10 +19,11 @@ namespace libewald
  * to measure interpolation error, or keep the grid safely oversized while
  * increasing the cutoffs to measure truncation error.
  */
+template <std::floating_point Real = double>
 struct ParticleMeshEwaldSettings
 {
-    EwaldCutoffs cutoffs;  ///< Real- and reciprocal-space cutoffs.
-    GridShape    grid;     ///< FFT mesh dimensions along the cell axes.
+    EwaldCutoffs<Real> cutoffs;  ///< Real- and reciprocal-space cutoffs.
+    GridShape          grid;     ///< FFT mesh dimensions along the cell axes.
 };
 
 /**
@@ -49,33 +50,34 @@ template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
           HostFftBackend               FftBackend,
-          MeshInterpolation            Interpolation = CubicBSplineMeshInterpolation,
-          class DifferenceNorm                       = FieldRmsDifference>
+          MeshInterpolation            Interpolation =
+              CubicBSplineMeshInterpolation<detail::kernel_scalar_t<Kernel>>,
+          class DifferenceNorm = FieldRmsDifference>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 [[nodiscard]] FieldConvergenceEstimate estimate_particle_mesh_field_convergence(
-    const std::array<ParticleMeshEwaldSettings, 3>& settings,
-    const PeriodicCell&                             cell,
-    const Kernel&                                   kernel,
-    const PositionField&                            positions,
-    const SourceField&                              sources,
-    const typename Kernel::zero_mode_context_type&  zero_mode_context,
-    const FftBackend&                               fft_backend,
-    Interpolation                                   interpolation   = {},
-    DifferenceNorm                                  difference_norm = {})
+    const std::array<ParticleMeshEwaldSettings<detail::kernel_scalar_t<Kernel>>, 3>& settings,
+    const PeriodicCell<detail::kernel_scalar_t<Kernel>>&                             cell,
+    const Kernel&                                                                    kernel,
+    const PositionField&                                                             positions,
+    const SourceField&                                                               sources,
+    const typename Kernel::zero_mode_context_type& zero_mode_context,
+    const FftBackend&                              fft_backend,
+    Interpolation                                  interpolation   = {},
+    DifferenceNorm                                 difference_norm = {})
 {
-    const auto evaluate = [&](const ParticleMeshEwaldSettings& setting)
+    const auto evaluate = [&](const auto& setting)
     {
         const OpenMPExecutor   executor;
-        const ParticleMeshPlan plan(
-            cell,
-            kernel,
-            ParticleMeshParameters{.grid                    = setting.grid,
-                                   .reciprocal_space_cutoff = setting.cutoffs.reciprocal_space,
-                                   .real_space_cutoff       = setting.cutoffs.real_space},
-            fft_backend,
-            interpolation);
-        ParticleMeshWorkspace workspace(plan, executor.concurrency());
+        const ParticleMeshPlan plan(cell,
+                                    kernel,
+                                    ParticleMeshParameters<detail::kernel_scalar_t<Kernel>>{
+                                        .grid                    = setting.grid,
+                                        .reciprocal_space_cutoff = setting.cutoffs.reciprocal_space,
+                                        .real_space_cutoff       = setting.cutoffs.real_space},
+                                    fft_backend,
+                                    interpolation);
+        ParticleMeshWorkspace  workspace(plan, executor.concurrency());
         detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
         evaluate_into(plan,
                       positions,

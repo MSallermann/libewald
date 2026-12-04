@@ -38,8 +38,10 @@ concept SplitComplexReciprocalOperator =
 /// @brief Kernel with a reciprocal operator applicable by tensor contraction.
 template <class Kernel>
 concept ReciprocalSpaceSummationKernel =
-    EwaldKernel<Kernel> &&
-    std::same_as<typename Kernel::coordinate_type, PeriodicCell::vector_type> &&
+    EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
+    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::source_type::value_type> &&
+    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
+    std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
     TensorArgument<typename Kernel::source_type> && TensorArgument<typename Kernel::result_type> &&
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
@@ -97,12 +99,11 @@ template <class Kernel, SplitComplexOperatorType Operator, TensorArgument Source
 }
 
 /// @brief Cartesian dot product used to form reciprocal-space phases.
-template <TensorArgument Position>
-double reciprocal_phase(const PeriodicCell::vector_type& wavevector,
-                        const Position&                  position) noexcept
+template <std::floating_point Real, TensorArgument Position>
+Real reciprocal_phase(const Tensor<Real, 3>& wavevector, const Position& position) noexcept
 {
-    double phase = 0.0;
-    for (std::size_t axis = 0; axis < PeriodicCell::vector_type::size; ++axis)
+    Real phase = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis)
     {
         phase += wavevector(axis) * position(axis);
     }
@@ -180,11 +181,11 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
           detail::TensorFieldArgument            SourceField>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto reciprocal_space_sum(const PeriodicCell&  cell,
-                                        const Kernel&        kernel,
-                                        const PositionField& positions,
-                                        const SourceField&   sources,
-                                        double               cutoff)
+[[nodiscard]] auto reciprocal_space_sum(const PeriodicCell<detail::kernel_scalar_t<Kernel>>& cell,
+                                        const Kernel&                                        kernel,
+                                        const PositionField&            positions,
+                                        const SourceField&              sources,
+                                        detail::kernel_scalar_t<Kernel> cutoff)
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
     detail::validate_cutoff(cutoff);
@@ -193,6 +194,7 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
         throw std::invalid_argument("Position and source counts must match");
     }
 
+    using scalar_type = detail::kernel_scalar_t<Kernel>;
     using source_type = typename Kernel::source_type;
     using result_type = typename Kernel::result_type;
     detail::field_for_tensor_t<result_type> results(positions.size());
@@ -203,10 +205,10 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
 
     // Field views may be strided, so map logical source components to their
     // storage offsets once and reuse the mapping for every particle.
-    const auto          source_offsets = detail::logical_offsets<0, source_type::rank>(sources[0]);
-    std::vector<double> cosine_phases(positions.size());
-    std::vector<double> sine_phases(positions.size());
-    const double        inverse_volume = 1.0 / cell.volume();
+    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(sources[0]);
+    std::vector<scalar_type> cosine_phases(positions.size());
+    std::vector<scalar_type> sine_phases(positions.size());
+    const scalar_type        inverse_volume = scalar_type{1} / cell.volume();
 
     for (const auto& wavevector : reciprocal_space_vectors(cell, cutoff))
     {
@@ -217,7 +219,7 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
         // factor and once again when evaluating its particle's result.
         for (std::size_t particle = 0; particle < positions.size(); ++particle)
         {
-            const double phase      = detail::reciprocal_phase(wavevector, positions[particle]);
+            const scalar_type phase = detail::reciprocal_phase(wavevector, positions[particle]);
             cosine_phases[particle] = std::cos(phase);
             sine_phases[particle]   = std::sin(phase);
 
@@ -274,8 +276,12 @@ class ReciprocalFieldPlan
         "All reciprocal field channels must use the same coordinate type");
 
    public:
+    /// @brief Scalar precision common to the field channels.
+    using scalar_type = detail::kernel_scalar_t<first_kernel>;
+    /// @brief Cell geometry in the selected precision.
+    using cell_type = PeriodicCell<scalar_type>;
     /** @brief Construct a plan with one kernel for each output channel. */
-    ReciprocalFieldPlan(PeriodicCell cell, double cutoff, Kernels... kernels)
+    ReciprocalFieldPlan(cell_type cell, scalar_type cutoff, Kernels... kernels)
         : cell_(cell),
           cutoff_(cutoff),
           kernels_(std::move(kernels)...),
@@ -284,7 +290,7 @@ class ReciprocalFieldPlan
     }
 
     /** @brief Rebuild reciprocal vectors after changing the periodic cell. */
-    void update_cell(PeriodicCell cell)
+    void update_cell(cell_type cell)
     {
         auto vectors        = reciprocal_space_vectors(cell, cutoff_);
         cell_               = std::move(cell);
@@ -292,11 +298,12 @@ class ReciprocalFieldPlan
     }
 
     /// @brief Return the periodic cell.
-    [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
+    [[nodiscard]] const cell_type& cell() const noexcept { return cell_; }
     /// @brief Return the reciprocal cutoff.
-    [[nodiscard]] double cutoff() const noexcept { return cutoff_; }
+    [[nodiscard]] scalar_type cutoff() const noexcept { return cutoff_; }
     /// @brief Return the prepared nonzero reciprocal vectors.
-    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& reciprocal_vectors() const noexcept
+    [[nodiscard]] const std::vector<typename cell_type::vector_type>& reciprocal_vectors()
+        const noexcept
     {
         return reciprocal_vectors_;
     }
@@ -309,10 +316,10 @@ class ReciprocalFieldPlan
     }
 
    private:
-    PeriodicCell                           cell_;
-    double                                 cutoff_;
-    kernel_tuple                           kernels_;
-    std::vector<PeriodicCell::vector_type> reciprocal_vectors_;
+    cell_type                                    cell_;
+    scalar_type                                  cutoff_;
+    kernel_tuple                                 kernels_;
+    std::vector<typename cell_type::vector_type> reciprocal_vectors_;
 };
 
 /** @brief Result views accepted by ``reciprocal_space_sum_into`` below. */
@@ -336,6 +343,8 @@ class ReciprocalFieldWorkspace
     using first_kernel    = std::tuple_element_t<0, std::tuple<Kernels...>>;
 
    public:
+    /// @brief Scalar precision common to the field channels.
+    using scalar_type = detail::kernel_scalar_t<std::tuple_element_t<0, std::tuple<Kernels...>>>;
     /// @brief Common source tensor type accepted by every channel.
     using source_type = typename first_kernel::source_type;
 
@@ -371,22 +380,22 @@ class ReciprocalFieldWorkspace
     }
 
     /// @brief Store one worker's cached phase for one particle.
-    [[nodiscard]] double& cosine_phase(std::size_t worker, std::size_t particle) noexcept
+    [[nodiscard]] scalar_type& cosine_phase(std::size_t worker, std::size_t particle) noexcept
     {
         return cosine_phases_[worker * particle_capacity_ + particle];
     }
     /// @brief Store one worker's cached phase for one particle.
-    [[nodiscard]] double& sine_phase(std::size_t worker, std::size_t particle) noexcept
+    [[nodiscard]] scalar_type& sine_phase(std::size_t worker, std::size_t particle) noexcept
     {
         return sine_phases_[worker * particle_capacity_ + particle];
     }
     /// @brief Read one worker's cached cosine phase.
-    [[nodiscard]] double cosine_phase(std::size_t worker, std::size_t particle) const noexcept
+    [[nodiscard]] scalar_type cosine_phase(std::size_t worker, std::size_t particle) const noexcept
     {
         return cosine_phases_[worker * particle_capacity_ + particle];
     }
     /// @brief Read one worker's cached sine phase.
-    [[nodiscard]] double sine_phase(std::size_t worker, std::size_t particle) const noexcept
+    [[nodiscard]] scalar_type sine_phase(std::size_t worker, std::size_t particle) const noexcept
     {
         return sine_phases_[worker * particle_capacity_ + particle];
     }
@@ -403,11 +412,11 @@ class ReciprocalFieldWorkspace
         return particle_capacity * worker_capacity;
     }
 
-    workspace_tuple     partials_;
-    std::vector<double> cosine_phases_;
-    std::vector<double> sine_phases_;
-    std::size_t         particle_capacity_ = 0;
-    std::size_t         worker_capacity_   = 0;
+    workspace_tuple          partials_;
+    std::vector<scalar_type> cosine_phases_;
+    std::vector<scalar_type> sine_phases_;
+    std::size_t              particle_capacity_ = 0;
+    std::size_t              worker_capacity_   = 0;
 };
 
 /**
@@ -436,6 +445,7 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
                                ReciprocalFieldWorkspace<Kernels...>&  workspace,
                                const Executor&                        executor)
 {
+    using scalar_type = detail::kernel_scalar_t<std::tuple_element_t<0, std::tuple<Kernels...>>>;
     const std::size_t particle_count = positions.size();
     if (sources.size() != particle_count)
     {
@@ -497,7 +507,7 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
             }(std::index_sequence_for<Kernels...>{});
         });
 
-    const double inverse_volume = 1.0 / plan.cell().volume();
+    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
     executor.for_each(
         plan.reciprocal_vectors().size(),
         [&](std::size_t wavevector_index, std::size_t worker)
@@ -508,15 +518,15 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
 
             for (std::size_t particle = 0; particle < particle_count; ++particle)
             {
-                const double phase = detail::reciprocal_phase(wavevector, positions[particle]);
-                const double cosine_phase                = std::cos(phase);
-                const double sine_phase                  = std::sin(phase);
+                const scalar_type phase = detail::reciprocal_phase(wavevector, positions[particle]);
+                const scalar_type cosine_phase           = std::cos(phase);
+                const scalar_type sine_phase             = std::sin(phase);
                 workspace.cosine_phase(worker, particle) = cosine_phase;
                 workspace.sine_phase(worker, particle)   = sine_phase;
                 const auto source                        = sources[particle];
                 for (std::size_t component = 0; component < source_type::size; ++component)
                 {
-                    const double source_value = source.data()[source_offsets[component]];
+                    const scalar_type source_value = source.data()[source_offsets[component]];
                     structure_real.data()[component] += source_value * cosine_phase;
                     structure_imaginary.data()[component] -= source_value * sine_phase;
                 }
@@ -537,8 +547,8 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
                             auto partial =
                                 workspace.template partial_workspace<Index>().partial_result(
                                     worker, target);
-                            const double cosine_phase = workspace.cosine_phase(worker, target);
-                            const double sine_phase   = workspace.sine_phase(worker, target);
+                            const scalar_type cosine_phase = workspace.cosine_phase(worker, target);
+                            const scalar_type sine_phase   = workspace.sine_phase(worker, target);
                             for (std::size_t component = 0; component < Kernels::result_type::size;
                                  ++component)
                             {

@@ -12,6 +12,7 @@ namespace
 class TestMeshBuffer
 {
    public:
+    using value_type = double;
     explicit TestMeshBuffer(std::size_t size) : values_(size) {}
 
     [[nodiscard]] std::size_t   size() const noexcept { return values_.size(); }
@@ -23,14 +24,14 @@ class TestMeshBuffer
     std::vector<double> values_;
 };
 
-libewald::PeriodicCell unit_cell()
+libewald::PeriodicCell<> unit_cell()
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = 1.0;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 }  // namespace
@@ -50,7 +51,7 @@ TEST_CASE("Trilinear interpolation scatters over eight mesh points", "[mesh_inte
     TestMeshBuffer mesh(shape.point_count());
 
     libewald::scatter_to_mesh(
-        libewald::TrilinearMeshInterpolation{}, cell, shape, positions, sources, mesh);
+        libewald::TrilinearMeshInterpolation<>{}, cell, shape, positions, sources, mesh);
 
     for (std::size_t x = 0; x < shape.x; ++x)
     {
@@ -81,7 +82,7 @@ TEST_CASE("Trilinear interpolation gathers with the assignment weights", "[mesh_
     }
     libewald::TensorField<double> results(1);
 
-    libewald::gather_from_mesh(libewald::TrilinearMeshInterpolation{},
+    libewald::gather_from_mesh(libewald::TrilinearMeshInterpolation<>{},
                                cell,
                                shape,
                                positions,
@@ -99,7 +100,7 @@ TEST_CASE("Trilinear interpolation reports its Fourier assignment window", "[mes
     const double                  sinc     = std::sin(argument) / argument;
 
     const double window =
-        libewald::TrilinearMeshInterpolation{}.fourier_window({.x = 1, .y = 0, .z = 0}, shape);
+        libewald::TrilinearMeshInterpolation<>{}.fourier_window({.x = 1, .y = 0, .z = 0}, shape);
 
     REQUIRE(window == Catch::Approx(sinc * sinc));
 }
@@ -119,7 +120,7 @@ TEST_CASE("Second-order B-spline interpolation equals trilinear interpolation",
     TestMeshBuffer spline_mesh(shape.point_count());
 
     libewald::scatter_to_mesh(
-        libewald::TrilinearMeshInterpolation{}, cell, shape, positions, sources, trilinear_mesh);
+        libewald::TrilinearMeshInterpolation<>{}, cell, shape, positions, sources, trilinear_mesh);
     libewald::scatter_to_mesh(
         libewald::BSplineMeshInterpolation<2>{}, cell, shape, positions, sources, spline_mesh);
 
@@ -139,7 +140,7 @@ TEST_CASE("Cubic B-spline interpolation uses centered periodic weights", "[mesh_
     TestMeshBuffer mesh(shape.point_count());
 
     libewald::scatter_to_mesh(
-        libewald::CubicBSplineMeshInterpolation{}, cell, shape, positions, sources, mesh);
+        libewald::CubicBSplineMeshInterpolation<>{}, cell, shape, positions, sources, mesh);
 
     double total = 0.0;
     for (std::size_t point = 0; point < mesh.size(); ++point)
@@ -160,7 +161,7 @@ TEST_CASE("Cubic B-spline interpolation reports its Fourier assignment window",
     const double                  sinc     = std::sin(argument) / argument;
 
     const double window =
-        libewald::CubicBSplineMeshInterpolation{}.fourier_window({.x = 1, .y = 0, .z = 0}, shape);
+        libewald::CubicBSplineMeshInterpolation<>{}.fourier_window({.x = 1, .y = 0, .z = 0}, shape);
 
     REQUIRE(window == Catch::Approx(sinc * sinc * sinc * sinc));
 }
@@ -183,7 +184,7 @@ TEST_CASE("Cubic B-spline gather preserves a constant mesh", "[mesh_interpolatio
     }
     libewald::TensorField<double> results(positions.size());
 
-    libewald::gather_from_mesh(libewald::CubicBSplineMeshInterpolation{},
+    libewald::gather_from_mesh(libewald::CubicBSplineMeshInterpolation<>{},
                                cell,
                                shape,
                                positions,

@@ -9,13 +9,13 @@
 
 namespace
 {
-libewald::PeriodicCell cubic_cell(double side_length)
+libewald::PeriodicCell<> cubic_cell(double side_length)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = side_length;
     lattice(1, 1) = side_length;
     lattice(2, 2) = side_length;
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 }  // namespace
@@ -51,15 +51,15 @@ TEST_CASE("Executors visit every loop index exactly once", "[execution]")
 
 TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors", "[execution]")
 {
-    const auto                                                     cell = cubic_cell(4.0);
-    const libewald::CoulombPotentialKernel                         kernel(0.8);
-    const libewald::EwaldPlan                                      plan(cell,
-                                                                        kernel,
-                                                                        libewald::EwaldCutoffs{
-                                                                            .real_space       = 5.0,
-                                                                            .reciprocal_space = 6.0,
-                                                                        });
-    const libewald::CoulombPotentialKernel::zero_mode_context_type zero_mode_context;
+    const auto                               cell = cubic_cell(4.0);
+    const libewald::CoulombPotentialKernel<> kernel(0.8);
+    const libewald::EwaldPlan                plan(cell,
+                                                  kernel,
+                                                  libewald::EwaldCutoffs<>{
+                                                      .real_space       = 5.0,
+                                                      .reciprocal_space = 6.0,
+                                                  });
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
 
     libewald::TensorField<double, 3> positions(3);
     positions(0, 0) = 0.2;
@@ -74,8 +74,8 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     charges(2) = -0.6;
     const libewald::AllPairsNeighborList all_pairs(positions.size());
 
-    const libewald::SerialExecutor                             serial;
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> serial_workspace(
+    const libewald::SerialExecutor                               serial;
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> serial_workspace(
         positions.size(), serial.concurrency());
     libewald::TensorField<double> serial_result(positions.size());
     libewald::evaluate_into(plan,
@@ -87,8 +87,8 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                             all_pairs,
                             serial);
 
-    const libewald::OpenMPExecutor                             parallel(2);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> parallel_workspace(
+    const libewald::OpenMPExecutor                               parallel(2);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> parallel_workspace(
         positions.size(), parallel.concurrency());
     libewald::TensorField<double> parallel_result(positions.size());
     libewald::evaluate_into(plan,
@@ -106,7 +106,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                 Catch::Approx(serial_result(particle)).epsilon(2.0e-13));
     }
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> small_workspace(1, 1);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> small_workspace(1, 1);
     REQUIRE_THROWS_AS(libewald::evaluate_into(plan,
                                               positions,
                                               charges,

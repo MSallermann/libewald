@@ -7,9 +7,9 @@
 
 TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_correction]")
 {
-    constexpr double                       alpha = 0.7;
-    const libewald::CoulombPotentialKernel kernel(alpha);
-    libewald::TensorField<double>          charges(2);
+    constexpr double                         alpha = 0.7;
+    const libewald::CoulombPotentialKernel<> kernel(alpha);
+    libewald::TensorField<double>            charges(2);
     charges(0) = 2.0;
     charges(1) = -3.0;
 
@@ -46,8 +46,8 @@ TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]
 
 TEST_CASE("Self correction preserves an empty field", "[self_correction]")
 {
-    const libewald::CoulombPotentialKernel kernel(0.7);
-    const libewald::TensorField<double>    charges;
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
+    const libewald::TensorField<double>      charges;
 
     libewald::TensorField<double> correction;
     libewald::self_correction_into(kernel, charges, correction.view(), libewald::SerialExecutor{});

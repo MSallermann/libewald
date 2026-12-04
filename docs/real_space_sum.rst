@@ -11,7 +11,7 @@ one source tensor of the type declared by the kernel.
    #include <libewald/neighbor_list.hpp>
    #include <libewald/summation/real_space.hpp>
 
-   libewald::CoulombPotentialKernel kernel(0.7);
+   libewald::CoulombPotentialKernel<> kernel(0.7);
    libewald::TensorField<double, 3> positions(2);
    libewald::TensorField<double> charges(2);
 

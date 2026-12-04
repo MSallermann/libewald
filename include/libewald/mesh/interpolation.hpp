@@ -40,11 +40,12 @@ struct GridFrequency
 // clang-format off
 template <class Buffer>
 concept MeshBuffer =
+    std::floating_point<typename Buffer::value_type> &&
     requires(Buffer& buffer, const Buffer& const_buffer, std::size_t index) {
         { const_buffer.size() } -> std::same_as<std::size_t>;
         { buffer.clear() } -> std::same_as<void>;
-        { buffer.real(index) } -> std::same_as<double&>;
-        { const_buffer.real(index) } -> std::same_as<const double&>;
+        { buffer.real(index) } -> std::same_as<typename Buffer::value_type&>;
+        { const_buffer.real(index) } -> std::same_as<const typename Buffer::value_type&>;
     };
 // clang-format on
 
@@ -52,7 +53,10 @@ namespace detail
 {
 struct MeshPointVisitorProbe
 {
-    void operator()(std::size_t, double) const noexcept {}
+    template <std::floating_point Real>
+    void operator()(std::size_t, Real) const noexcept
+    {
+    }
 };
 
 inline std::size_t grid_extent(const GridShape& shape, std::size_t axis) noexcept
@@ -126,14 +130,15 @@ template <class Field>
 template <class Interpolation>
 concept MeshInterpolation =
     std::movable<Interpolation> &&
+    std::floating_point<typename Interpolation::scalar_type> &&
     requires(const Interpolation& interpolation,
-             const PeriodicCell& cell,
+             const PeriodicCell<typename Interpolation::scalar_type>& cell,
              GridShape shape,
-             const PeriodicCell::vector_type& position,
+             const Tensor<typename Interpolation::scalar_type, 3>& position,
              detail::MeshPointVisitorProbe visitor,
              GridFrequency frequency) {
         { interpolation.for_each_point(cell, shape, position, visitor) } -> std::same_as<void>;
-        { interpolation.fourier_window(frequency, shape) } -> std::same_as<double>;
+        { interpolation.fourier_window(frequency, shape) } -> std::same_as<typename Interpolation::scalar_type>;
     };
 // clang-format on
 
@@ -151,9 +156,12 @@ concept MeshInterpolation =
  * The window is an approximation to the transfer function of the sampled
  * particle assignment; position-dependent aliases remain on a finite mesh.
  */
+template <std::floating_point Real = double>
 class TrilinearMeshInterpolation
 {
    public:
+    /// @brief Precision of mesh weights and coordinates.
+    using scalar_type = Real;
     /**
      * @brief Visit the eight periodic mesh points coupled to ``position``.
      * @tparam Position Rank-one three-component Cartesian position tensor.
@@ -164,15 +172,15 @@ class TrilinearMeshInterpolation
      * @param callback Invoked once for every neighboring mesh point.
      */
     template <detail::TensorArgument Position, class Callback>
-    void for_each_point(const PeriodicCell& cell,
-                        const GridShape&    shape,
-                        const Position&     position,
-                        Callback&&          callback) const
+    void for_each_point(const PeriodicCell<Real>& cell,
+                        const GridShape&          shape,
+                        const Position&           position,
+                        Callback&&                callback) const
     {
         static_assert(Position::rank == 1 && Position::size == 3);
         static_cast<void>(shape.point_count());
 
-        PeriodicCell::vector_type fractional;
+        Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
         {
             for (std::size_t column = 0; column < 3; ++column)
@@ -182,26 +190,26 @@ class TrilinearMeshInterpolation
         }
 
         std::size_t       indices[3][2]{};
-        double            weights[3][2]{};
+        Real              weights[3][2]{};
         const std::size_t extents[3]{shape.x, shape.y, shape.z};
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             fractional(axis) -= std::floor(fractional(axis));
-            const double scaled = fractional(axis) * static_cast<double>(extents[axis]);
-            const double base   = std::floor(scaled);
-            auto         index  = static_cast<std::size_t>(base);
-            double       offset = scaled - base;
+            const Real scaled = fractional(axis) * static_cast<Real>(extents[axis]);
+            const Real base   = std::floor(scaled);
+            auto       index  = static_cast<std::size_t>(base);
+            Real       offset = scaled - base;
 
             // Rounding can place a value immediately below one on the upper
             // boundary. Map that boundary back to the periodic origin.
             if (index == extents[axis])
             {
                 index  = 0;
-                offset = 0.0;
+                offset = Real{0};
             }
             indices[axis][0] = index;
             indices[axis][1] = (index + 1) % extents[axis];
-            weights[axis][0] = 1.0 - offset;
+            weights[axis][0] = Real{1} - offset;
             weights[axis][1] = offset;
         }
 
@@ -211,7 +219,7 @@ class TrilinearMeshInterpolation
             {
                 for (std::size_t z = 0; z < 2; ++z)
                 {
-                    const double      weight = weights[0][x] * weights[1][y] * weights[2][z];
+                    const Real        weight = weights[0][x] * weights[1][y] * weights[2][z];
                     const std::size_t point =
                         detail::grid_offset(shape, indices[0][x], indices[1][y], indices[2][z]);
                     callback(point, weight);
@@ -225,28 +233,28 @@ class TrilinearMeshInterpolation
      * @param frequency Signed integer mesh frequency.
      * @param shape Mesh dimensions used to normalize the frequency.
      */
-    [[nodiscard]] double fourier_window(GridFrequency    frequency,
-                                        const GridShape& shape) const noexcept
+    [[nodiscard]] Real fourier_window(GridFrequency    frequency,
+                                      const GridShape& shape) const noexcept
     {
         return axis_window(frequency.x, shape.x) * axis_window(frequency.y, shape.y) *
                axis_window(frequency.z, shape.z);
     }
 
    private:
-    [[nodiscard]] static double axis_window(std::int64_t frequency, std::size_t extent) noexcept
+    [[nodiscard]] static Real axis_window(std::int64_t frequency, std::size_t extent) noexcept
     {
         if (frequency == 0)
         {
-            return 1.0;
+            return Real{1};
         }
-        const double argument =
-            std::numbers::pi * static_cast<double>(frequency) / static_cast<double>(extent);
-        const double sinc = std::sin(argument) / argument;
+        const Real argument =
+            std::numbers::pi_v<Real> * static_cast<Real>(frequency) / static_cast<Real>(extent);
+        const Real sinc = std::sin(argument) / argument;
         return sinc * sinc;
     }
 };
 
-static_assert(MeshInterpolation<TrilinearMeshInterpolation>);
+static_assert(MeshInterpolation<TrilinearMeshInterpolation<>>);
 
 /**
  * @brief Cardinal B-spline interpolation with a compile-time assignment order.
@@ -269,12 +277,14 @@ static_assert(MeshInterpolation<TrilinearMeshInterpolation>);
  * Order two is identical to ``TrilinearMeshInterpolation``. Higher orders
  * attenuate aliases more strongly at the cost of visiting more mesh points.
  */
-template <std::size_t Order = 4>
+template <std::size_t Order = 4, std::floating_point Real = double>
 class BSplineMeshInterpolation
 {
     static_assert(Order > 0, "B-spline interpolation order must be positive");
 
    public:
+    /// @brief Precision of mesh weights and coordinates.
+    using scalar_type = Real;
     /** @brief Number of mesh points coupled along each fractional cell axis. */
     static constexpr std::size_t order = Order;
 
@@ -292,15 +302,15 @@ class BSplineMeshInterpolation
      * correct periodic assignment weight.
      */
     template <detail::TensorArgument Position, class Callback>
-    void for_each_point(const PeriodicCell& cell,
-                        const GridShape&    shape,
-                        const Position&     position,
-                        Callback&&          callback) const
+    void for_each_point(const PeriodicCell<Real>& cell,
+                        const GridShape&          shape,
+                        const Position&           position,
+                        Callback&&                callback) const
     {
         static_assert(Position::rank == 1 && Position::size == 3);
         static_cast<void>(shape.point_count());
 
-        PeriodicCell::vector_type fractional;
+        Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
         {
             for (std::size_t column = 0; column < 3; ++column)
@@ -310,29 +320,29 @@ class BSplineMeshInterpolation
         }
 
         std::array<std::array<std::size_t, Order>, 3> indices{};
-        std::array<std::array<double, Order>, 3>      weights{};
+        std::array<std::array<Real, Order>, 3>        weights{};
         const std::size_t                             extents[3]{shape.x, shape.y, shape.z};
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             fractional(axis) -= std::floor(fractional(axis));
-            double scaled = fractional(axis) * static_cast<double>(extents[axis]);
+            Real scaled = fractional(axis) * static_cast<Real>(extents[axis]);
 
             // Odd-order centered B-splines are shifted by half a grid spacing.
             // This makes order one nearest-grid-point assignment and keeps all
             // orders centered on the physical mesh points.
             if constexpr (Order % 2 == 1)
             {
-                scaled += 0.5;
+                scaled += Real{0.5};
             }
 
-            const double base_value = std::floor(scaled);
-            auto         base       = static_cast<std::size_t>(base_value);
+            const Real base_value = std::floor(scaled);
+            auto       base       = static_cast<std::size_t>(base_value);
             if (base >= extents[axis])
             {
                 base -= extents[axis];
             }
-            const double offset = scaled - base_value;
-            weights[axis]       = assignment_weights(offset);
+            const Real offset = scaled - base_value;
+            weights[axis]     = assignment_weights(offset);
 
             const std::size_t left_offset = ((Order - 1) / 2) % extents[axis];
             std::size_t       index =
@@ -354,7 +364,7 @@ class BSplineMeshInterpolation
             {
                 for (std::size_t z = 0; z < Order; ++z)
                 {
-                    const double      weight = weights[0][x] * weights[1][y] * weights[2][z];
+                    const Real        weight = weights[0][x] * weights[1][y] * weights[2][z];
                     const std::size_t point =
                         detail::grid_offset(shape, indices[0][x], indices[1][y], indices[2][z]);
                     callback(point, weight);
@@ -368,52 +378,52 @@ class BSplineMeshInterpolation
      * @param frequency Signed integer mesh frequency.
      * @param shape Mesh dimensions used to normalize the frequency.
      */
-    [[nodiscard]] double fourier_window(GridFrequency    frequency,
-                                        const GridShape& shape) const noexcept
+    [[nodiscard]] Real fourier_window(GridFrequency    frequency,
+                                      const GridShape& shape) const noexcept
     {
         return axis_window(frequency.x, shape.x) * axis_window(frequency.y, shape.y) *
                axis_window(frequency.z, shape.z);
     }
 
    private:
-    [[nodiscard]] static std::array<double, Order> assignment_weights(double offset) noexcept
+    [[nodiscard]] static std::array<Real, Order> assignment_weights(Real offset) noexcept
     {
-        std::array<double, Order> result{};
+        std::array<Real, Order> result{};
         if constexpr (Order == 1)
         {
-            result[0] = 1.0;
+            result[0] = Real{1};
             return result;
         }
 
-        result[0] = 1.0 - offset;
+        result[0] = Real{1} - offset;
         result[1] = offset;
         for (std::size_t current_order = 3; current_order <= Order; ++current_order)
         {
-            const double denominator  = static_cast<double>(current_order - 1);
+            const Real denominator    = static_cast<Real>(current_order - 1);
             result[current_order - 1] = offset * result[current_order - 2] / denominator;
             for (std::size_t reverse = 1; reverse <= current_order - 2; ++reverse)
             {
                 const std::size_t index = current_order - reverse - 1;
                 result[index] =
-                    ((offset + static_cast<double>(reverse)) * result[index - 1] +
-                     (static_cast<double>(current_order - reverse) - offset) * result[index]) /
+                    ((offset + static_cast<Real>(reverse)) * result[index - 1] +
+                     (static_cast<Real>(current_order - reverse) - offset) * result[index]) /
                     denominator;
             }
-            result[0] = (1.0 - offset) * result[0] / denominator;
+            result[0] = (Real{1} - offset) * result[0] / denominator;
         }
         return result;
     }
 
-    [[nodiscard]] static double axis_window(std::int64_t frequency, std::size_t extent) noexcept
+    [[nodiscard]] static Real axis_window(std::int64_t frequency, std::size_t extent) noexcept
     {
         if (frequency == 0)
         {
-            return 1.0;
+            return Real{1};
         }
-        const double argument =
-            std::numbers::pi * static_cast<double>(frequency) / static_cast<double>(extent);
-        const double sinc = std::sin(argument) / argument;
-        double       window{1.0};
+        const Real argument =
+            std::numbers::pi_v<Real> * static_cast<Real>(frequency) / static_cast<Real>(extent);
+        const Real sinc = std::sin(argument) / argument;
+        Real       window{Real{1}};
         for (std::size_t exponent = 0; exponent < Order; ++exponent)
         {
             window *= sinc;
@@ -423,11 +433,12 @@ class BSplineMeshInterpolation
 };
 
 /** @brief Cubic cardinal B-spline interpolation over four points per axis. */
-using CubicBSplineMeshInterpolation = BSplineMeshInterpolation<4>;
+template <std::floating_point Real = double>
+using CubicBSplineMeshInterpolation = BSplineMeshInterpolation<4, Real>;
 
 static_assert(MeshInterpolation<BSplineMeshInterpolation<1>>);
 static_assert(MeshInterpolation<BSplineMeshInterpolation<2>>);
-static_assert(MeshInterpolation<CubicBSplineMeshInterpolation>);
+static_assert(MeshInterpolation<CubicBSplineMeshInterpolation<>>);
 
 /**
  * @brief Assign a half-open particle range to an existing mesh.
@@ -449,10 +460,11 @@ template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
           MeshBuffer Buffer>
-    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
-             std::floating_point<typename std::remove_cvref_t<SourceField>::value_type>)
+    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+             std::same_as<typename std::remove_cvref_t<SourceField>::value_type, typename Interpolation::scalar_type> &&
+             std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void scatter_to_mesh_range(const Interpolation& interpolation,
-                           const PeriodicCell& cell,
+                           const PeriodicCell<typename Interpolation::scalar_type>& cell,
                            const GridShape& shape,
                            const PositionField& positions,
                            const SourceField& sources,
@@ -467,19 +479,19 @@ void scatter_to_mesh_range(const Interpolation& interpolation,
     for (std::size_t particle = first_particle; particle < last_particle; ++particle)
     {
         const auto source = sources[particle];
-        interpolation.for_each_point(cell,
-                                     shape,
-                                     positions[particle],
-                                     [&](std::size_t point, double weight)
-                                     {
-                                         for (std::size_t component = 0;
-                                              component < source_field_type::tensor_size;
-                                              ++component)
-                                         {
-                                             mesh.real(component * point_count + point) +=
-                                                 weight * source.data()[source_offsets[component]];
-                                         }
-                                     });
+        interpolation.for_each_point(
+            cell,
+            shape,
+            positions[particle],
+            [&](std::size_t point, typename Interpolation::scalar_type weight)
+            {
+                for (std::size_t component = 0; component < source_field_type::tensor_size;
+                     ++component)
+                {
+                    mesh.real(component * point_count + point) +=
+                        weight * source.data()[source_offsets[component]];
+                }
+            });
     }
 }
 
@@ -508,10 +520,11 @@ template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
           MeshBuffer Buffer>
-    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
-             std::floating_point<typename std::remove_cvref_t<SourceField>::value_type>)
+    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+             std::same_as<typename std::remove_cvref_t<SourceField>::value_type, typename Interpolation::scalar_type> &&
+             std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void scatter_to_mesh(const Interpolation& interpolation,
-                     const PeriodicCell& cell,
+                     const PeriodicCell<typename Interpolation::scalar_type>& cell,
                      const GridShape& shape,
                      const PositionField& positions,
                      const SourceField& sources,
@@ -563,10 +576,11 @@ template <MeshInterpolation Interpolation,
           MeshBuffer Buffer,
           detail::TensorFieldArgument ResultField,
           ExecutionPolicy Executor>
-    requires(detail::field_matches_tensor<PositionField, PeriodicCell::vector_type>() &&
-             std::floating_point<typename std::remove_cvref_t<ResultField>::value_type>)
+    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+             std::same_as<typename std::remove_cvref_t<ResultField>::value_type, typename Interpolation::scalar_type> &&
+             std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void gather_from_mesh(const Interpolation& interpolation,
-                      const PeriodicCell& cell,
+                      const PeriodicCell<typename Interpolation::scalar_type>& cell,
                       const GridShape& shape,
                       const PositionField& positions,
                       const Buffer& mesh,
@@ -605,7 +619,7 @@ void gather_from_mesh(const Interpolation& interpolation,
                 cell,
                 shape,
                 positions[particle],
-                [&](std::size_t point, double weight)
+                [&](std::size_t point, typename Interpolation::scalar_type weight)
                 {
                     for (std::size_t component = 0; component < result_field_type::tensor_size;
                          ++component)

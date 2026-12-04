@@ -19,17 +19,19 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace libewald
 {
 /** @brief Configuration for an FFT particle-mesh reciprocal sum. */
+template <std::floating_point Real = double>
 struct ParticleMeshParameters
 {
     GridShape grid;                     ///< Mesh resolution in fractional coordinates.
-    double    reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
-    double    real_space_cutoff;        ///< Real-space truncation radius.
+    Real      reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
+    Real      real_space_cutoff;        ///< Real-space truncation radius.
 };
 
 /**
@@ -48,18 +50,19 @@ struct ParticleMeshParameters
  * Production calculations should generally use a larger mesh to reduce
  * interpolation and reciprocal-space truncation error.
  */
-[[nodiscard]] inline GridShape minimum_particle_mesh_grid(const PeriodicCell& cell,
-                                                          double reciprocal_space_cutoff)
+template <std::floating_point Real>
+[[nodiscard]] inline GridShape minimum_particle_mesh_grid(
+    const PeriodicCell<Real>& cell, std::type_identity_t<Real> reciprocal_space_cutoff)
 {
     detail::validate_cutoff(reciprocal_space_cutoff);
     GridShape result{};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        const auto&  lattice = cell.lattice();
-        const double lattice_vector_norm =
+        const auto& lattice = cell.lattice();
+        const Real  lattice_vector_norm =
             std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
         const auto required_frequency = detail::checked_floor(
-            lattice_vector_norm * reciprocal_space_cutoff / (2.0 * std::numbers::pi));
+            lattice_vector_norm * reciprocal_space_cutoff / (Real{2} * std::numbers::pi_v<Real>));
         const auto maximum_extent = std::numeric_limits<std::size_t>::max();
         if (required_frequency < 0 || static_cast<std::uintmax_t>(required_frequency) >
                                           (static_cast<std::uintmax_t>(maximum_extent) - 1U) / 2U)
@@ -86,9 +89,10 @@ struct ParticleMeshParameters
 
 namespace detail
 {
-inline void validate_grid_covers_cutoff(const PeriodicCell& cell,
-                                        const GridShape&    shape,
-                                        double              cutoff)
+template <std::floating_point Real>
+inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
+                                        const GridShape&           shape,
+                                        std::type_identity_t<Real> cutoff)
 {
     const auto minimum_grid = minimum_particle_mesh_grid(cell, cutoff);
     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -115,10 +119,17 @@ inline void validate_grid_covers_cutoff(const PeriodicCell& cell,
  */
 template <detail::ReciprocalSpaceSummationKernel Kernel,
           HostFftBackend                         FftBackend,
-          MeshInterpolation                      Interpolation = TrilinearMeshInterpolation>
+          MeshInterpolation                      Interpolation =
+              TrilinearMeshInterpolation<detail::kernel_scalar_t<Kernel>>>
 class ParticleMeshPlan
 {
    public:
+    /// @brief Scalar precision selected by the kernel.
+    using scalar_type = detail::kernel_scalar_t<Kernel>;
+    /// @brief Cell geometry in the selected precision.
+    using cell_type = PeriodicCell<scalar_type>;
+    static_assert(std::same_as<scalar_type, typename FftBackend::buffer_type::value_type>);
+    static_assert(std::same_as<scalar_type, typename Interpolation::scalar_type>);
     /** @brief Kernel operator stored for each active reciprocal mode. */
     using reciprocal_operator_type = typename Kernel::reciprocal_space_operator_type;
     /** @brief Transform-plan type supplied by the backend. */
@@ -135,11 +146,11 @@ class ParticleMeshPlan
      * represent every retained reciprocal mode without aliasing, or the
      * interpolation window cannot be inverted at an active mode.
      */
-    ParticleMeshPlan(PeriodicCell           cell,
-                     Kernel                 kernel,
-                     ParticleMeshParameters parameters,
-                     FftBackend             fft_backend,
-                     Interpolation          interpolation = {})
+    ParticleMeshPlan(cell_type                           cell,
+                     Kernel                              kernel,
+                     ParticleMeshParameters<scalar_type> parameters,
+                     FftBackend                          fft_backend,
+                     Interpolation                       interpolation = {})
         : cell_(cell),
           kernel_(std::move(kernel)),
           parameters_(parameters),
@@ -162,14 +173,17 @@ class ParticleMeshPlan
      * remain valid. Only reciprocal wavevectors and their analytical operators
      * are regenerated.
      */
-    void update_cell(PeriodicCell cell) { rebuild_cell_dependent_data(cell); }
+    void update_cell(cell_type cell) { rebuild_cell_dependent_data(cell); }
 
     /** @brief Return the periodic simulation cell. */
-    [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
+    [[nodiscard]] const cell_type& cell() const noexcept { return cell_; }
     /** @brief Return the analytical Ewald kernel. */
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
     /** @brief Return the grid dimensions and reciprocal cutoff. */
-    [[nodiscard]] const ParticleMeshParameters& parameters() const noexcept { return parameters_; }
+    [[nodiscard]] const ParticleMeshParameters<scalar_type>& parameters() const noexcept
+    {
+        return parameters_;
+    }
     /** @brief Return the number of grid points in one component grid. */
     [[nodiscard]] std::size_t point_count() const noexcept { return point_count_; }
 
@@ -187,7 +201,7 @@ class ParticleMeshPlan
     }
 
     /** @brief Return the two-sided assignment-window correction for a mesh mode. */
-    [[nodiscard]] double reciprocal_correction(std::size_t point) const noexcept
+    [[nodiscard]] scalar_type reciprocal_correction(std::size_t point) const noexcept
     {
         return reciprocal_corrections_[point];
     }
@@ -203,26 +217,26 @@ class ParticleMeshPlan
     [[nodiscard]] const fft_plan_type& backward_plan() const noexcept { return backward_plan_; }
 
     /// @brief Return the real-space cutoff used by complete evaluations.
-    [[nodiscard]] double real_space_cutoff() const noexcept
+    [[nodiscard]] scalar_type real_space_cutoff() const noexcept
     {
         return parameters_.real_space_cutoff;
     }
     /// @brief Return cached periodic translations; rebuilt by update_cell().
-    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& real_space_translations()
+    [[nodiscard]] const std::vector<typename cell_type::vector_type>& real_space_translations()
         const noexcept
     {
         return real_space_translations_;
     }
 
    private:
-    void rebuild_cell_dependent_data(const PeriodicCell& cell)
+    void rebuild_cell_dependent_data(const cell_type& cell)
     {
         detail::validate_grid_covers_cutoff(
             cell, parameters_.grid, parameters_.reciprocal_space_cutoff);
 
         auto translations = real_space_lattice_translations(cell, parameters_.real_space_cutoff);
         std::vector<reciprocal_operator_type> reciprocal_operators(point_count_);
-        std::vector<double>                   reciprocal_corrections(point_count_);
+        std::vector<scalar_type>              reciprocal_corrections(point_count_);
         std::vector<bool>                     active_modes(point_count_, false);
         for (std::size_t x = 0; x < parameters_.grid.x; ++x)
         {
@@ -244,10 +258,11 @@ class ParticleMeshPlan
                         continue;
                     }
 
-                    const double window =
+                    const scalar_type window =
                         interpolation_.fourier_window(frequency, parameters_.grid);
-                    const double correction = 1.0 / (window * window);
-                    if (!std::isfinite(window) || !std::isfinite(correction) || correction <= 0.0)
+                    const scalar_type correction = scalar_type{1} / (window * window);
+                    if (!std::isfinite(window) || !std::isfinite(correction) ||
+                        correction <= scalar_type{0})
                     {
                         throw std::invalid_argument(
                             "Mesh interpolation window is not invertible at an active mode");
@@ -267,18 +282,18 @@ class ParticleMeshPlan
         active_modes_            = std::move(active_modes);
     }
 
-    std::vector<PeriodicCell::vector_type> real_space_translations_;
-    PeriodicCell                           cell_;
-    Kernel                                 kernel_;
-    ParticleMeshParameters                 parameters_;
-    std::size_t                            point_count_;
-    std::vector<reciprocal_operator_type>  reciprocal_operators_;
-    std::vector<double>                    reciprocal_corrections_;
-    std::vector<bool>                      active_modes_;
-    Interpolation                          interpolation_;
-    FftBackend                             fft_backend_;
-    fft_plan_type                          forward_plan_;
-    fft_plan_type                          backward_plan_;
+    std::vector<typename cell_type::vector_type> real_space_translations_;
+    cell_type                                    cell_;
+    Kernel                                       kernel_;
+    ParticleMeshParameters<scalar_type>          parameters_;
+    std::size_t                                  point_count_;
+    std::vector<reciprocal_operator_type>        reciprocal_operators_;
+    std::vector<scalar_type>                     reciprocal_corrections_;
+    std::vector<bool>                            active_modes_;
+    Interpolation                                interpolation_;
+    FftBackend                                   fft_backend_;
+    fft_plan_type                                forward_plan_;
+    fft_plan_type                                backward_plan_;
 };
 
 /**

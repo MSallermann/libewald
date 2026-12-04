@@ -6,12 +6,12 @@ output field. See :doc:`workflow` for the main API. Prepare these once:
 
 .. code-block:: cpp
 
-   using Kernel = libewald::CoulombPotentialKernel;
+   using Kernel = libewald::CoulombPotentialKernel<>;
    libewald::OpenMPExecutor executor{8};
    libewald::EwaldPlan plan{
        cell,
        kernel,
-       libewald::EwaldCutoffs{
+       libewald::EwaldCutoffs<>{
            .real_space = real_space_cutoff,
            .reciprocal_space = reciprocal_space_cutoff,
        }};

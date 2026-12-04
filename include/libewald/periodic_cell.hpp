@@ -6,6 +6,7 @@
  */
 
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <libewald/tensor.hpp>
 #include <libewald/tensor_contraction.hpp>
@@ -37,19 +38,22 @@ namespace libewald
  *   \mathbf b_i \mathbin{\cdot} \mathbf a_j = 2\pi\delta_{ij}.
  * @f]
  */
+template <std::floating_point Real = double>
 class PeriodicCell
 {
    public:
+    /// @brief Scalar used for cell geometry and coordinates.
+    using scalar_type = Real;
     /// Three-dimensional matrix with Cartesian components along its rows.
-    using matrix_type = Tensor<double, 3, 3>;
+    using matrix_type = Tensor<Real, 3, 3>;
     /// Three-dimensional Cartesian or fractional coordinate.
-    using vector_type = Tensor<double, 3>;
+    using vector_type = Tensor<Real, 3>;
 
     /**
      * @brief Construct a periodic cell from three real-space lattice vectors.
      * @param lattice Matrix whose columns are the lattice vectors.
      * @throws std::invalid_argument If a component is non-finite, the matrix is
-     * singular, or its inverse cannot be represented by finite doubles.
+     * singular, or its inverse cannot be represented by finite values of the selected scalar type.
      */
     explicit PeriodicCell(const matrix_type& lattice) : lattice_(lattice)
     {
@@ -58,8 +62,8 @@ class PeriodicCell
             throw std::invalid_argument("Periodic-cell lattice components must be finite");
         }
 
-        const double determinant = determinant_of(lattice_);
-        if (!std::isfinite(determinant) || determinant == 0.0)
+        const Real determinant = determinant_of(lattice_);
+        if (!std::isfinite(determinant) || determinant == Real{0})
         {
             throw std::invalid_argument("Periodic-cell lattice matrix must be nonsingular");
         }
@@ -76,7 +80,7 @@ class PeriodicCell
             for (std::size_t column = 0; column < 3; ++column)
             {
                 reciprocal_lattice_(row, column) =
-                    2.0 * std::numbers::pi * inverse_lattice_(column, row);
+                    Real{2} * std::numbers::pi_v<Real> * inverse_lattice_(column, row);
             }
         }
     }
@@ -98,7 +102,7 @@ class PeriodicCell
 
     /// @brief Return the positive cell volume.
     /// @return Absolute value of the lattice determinant.
-    [[nodiscard]] double volume() const noexcept { return volume_; }
+    [[nodiscard]] Real volume() const noexcept { return volume_; }
 
     /**
      * @brief Convert fractional coordinates to Cartesian coordinates.
@@ -133,7 +137,7 @@ class PeriodicCell
         return true;
     }
 
-    [[nodiscard]] static double determinant_of(const matrix_type& matrix) noexcept
+    [[nodiscard]] static Real determinant_of(const matrix_type& matrix) noexcept
     {
         return matrix(0, 0) * (matrix(1, 1) * matrix(2, 2) - matrix(1, 2) * matrix(2, 1)) -
                matrix(0, 1) * (matrix(1, 0) * matrix(2, 2) - matrix(1, 2) * matrix(2, 0)) +
@@ -141,7 +145,7 @@ class PeriodicCell
     }
 
     [[nodiscard]] static matrix_type inverse_of(const matrix_type& matrix,
-                                                double             determinant) noexcept
+                                                Real               determinant) noexcept
     {
         matrix_type result;
         result(0, 0) = (matrix(1, 1) * matrix(2, 2) - matrix(1, 2) * matrix(2, 1)) / determinant;
@@ -159,7 +163,11 @@ class PeriodicCell
     matrix_type lattice_;
     matrix_type inverse_lattice_;
     matrix_type reciprocal_lattice_;
-    double      volume_ = 0.0;
+    Real        volume_ = Real{0};
 };
+
+/// @brief Infer cell precision from the lattice tensor.
+template <std::floating_point Real>
+PeriodicCell(const Tensor<Real, 3, 3>&) -> PeriodicCell<Real>;
 
 }  // namespace libewald

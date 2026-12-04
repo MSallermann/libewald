@@ -232,7 +232,7 @@ additional requirements of ``EwaldKernel``.
 Provided kernels
 ----------------
 
-``libewald::CoulombPotentialKernel`` implements the Gaussian split
+``libewald::CoulombPotentialKernel<>`` implements the Gaussian split
 
 .. math::
 
@@ -321,7 +321,7 @@ reciprocal operator vanishes as :math:`k^2` at the origin, so its zero mode is
 zero. ``validation/validate_quadrupole.py`` checks the complete periodic sum
 against centered finite differences of dipole Ewald sums.
 
-``libewald::YukawaChargeKernel`` implements the screened Coulomb interaction
+``libewald::YukawaChargeKernel<>`` implements the screened Coulomb interaction
 
 .. math::
 

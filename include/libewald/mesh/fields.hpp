@@ -74,6 +74,12 @@ class ParticleMeshFieldPlan
         "All particle-mesh field channels must use the same coordinate type");
 
    public:
+    /// @brief Scalar precision common to every field channel.
+    using scalar_type = detail::kernel_scalar_t<first_kernel>;
+    /// @brief Cell geometry in the selected precision.
+    using cell_type = PeriodicCell<scalar_type>;
+    static_assert(std::same_as<scalar_type, typename FftBackend::buffer_type::value_type>);
+    static_assert(std::same_as<scalar_type, typename Interpolation::scalar_type>);
     /// @brief Common source tensor type accepted by every channel.
     using source_type = typename first_kernel::source_type;
     /// @brief Number of field channels in the plan.
@@ -88,10 +94,10 @@ class ParticleMeshFieldPlan
         std::tuple<std::vector<typename Kernels::reciprocal_space_operator_type>...>;
 
     /** @brief Construct a multi-channel particle-mesh plan. */
-    ParticleMeshFieldPlan(PeriodicCell           cell,
-                          ParticleMeshParameters parameters,
-                          FftBackend             fft_backend,
-                          Interpolation          interpolation,
+    ParticleMeshFieldPlan(cell_type                           cell,
+                          ParticleMeshParameters<scalar_type> parameters,
+                          FftBackend                          fft_backend,
+                          Interpolation                       interpolation,
                           Kernels... kernels)
         : cell_(cell),
           parameters_(parameters),
@@ -108,12 +114,15 @@ class ParticleMeshFieldPlan
     }
 
     /** @brief Rebuild cell-dependent reciprocal operators. */
-    void update_cell(PeriodicCell cell) { rebuild_cell_dependent_data(cell); }
+    void update_cell(cell_type cell) { rebuild_cell_dependent_data(cell); }
 
     /// @brief Return the periodic cell.
-    [[nodiscard]] const PeriodicCell& cell() const noexcept { return cell_; }
+    [[nodiscard]] const cell_type& cell() const noexcept { return cell_; }
     /// @brief Return the mesh and reciprocal cutoff parameters.
-    [[nodiscard]] const ParticleMeshParameters& parameters() const noexcept { return parameters_; }
+    [[nodiscard]] const ParticleMeshParameters<scalar_type>& parameters() const noexcept
+    {
+        return parameters_;
+    }
     /// @brief Return the number of mesh points in one component grid.
     [[nodiscard]] std::size_t point_count() const noexcept { return point_count_; }
     /// @brief Return the particle interpolation policy.
@@ -131,7 +140,7 @@ class ParticleMeshFieldPlan
         return active_modes_[point];
     }
     /// @brief Return the squared assignment-window correction for a mode.
-    [[nodiscard]] double reciprocal_correction(std::size_t point) const noexcept
+    [[nodiscard]] scalar_type reciprocal_correction(std::size_t point) const noexcept
     {
         return reciprocal_corrections_[point];
     }
@@ -156,25 +165,25 @@ class ParticleMeshFieldPlan
     }
 
     /// @brief Return the real-space cutoff used by complete evaluations.
-    [[nodiscard]] double real_space_cutoff() const noexcept
+    [[nodiscard]] scalar_type real_space_cutoff() const noexcept
     {
         return parameters_.real_space_cutoff;
     }
     /// @brief Return cached periodic translations; rebuilt by update_cell().
-    [[nodiscard]] const std::vector<PeriodicCell::vector_type>& real_space_translations()
+    [[nodiscard]] const std::vector<typename cell_type::vector_type>& real_space_translations()
         const noexcept
     {
         return real_space_translations_;
     }
 
    private:
-    void rebuild_cell_dependent_data(const PeriodicCell& cell)
+    void rebuild_cell_dependent_data(const cell_type& cell)
     {
         detail::validate_grid_covers_cutoff(
             cell, parameters_.grid, parameters_.reciprocal_space_cutoff);
         auto translations = real_space_lattice_translations(cell, parameters_.real_space_cutoff);
         std::vector<bool>         active_modes(point_count_, false);
-        std::vector<double>       corrections(point_count_, 0.0);
+        std::vector<scalar_type>  corrections(point_count_, 0.0);
         reciprocal_operator_tuple operators;
         [&]<std::size_t... Index>(std::index_sequence<Index...>)
         {
@@ -199,10 +208,11 @@ class ParticleMeshFieldPlan
                     {
                         continue;
                     }
-                    const double window =
+                    const scalar_type window =
                         interpolation_.fourier_window(frequency, parameters_.grid);
-                    const double correction = 1.0 / (window * window);
-                    if (!std::isfinite(window) || !std::isfinite(correction) || correction <= 0.0)
+                    const scalar_type correction = scalar_type{1} / (window * window);
+                    if (!std::isfinite(window) || !std::isfinite(correction) ||
+                        correction <= scalar_type{0})
                     {
                         throw std::invalid_argument(
                             "Mesh interpolation window is not invertible at an active mode");
@@ -226,18 +236,18 @@ class ParticleMeshFieldPlan
         active_modes_            = std::move(active_modes);
     }
 
-    std::vector<PeriodicCell::vector_type> real_space_translations_;
-    PeriodicCell                           cell_;
-    ParticleMeshParameters                 parameters_;
-    std::size_t                            point_count_;
-    kernel_tuple                           kernels_;
-    reciprocal_operator_tuple              reciprocal_operators_;
-    std::vector<double>                    reciprocal_corrections_;
-    std::vector<bool>                      active_modes_;
-    Interpolation                          interpolation_;
-    FftBackend                             fft_backend_;
-    fft_plan_type                          forward_plan_;
-    fft_plan_type                          backward_plan_;
+    std::vector<typename cell_type::vector_type> real_space_translations_;
+    cell_type                                    cell_;
+    ParticleMeshParameters<scalar_type>          parameters_;
+    std::size_t                                  point_count_;
+    kernel_tuple                                 kernels_;
+    reciprocal_operator_tuple                    reciprocal_operators_;
+    std::vector<scalar_type>                     reciprocal_corrections_;
+    std::vector<bool>                            active_modes_;
+    Interpolation                                interpolation_;
+    FftBackend                                   fft_backend_;
+    fft_plan_type                                forward_plan_;
+    fft_plan_type                                backward_plan_;
 };
 
 /** @brief Caller-owned scratch storage for ``ParticleMeshFieldPlan``. */
@@ -322,6 +332,7 @@ void particle_mesh_reciprocal_field_sum_into(
     ParticleMeshFieldWorkspace<FftBackend, Interpolation, Kernels...>&            workspace,
     const Executor&                                                               executor)
 {
+    using scalar_type                = typename FftBackend::buffer_type::value_type;
     const std::size_t particle_count = positions.size();
     if (sources.size() != particle_count)
     {
@@ -370,7 +381,7 @@ void particle_mesh_reciprocal_field_sum_into(
                       [&](std::size_t index, std::size_t worker)
                       {
                           static_cast<void>(worker);
-                          double value = 0.0;
+                          scalar_type value = 0.0;
                           for (std::size_t private_worker = 0; private_worker < worker_count;
                                ++private_worker)
                           {
@@ -386,7 +397,7 @@ void particle_mesh_reciprocal_field_sum_into(
 
     plan.forward_plan().execute(source_grid);
     const std::size_t point_count    = plan.point_count();
-    const double      inverse_volume = 1.0 / plan.cell().volume();
+    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
     executor.for_each(
         point_count,
         [&](std::size_t point, std::size_t worker)
@@ -421,7 +432,8 @@ void particle_mesh_reciprocal_field_sum_into(
                          constexpr std::size_t offset =
                              ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>::
                                  template result_component_offset<Index>();
-                         const double scale = inverse_volume * plan.reciprocal_correction(point);
+                         const scalar_type scale =
+                             inverse_volume * plan.reciprocal_correction(point);
                          for (std::size_t component = 0; component < Kernels::result_type::size;
                               ++component)
                          {
@@ -463,7 +475,7 @@ void particle_mesh_reciprocal_field_sum_into(
                              plan.cell(),
                              plan.parameters().grid,
                              positions[particle],
-                             [&](std::size_t point, double weight)
+                             [&](std::size_t point, scalar_type weight)
                              {
                                  for (std::size_t component = 0; component < result_type::size;
                                       ++component)

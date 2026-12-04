@@ -10,13 +10,13 @@
 
 namespace
 {
-libewald::PeriodicCell cubic_cell(double side_length)
+libewald::PeriodicCell<> cubic_cell(double side_length)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = side_length;
     lattice(1, 1) = side_length;
     lattice(2, 2) = side_length;
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 /**
@@ -28,14 +28,14 @@ libewald::PeriodicCell cubic_cell(double side_length)
  */
 struct ScaledCoulombKernel
 {
-    using coordinate_type          = libewald::CoulombPotentialKernel::coordinate_type;
-    using source_type              = libewald::CoulombPotentialKernel::source_type;
-    using result_type              = libewald::CoulombPotentialKernel::result_type;
-    using real_space_operator_type = libewald::CoulombPotentialKernel::real_space_operator_type;
+    using coordinate_type          = libewald::CoulombPotentialKernel<>::coordinate_type;
+    using source_type              = libewald::CoulombPotentialKernel<>::source_type;
+    using result_type              = libewald::CoulombPotentialKernel<>::result_type;
+    using real_space_operator_type = libewald::CoulombPotentialKernel<>::real_space_operator_type;
     using reciprocal_space_operator_type =
-        libewald::CoulombPotentialKernel::reciprocal_space_operator_type;
-    using self_operator_type     = libewald::CoulombPotentialKernel::self_operator_type;
-    using zero_mode_context_type = libewald::CoulombPotentialKernel::zero_mode_context_type;
+        libewald::CoulombPotentialKernel<>::reciprocal_space_operator_type;
+    using self_operator_type     = libewald::CoulombPotentialKernel<>::self_operator_type;
+    using zero_mode_context_type = libewald::CoulombPotentialKernel<>::zero_mode_context_type;
 
     explicit ScaledCoulombKernel(double alpha) noexcept : base(alpha) {}
 
@@ -68,7 +68,7 @@ struct ScaledCoulombKernel
     }
 
    private:
-    libewald::CoulombPotentialKernel base;
+    libewald::CoulombPotentialKernel<> base;
 };
 
 }  // namespace
@@ -97,10 +97,10 @@ TEST_CASE("Ewald sums use a kernel's custom operator contraction", "[kernel][con
 
 TEST_CASE("Custom contractions cover reciprocal and self operators", "[kernel][contraction]")
 {
-    const auto                             cell = cubic_cell(2.0 * std::numbers::pi);
-    const libewald::CoulombPotentialKernel reference_kernel(0.7);
-    const ScaledCoulombKernel              custom_kernel(0.7);
-    libewald::TensorField<double, 3>       positions(2);
+    const auto                               cell = cubic_cell(2.0 * std::numbers::pi);
+    const libewald::CoulombPotentialKernel<> reference_kernel(0.7);
+    const ScaledCoulombKernel                custom_kernel(0.7);
+    libewald::TensorField<double, 3>         positions(2);
     positions(1, 0) = 0.5 * std::numbers::pi;
     libewald::TensorField<double> sources(2);
     sources(0) = 1.0;

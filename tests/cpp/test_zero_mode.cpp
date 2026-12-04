@@ -7,8 +7,8 @@
 
 TEST_CASE("Coulomb zero mode fixes the average potential to zero", "[zero_mode]")
 {
-    const libewald::CoulombPotentialKernel                         kernel(0.7);
-    const libewald::CoulombPotentialKernel::zero_mode_context_type context;
+    const libewald::CoulombPotentialKernel<>                         kernel(0.7);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type context;
 
     libewald::TensorField<double> contribution(3);
     libewald::zero_mode_into(kernel, context, contribution.view(), libewald::SerialExecutor{});
@@ -44,8 +44,8 @@ TEST_CASE("Dipole zero mode is a uniform boundary-dependent field", "[zero_mode]
 
 TEST_CASE("Zero mode can produce an empty result field", "[zero_mode]")
 {
-    const libewald::CoulombPotentialKernel                         kernel(0.7);
-    const libewald::CoulombPotentialKernel::zero_mode_context_type context;
+    const libewald::CoulombPotentialKernel<>                         kernel(0.7);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type context;
 
     libewald::TensorField<double> contribution;
     libewald::zero_mode_into(kernel, context, contribution.view(), libewald::SerialExecutor{});

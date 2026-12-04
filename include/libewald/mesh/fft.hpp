@@ -31,14 +31,14 @@ enum class FftDirection : std::uint8_t
 // clang-format off
 template <class Buffer>
 concept HostComplexBuffer =
-    std::movable<Buffer> &&
+    std::movable<Buffer> && std::floating_point<typename Buffer::value_type> &&
     requires(Buffer& buffer, const Buffer& const_buffer, std::size_t index) {
         { const_buffer.size() } -> std::same_as<std::size_t>;
         { buffer.clear() } -> std::same_as<void>;
-        { buffer.real(index) } -> std::same_as<double&>;
-        { const_buffer.real(index) } -> std::same_as<const double&>;
-        { buffer.imaginary(index) } -> std::same_as<double&>;
-        { const_buffer.imaginary(index) } -> std::same_as<const double&>;
+        { buffer.real(index) } -> std::same_as<typename Buffer::value_type&>;
+        { const_buffer.real(index) } -> std::same_as<const typename Buffer::value_type&>;
+        { buffer.imaginary(index) } -> std::same_as<typename Buffer::value_type&>;
+        { const_buffer.imaginary(index) } -> std::same_as<const typename Buffer::value_type&>;
     };
 
 /** @brief Reusable transform plan accepted by the host particle-mesh path. */

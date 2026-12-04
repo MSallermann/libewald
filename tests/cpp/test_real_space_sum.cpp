@@ -10,20 +10,20 @@
 namespace
 {
 
-libewald::PeriodicCell cubic_cell(double side_length)
+libewald::PeriodicCell<> cubic_cell(double side_length)
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = side_length;
     lattice(1, 1) = side_length;
     lattice(2, 2) = side_length;
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 }  // namespace
 
 TEST_CASE("Real-space sum accumulates Coulomb pair contributions", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombPotentialKernel;
+    using Kernel      = libewald::CoulombPotentialKernel<>;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.7);
 
@@ -43,7 +43,7 @@ TEST_CASE("Real-space sum accumulates Coulomb pair contributions", "[real_space_
 
 TEST_CASE("Real-space sum excludes only the central self interaction", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombPotentialKernel;
+    using Kernel      = libewald::CoulombPotentialKernel<>;
     const auto   cell = cubic_cell(2.0);
     const Kernel kernel(0.5);
 
@@ -85,7 +85,7 @@ TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_s
 
 TEST_CASE("Real-space sum validates its input sizes and cutoff", "[real_space_sum]")
 {
-    using Kernel      = libewald::CoulombPotentialKernel;
+    using Kernel      = libewald::CoulombPotentialKernel<>;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.7);
 

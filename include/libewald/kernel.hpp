@@ -35,6 +35,10 @@ struct SplitComplexOperator
 
 namespace detail
 {
+/// @brief Scalar precision selected by a kernel's Cartesian coordinates.
+template <class Kernel>
+using kernel_scalar_t = typename Kernel::coordinate_type::value_type;
+
 template <class T>
 struct IsSplitComplexOperator : std::false_type
 {

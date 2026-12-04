@@ -66,15 +66,16 @@ template <class Kernel,
           TensorFieldArgument   SourceField,
           RealSpaceNeighborList NeighborList,
           ExecutionPolicy       Executor>
-void accumulate_real_space(const PeriodicCell&                                   cell,
-                           const Kernel&                                         kernel,
-                           double                                                cutoff,
-                           const std::vector<PeriodicCell::vector_type>&         translations,
-                           const PositionField&                                  positions,
-                           const SourceField&                                    sources,
-                           const NeighborList&                                   neighbors,
-                           field_view_for_tensor_t<typename Kernel::result_type> results,
-                           const Executor&                                       executor)
+void accumulate_real_space(
+    const PeriodicCell<detail::kernel_scalar_t<Kernel>>&           cell,
+    const Kernel&                                                  kernel,
+    detail::kernel_scalar_t<Kernel>                                cutoff,
+    const std::vector<Tensor<detail::kernel_scalar_t<Kernel>, 3>>& translations,
+    const PositionField&                                           positions,
+    const SourceField&                                             sources,
+    const NeighborList&                                            neighbors,
+    field_view_for_tensor_t<typename Kernel::result_type>          results,
+    const Executor&                                                executor)
 {
     using coordinate_type = typename Kernel::coordinate_type;
     using result_type     = typename Kernel::result_type;
@@ -135,6 +136,7 @@ void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                       
                                  EwaldWorkspace<Kernel>&                               workspace,
                                  const Executor&                                       executor)
 {
+    using scalar_type = detail::kernel_scalar_t<Kernel>;
     using source_type = typename Kernel::source_type;
     using result_type = typename Kernel::result_type;
     if (positions.empty())
@@ -162,7 +164,7 @@ void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                       
                           }
                       });
 
-    const double inverse_volume = 1.0 / plan.cell().volume();
+    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
     executor.for_each(
         plan.reciprocal_vectors().size(),
         [&](std::size_t wavevector_index, std::size_t worker)
@@ -173,13 +175,13 @@ void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                       
 
             for (std::size_t particle = 0; particle < positions.size(); ++particle)
             {
-                const double phase        = reciprocal_phase(wavevector, positions[particle]);
-                const double cosine_phase = std::cos(phase);
-                const double sine_phase   = std::sin(phase);
-                const auto   source       = sources[particle];
+                const scalar_type phase        = reciprocal_phase(wavevector, positions[particle]);
+                const scalar_type cosine_phase = std::cos(phase);
+                const scalar_type sine_phase   = std::sin(phase);
+                const auto        source       = sources[particle];
                 for (std::size_t component = 0; component < source_type::size; ++component)
                 {
-                    const double source_value = source.data()[source_offsets[component]];
+                    const scalar_type source_value = source.data()[source_offsets[component]];
                     structure_real.data()[component] += source_value * cosine_phase;
                     structure_imag.data()[component] -= source_value * sine_phase;
                 }
@@ -190,10 +192,10 @@ void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                       
                 plan.kernel(), tensor_operator, structure_real, structure_imag);
             for (std::size_t target = 0; target < positions.size(); ++target)
             {
-                const double phase        = reciprocal_phase(wavevector, positions[target]);
-                const double cosine_phase = std::cos(phase);
-                const double sine_phase   = std::sin(phase);
-                auto         partial      = workspace.partial_result(worker, target);
+                const scalar_type phase        = reciprocal_phase(wavevector, positions[target]);
+                const scalar_type cosine_phase = std::cos(phase);
+                const scalar_type sine_phase   = std::sin(phase);
+                auto              partial      = workspace.partial_result(worker, target);
                 for (std::size_t component = 0; component < result_type::size; ++component)
                 {
                     partial.data()[component] +=

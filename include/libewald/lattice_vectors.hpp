@@ -13,6 +13,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace libewald
@@ -21,16 +22,18 @@ namespace libewald
 namespace detail
 {
 /// @brief Reject cutoffs that cannot define a finite spherical search region.
-inline void validate_cutoff(double cutoff)
+template <std::floating_point Real>
+inline void validate_cutoff(Real cutoff)
 {
-    if (!(cutoff > 0.0) || !std::isfinite(cutoff))
+    if (!(cutoff > Real{0}) || !std::isfinite(cutoff))
     {
         throw std::invalid_argument("Lattice-vector cutoff must be positive and finite");
     }
 }
 
 /// @brief Apply ceil to a finite bound and convert it without overflowing loops.
-inline std::int64_t checked_ceil(double value)
+template <std::floating_point Real>
+inline std::int64_t checked_ceil(Real value)
 {
     const long double rounded = std::ceil(static_cast<long double>(value));
     const long double maximum =
@@ -45,7 +48,8 @@ inline std::int64_t checked_ceil(double value)
 }
 
 /// @brief Apply floor to a finite bound and convert it without overflowing loops.
-inline std::int64_t checked_floor(double value)
+template <std::floating_point Real>
+inline std::int64_t checked_floor(Real value)
 {
     const long double rounded = std::floor(static_cast<long double>(value));
     const long double maximum =
@@ -60,35 +64,38 @@ inline std::int64_t checked_floor(double value)
 }
 
 /// @brief Return the Euclidean norm of a three-dimensional vector.
-inline double vector_norm(const PeriodicCell::vector_type& vector) noexcept
+template <std::floating_point Real>
+inline Real vector_norm(const Tensor<Real, 3>& vector) noexcept
 {
     return std::hypot(vector(0), vector(1), vector(2));
 }
 
 /// @brief Form a Cartesian vector from integer coefficients and matrix columns.
-inline PeriodicCell::vector_type integer_combination(const PeriodicCell::matrix_type& basis,
-                                                     std::int64_t                     index_0,
-                                                     std::int64_t                     index_1,
-                                                     std::int64_t index_2) noexcept
+template <std::floating_point Real>
+inline Tensor<Real, 3> integer_combination(const Tensor<Real, 3, 3>& basis,
+                                           std::int64_t              index_0,
+                                           std::int64_t              index_1,
+                                           std::int64_t              index_2) noexcept
 {
-    PeriodicCell::vector_type result;
+    Tensor<Real, 3> result;
     for (std::size_t component = 0; component < 3; ++component)
     {
-        result(component) = basis(component, 0) * static_cast<double>(index_0) +
-                            basis(component, 1) * static_cast<double>(index_1) +
-                            basis(component, 2) * static_cast<double>(index_2);
+        result(component) = basis(component, 0) * static_cast<Real>(index_0) +
+                            basis(component, 1) * static_cast<Real>(index_1) +
+                            basis(component, 2) * static_cast<Real>(index_2);
     }
     return result;
 }
 
 /// @brief Shift a displacement into the centered fractional cell.
-inline PeriodicCell::vector_type centered_displacement(
-    const PeriodicCell& cell, const PeriodicCell::vector_type& displacement) noexcept
+template <std::floating_point Real>
+inline Tensor<Real, 3> centered_displacement(const PeriodicCell<Real>& cell,
+                                             const Tensor<Real, 3>&    displacement) noexcept
 {
     auto fractional = cell.cartesian_to_fractional(displacement);
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        fractional(axis) -= std::floor(fractional(axis) + 0.5);
+        fractional(axis) -= std::floor(fractional(axis) + Real{0.5});
     }
     return cell.fractional_to_cartesian(fractional);
 }
@@ -109,11 +116,11 @@ inline PeriodicCell::vector_type centered_displacement(
  * to zero. The caller decides whether that origin represents a self interaction
  * and should be omitted.
  */
-template <class Callback>
-inline void for_each_real_space_vector(const PeriodicCell&              cell,
-                                       const PeriodicCell::vector_type& displacement,
-                                       double                           cutoff,
-                                       const Callback&                  callback)
+template <std::floating_point Real, class Callback>
+inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
+                                       const Tensor<Real, 3>&     displacement,
+                                       std::type_identity_t<Real> cutoff,
+                                       const Callback&            callback)
 {
     detail::validate_cutoff(cutoff);
 
@@ -124,9 +131,9 @@ inline void for_each_real_space_vector(const PeriodicCell&              cell,
     std::array<std::int64_t, 3> upper{};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        const auto&  inverse   = cell.inverse_lattice();
-        const double dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
-        const double coordinate_radius = cutoff * dual_norm;
+        const auto& inverse   = cell.inverse_lattice();
+        const Real  dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
+        const Real  coordinate_radius = cutoff * dual_norm;
         lower[axis] = detail::checked_ceil(-fractional_centered(axis) - coordinate_radius);
         upper[axis] = detail::checked_floor(-fractional_centered(axis) + coordinate_radius);
     }
@@ -163,8 +170,9 @@ inline void for_each_real_space_vector(const PeriodicCell&              cell,
  * The bounds are independent of the particle positions. Building them once
  * avoids repeating the integer-bound calculation in every particle pair.
  */
-[[nodiscard]] inline std::vector<PeriodicCell::vector_type> real_space_lattice_translations(
-    const PeriodicCell& cell, double cutoff)
+template <std::floating_point Real>
+[[nodiscard]] inline std::vector<Tensor<Real, 3>> real_space_lattice_translations(
+    const PeriodicCell<Real>& cell, std::type_identity_t<Real> cutoff)
 {
     detail::validate_cutoff(cutoff);
 
@@ -172,16 +180,16 @@ inline void for_each_real_space_vector(const PeriodicCell&              cell,
     std::array<std::int64_t, 3> upper{};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        const auto&  inverse   = cell.inverse_lattice();
-        const double dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
-        const double radius    = cutoff * dual_norm;
+        const auto& inverse   = cell.inverse_lattice();
+        const Real  dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
+        const Real  radius    = cutoff * dual_norm;
         // A centered fractional coordinate is in [-1/2, 1/2), so these are
         // the union of all per-displacement bounds used by the direct path.
-        lower[axis] = detail::checked_ceil(-0.5 - radius);
-        upper[axis] = detail::checked_floor(0.5 + radius);
+        lower[axis] = detail::checked_ceil(-Real{0.5} - radius);
+        upper[axis] = detail::checked_floor(Real{0.5} + radius);
     }
 
-    std::vector<PeriodicCell::vector_type> result;
+    std::vector<Tensor<Real, 3>> result;
     for (std::int64_t index_0 = lower[0]; index_0 <= upper[0]; ++index_0)
     {
         for (std::int64_t index_1 = lower[1]; index_1 <= upper[1]; ++index_1)
@@ -210,13 +218,12 @@ inline void for_each_real_space_vector(const PeriodicCell&              cell,
  * the position-dependent centering once, then only tests translated vectors
  * against the spherical cutoff.
  */
-template <class Callback>
-inline void for_each_cached_real_space_vector(
-    const PeriodicCell&                           cell,
-    const PeriodicCell::vector_type&              displacement,
-    const std::vector<PeriodicCell::vector_type>& translations,
-    double                                        cutoff,
-    const Callback&                               callback)
+template <std::floating_point Real, class Callback>
+inline void for_each_cached_real_space_vector(const PeriodicCell<Real>&           cell,
+                                              const Tensor<Real, 3>&              displacement,
+                                              const std::vector<Tensor<Real, 3>>& translations,
+                                              std::type_identity_t<Real>          cutoff,
+                                              const Callback&                     callback)
 {
     detail::validate_cutoff(cutoff);
     const auto centered = detail::centered_displacement(cell, displacement);
@@ -242,10 +249,13 @@ inline void for_each_cached_real_space_vector(
  * @return All vectors periodic-equivalent to ``displacement`` with norm no larger
  * than ``cutoff``.
  */
-[[nodiscard]] inline std::vector<PeriodicCell::vector_type> real_space_vectors(
-    const PeriodicCell& cell, const PeriodicCell::vector_type& displacement, double cutoff)
+template <std::floating_point Real>
+[[nodiscard]] inline std::vector<Tensor<Real, 3>> real_space_vectors(
+    const PeriodicCell<Real>&  cell,
+    const Tensor<Real, 3>&     displacement,
+    std::type_identity_t<Real> cutoff)
 {
-    std::vector<PeriodicCell::vector_type> result;
+    std::vector<Tensor<Real, 3>> result;
     for_each_real_space_vector(
         cell, displacement, cutoff, [&result](const auto& vector) { result.push_back(vector); });
     return result;
@@ -261,22 +271,23 @@ inline void for_each_cached_real_space_vector(
  * @throws std::overflow_error If the required integer search bounds cannot be
  * represented by ``std::int64_t``.
  */
-[[nodiscard]] inline std::vector<PeriodicCell::vector_type> reciprocal_space_vectors(
-    const PeriodicCell& cell, double cutoff)
+template <std::floating_point Real>
+[[nodiscard]] inline std::vector<Tensor<Real, 3>> reciprocal_space_vectors(
+    const PeriodicCell<Real>& cell, std::type_identity_t<Real> cutoff)
 {
     detail::validate_cutoff(cutoff);
 
     std::array<std::int64_t, 3> bounds{};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        const auto&  lattice = cell.lattice();
-        const double lattice_vector_norm =
+        const auto& lattice = cell.lattice();
+        const Real  lattice_vector_norm =
             std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
-        bounds[axis] =
-            detail::checked_ceil(lattice_vector_norm * cutoff / (2.0 * std::numbers::pi));
+        bounds[axis] = detail::checked_ceil(lattice_vector_norm * cutoff /
+                                            (Real{2} * std::numbers::pi_v<Real>));
     }
 
-    std::vector<PeriodicCell::vector_type> result;
+    std::vector<Tensor<Real, 3>> result;
     for (std::int64_t index_0 = -bounds[0]; index_0 <= bounds[0]; ++index_0)
     {
         for (std::int64_t index_1 = -bounds[1]; index_1 <= bounds[1]; ++index_1)

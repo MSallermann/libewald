@@ -7,6 +7,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <libewald/kernel.hpp>
 #include <libewald/tensor.hpp>
@@ -35,21 +36,24 @@ namespace libewald
  * convention requires a neutral periodic cell or a separately defined uniform
  * neutralizing background.
  */
+template <std::floating_point Real = double>
 class CoulombPotentialKernel
 {
    public:
+    /// @brief Floating-point precision of this kernel.
+    using scalar_type = Real;
     /// Three-dimensional displacement or reciprocal vector.
-    using coordinate_type = Tensor<double, 3>;
+    using coordinate_type = Tensor<Real, 3>;
     /// Scalar point charge source.
-    using source_type = Tensor<double>;
+    using source_type = Tensor<Real>;
     /// Scalar electrostatic potential.
-    using result_type = Tensor<double>;
+    using result_type = Tensor<Real>;
     /// Scalar short-range interaction operator.
-    using real_space_operator_type = Tensor<double>;
+    using real_space_operator_type = Tensor<Real>;
     /// Scalar reciprocal-space interaction operator.
-    using reciprocal_space_operator_type = Tensor<double>;
+    using reciprocal_space_operator_type = Tensor<Real>;
     /// Scalar self-interaction operator.
-    using self_operator_type = Tensor<double>;
+    using self_operator_type = Tensor<Real>;
 
     /**
      * @brief Context for the omitted Coulomb zero mode.
@@ -66,13 +70,16 @@ class CoulombPotentialKernel
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      * @pre ``alpha > 0``; checked by an assertion in debug builds.
      */
-    explicit CoulombPotentialKernel(double alpha) noexcept : alpha_(alpha) { assert(alpha > 0.0); }
+    explicit CoulombPotentialKernel(Real alpha) noexcept : alpha_(alpha)
+    {
+        assert(alpha > Real{0});
+    }
 
     /**
      * @brief Return the Gaussian splitting parameter.
      * @return Splitting parameter in inverse-length units.
      */
-    [[nodiscard]] double alpha() const noexcept { return alpha_; }
+    [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
     /**
      * @brief Evaluate ``erfc(alpha * r) / r``.
@@ -83,9 +90,9 @@ class CoulombPotentialKernel
     [[nodiscard]] real_space_operator_type real_space(
         const coordinate_type& displacement) const noexcept
     {
-        const double radius_squared = squared_norm(displacement);
-        assert(radius_squared > 0.0);
-        const double radius = std::sqrt(radius_squared);
+        const Real radius_squared = squared_norm(displacement);
+        assert(radius_squared > Real{0});
+        const Real radius = std::sqrt(radius_squared);
 
         real_space_operator_type result;
         result() = std::erfc(alpha_ * radius) / radius;
@@ -98,13 +105,12 @@ class CoulombPotentialKernel
                                                              std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const double radius_squared = squared_norm(displacement);
-        assert(radius_squared > 0.0);
-        const double radius       = std::sqrt(radius_squared);
-        const double radial_force = std::erfc(alpha_ * radius) / (radius_squared * radius) +
-                                    2.0 * alpha_ * std::numbers::inv_sqrtpi *
-                                        std::exp(-alpha_ * alpha_ * radius_squared) /
-                                        radius_squared;
+        const Real radius_squared = squared_norm(displacement);
+        assert(radius_squared > Real{0});
+        const Real radius       = std::sqrt(radius_squared);
+        const Real radial_force = std::erfc(alpha_ * radius) / (radius_squared * radius) +
+                                  Real{2} * alpha_ * std::numbers::inv_sqrtpi_v<Real> *
+                                      std::exp(-alpha_ * alpha_ * radius_squared) / radius_squared;
 
         real_space_operator_type result;
         result() = -radial_force * displacement(row) * displacement(column);
@@ -120,12 +126,12 @@ class CoulombPotentialKernel
     [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
         const coordinate_type& wavevector) const noexcept
     {
-        const double wavevector_squared = squared_norm(wavevector);
-        assert(wavevector_squared > 0.0);
+        const Real wavevector_squared = squared_norm(wavevector);
+        assert(wavevector_squared > Real{0});
 
         reciprocal_space_operator_type result;
-        result() = 4.0 * std::numbers::pi *
-                   std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) / wavevector_squared;
+        result() = Real{4} * std::numbers::pi_v<Real> *
+                   std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) / wavevector_squared;
         return result;
     }
 
@@ -135,16 +141,16 @@ class CoulombPotentialKernel
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const double wavevector_squared = squared_norm(wavevector);
-        assert(wavevector_squared > 0.0);
-        const double operator_value = 4.0 * std::numbers::pi *
-                                      std::exp(-wavevector_squared / (4.0 * alpha_ * alpha_)) /
-                                      wavevector_squared;
-        const double radial_log_derivative =
-            -1.0 / (2.0 * alpha_ * alpha_) - 2.0 / wavevector_squared;
+        const Real wavevector_squared = squared_norm(wavevector);
+        assert(wavevector_squared > Real{0});
+        const Real operator_value = Real{4} * std::numbers::pi_v<Real> *
+                                    std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
+                                    wavevector_squared;
+        const Real radial_log_derivative =
+            -Real{1} / (Real{2} * alpha_ * alpha_) - Real{2} / wavevector_squared;
 
         reciprocal_space_operator_type result;
-        result() = -(row == column ? operator_value : 0.0) -
+        result() = -(row == column ? operator_value : Real{0}) -
                    operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
         return result;
     }
@@ -156,7 +162,7 @@ class CoulombPotentialKernel
     [[nodiscard]] self_operator_type self() const noexcept
     {
         self_operator_type result;
-        result() = 2.0 * alpha_ * std::numbers::inv_sqrtpi;
+        result() = Real{2} * alpha_ * std::numbers::inv_sqrtpi_v<Real>;
         return result;
     }
 
@@ -189,9 +195,9 @@ class CoulombPotentialKernel
     }
 
    private:
-    [[nodiscard]] static double squared_norm(const coordinate_type& vector) noexcept
+    [[nodiscard]] static Real squared_norm(const coordinate_type& vector) noexcept
     {
-        double result = 0.0;
+        Real result = Real{0};
         for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)
         {
             result += vector(axis) * vector(axis);
@@ -199,9 +205,9 @@ class CoulombPotentialKernel
         return result;
     }
 
-    double alpha_;
+    Real alpha_;
 };
 
-static_assert(EwaldKernel<CoulombPotentialKernel>);
+static_assert(EwaldKernel<CoulombPotentialKernel<>>);
 
 }  // namespace libewald

@@ -10,7 +10,7 @@ integer search bounds.
 
    #include <libewald/lattice_vectors.hpp>
 
-   libewald::PeriodicCell::vector_type displacement;
+   libewald::PeriodicCell<>::vector_type displacement;
    displacement(0) = 9.0;
 
    auto images = libewald::real_space_vectors(cell, displacement, 1.1);

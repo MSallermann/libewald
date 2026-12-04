@@ -9,14 +9,14 @@
 
 namespace
 {
-libewald::PeriodicCell reciprocal_unit_cell()
+libewald::PeriodicCell<> reciprocal_unit_cell()
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         lattice(axis, axis) = 2.0 * std::numbers::pi;
     }
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
 struct ImaginaryDerivativeKernel
@@ -55,8 +55,8 @@ static_assert(libewald::EwaldKernel<ImaginaryDerivativeKernel>);
 TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors",
           "[reciprocal_space_sum]")
 {
-    const auto                             cell = reciprocal_unit_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                               cell = reciprocal_unit_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 0.5 * std::numbers::pi;
@@ -67,7 +67,7 @@ TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors
     // The cutoff contains the six unit reciprocal vectors. The x pair has a
     // phase difference of pi/2; the other four vectors have zero phase difference.
     const auto result = libewald::reciprocal_space_sum(cell, kernel, positions, charges, 1.01);
-    libewald::CoulombPotentialKernel::coordinate_type unit_wavevector;
+    libewald::CoulombPotentialKernel<>::coordinate_type unit_wavevector;
     unit_wavevector(0)             = 1.0;
     const double reciprocal_kernel = kernel.reciprocal_space(unit_wavevector)();
 
@@ -135,8 +135,8 @@ TEST_CASE("Split-complex reciprocal operators apply both components", "[reciproc
 
 TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[reciprocal_space_sum]")
 {
-    const auto                             cell = reciprocal_unit_cell();
-    const libewald::CoulombPotentialKernel kernel(0.7);
+    const auto                               cell = reciprocal_unit_cell();
+    const libewald::CoulombPotentialKernel<> kernel(0.7);
 
     libewald::TensorField<double, 3> positions(1);
     libewald::TensorField<double>    charges;

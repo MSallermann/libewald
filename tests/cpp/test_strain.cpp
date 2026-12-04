@@ -14,21 +14,21 @@
 namespace
 {
 using namespace libewald;
-PeriodicCell cell_for_strain()
+PeriodicCell<> cell_for_strain()
 {
-    PeriodicCell::matrix_type a;
+    PeriodicCell<>::matrix_type a;
     a(0, 0) = 6.1;
     a(1, 1) = 6.4;
     a(2, 2) = 6.7;
     a(0, 1) = 0.4;
     a(1, 2) = 0.3;
     a(2, 0) = 0.2;
-    return PeriodicCell(a);
+    return PeriodicCell<>(a);
 }
 
 template <class Kernel, class Sources>
 auto context_for(const Kernel&,
-                 const PeriodicCell&           cell,
+                 const PeriodicCell<>&         cell,
                  const TensorField<double, 3>& positions,
                  const Sources&                sources)
 {
@@ -74,7 +74,7 @@ void check_strain(const Kernel& kernel, const Evaluate& evaluate)
     {
         sources[0].data()[c] = 0.7 + 0.03 * static_cast<double>(c);
         sources[1].data()[c] = -0.2 + 0.02 * static_cast<double>(c);
-        if constexpr (Kernel::source_type::rank == 0 && !std::same_as<Kernel, YukawaChargeKernel>)
+        if constexpr (Kernel::source_type::rank == 0 && !std::same_as<Kernel, YukawaChargeKernel<>>)
             sources[2].data()[c] = -sources[0].data()[c] - sources[1].data()[c];
         else
             sources[2].data()[c] = 0.3 - 0.01 * static_cast<double>(c);
@@ -100,7 +100,7 @@ void check_strain(const Kernel& kernel, const Evaluate& evaluate)
                 plus_positions(i, a) += step * positions(i, b);
                 minus_positions(i, a) -= step * positions(i, b);
             }
-            const PeriodicCell plus_cell(plus_lattice), minus_cell(minus_lattice);
+            const PeriodicCell<> plus_cell(plus_lattice), minus_cell(minus_lattice);
             const auto plus  = evaluate(plus_cell,
                                         kernel,
                                         plus_positions,
@@ -128,8 +128,8 @@ void check_builtins(const Evaluate& evaluate)
     {
         check_strain(example::CoupledYukawaKernel(0.7, 0.6), evaluate);
     }
-    SECTION("Coulomb potential") { check_strain(CoulombPotentialKernel(0.7), evaluate); }
-    SECTION("Yukawa potential") { check_strain(YukawaChargeKernel(0.7, 0.6), evaluate); }
+    SECTION("Coulomb potential") { check_strain(CoulombPotentialKernel<>(0.7), evaluate); }
+    SECTION("Yukawa potential") { check_strain(YukawaChargeKernel<>(0.7, 0.6), evaluate); }
     SECTION("Charge field") { check_strain(MultipoleKernel<0, 0>(0.7), evaluate); }
     SECTION("Charge field gradient") { check_strain(MultipoleKernel<0, 1>(0.7), evaluate); }
     SECTION("Dipole field") { check_strain(MultipoleKernel<1, 0>(0.7), evaluate); }
@@ -165,7 +165,7 @@ TEST_CASE("Analytical PME field strain differentiates the discrete mesh calculat
            const auto& context)
         {
             return test_support::mesh(
-                cell, kernel, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend{});
+                cell, kernel, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend<>{});
         });
 }
 #endif
@@ -175,13 +175,13 @@ namespace
 {
 struct CountingFftBackend
 {
-    using buffer_type = libewald::FftwBackend::buffer_type;
+    using buffer_type = libewald::FftwBackend<>::buffer_type;
     struct plan_type
     {
-        libewald::FftwBackend::plan_type plan;
-        int*                             executions;
-        auto                             shape() const { return plan.shape(); }
-        auto                             batch_size() const { return plan.batch_size(); }
+        libewald::FftwBackend<>::plan_type plan;
+        int*                               executions;
+        auto                               shape() const { return plan.shape(); }
+        auto                               batch_size() const { return plan.batch_size(); }
         auto required_buffer_size() const { return plan.required_buffer_size(); }
         void execute(buffer_type& buffer) const
         {
@@ -189,9 +189,9 @@ struct CountingFftBackend
             plan.execute(buffer);
         }
     };
-    int*                  forwards;
-    int*                  backwards;
-    libewald::FftwBackend backend;
+    int*                    forwards;
+    int*                    backwards;
+    libewald::FftwBackend<> backend;
     buffer_type make_buffer(std::size_t count) const { return backend.make_buffer(count); }
     plan_type   make_plan(libewald::GridShape    shape,
                           std::size_t            batch,
@@ -220,17 +220,17 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
     sources(0, 1) = -0.3;
     sources(1, 0) = -0.4;
     sources(1, 1) = 0.6;
-    const OpenMPExecutor         executor(2);
-    const AllPairsNeighborList   neighbors(2);
-    const ParticleMeshParameters parameters{{9, 9, 9}, 2.3, 7.2};
-    int                          forwards = 0, backwards = 0;
-    ParticleMeshFieldPlan        plan(cell,
-                                      parameters,
-                                      CountingFftBackend{&forwards, &backwards, FftwBackend{}},
-                                      CubicBSplineMeshInterpolation{},
-                                      kernel,
-                                      derivative);
-    ParticleMeshFieldWorkspace   workspace(plan, executor.concurrency());
+    const OpenMPExecutor           executor(2);
+    const AllPairsNeighborList     neighbors(2);
+    const ParticleMeshParameters<> parameters{{9, 9, 9}, 2.3, 7.2};
+    int                            forwards = 0, backwards = 0;
+    ParticleMeshFieldPlan          plan(cell,
+                                        parameters,
+                                        CountingFftBackend{&forwards, &backwards, FftwBackend<>{}},
+                                        CubicBSplineMeshInterpolation<>{},
+                                        kernel,
+                                        derivative);
+    ParticleMeshFieldWorkspace     workspace(plan, executor.concurrency());
     REQUIRE(plan.forward_plan().batch_size() == 2);
     REQUIRE(plan.backward_plan().batch_size() == 20);
     TensorField<double, 2> field(2);
@@ -251,9 +251,9 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
         REQUIRE(forwards == repeat + 1);
         REQUIRE(backwards == repeat + 1);
         const auto reference = test_support::mesh(
-            cell, derivative, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend{});
+            cell, derivative, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend<>{});
         const auto reference_field = test_support::mesh(
-            cell, kernel, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend{});
+            cell, kernel, positions, sources, {7.2, 2.3}, {9, 9, 9}, context, FftwBackend<>{});
         for (std::size_t i = 0; i < 2; ++i)
             for (std::size_t c = 0; c < 2; ++c)
             {
@@ -266,7 +266,7 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
         auto lattice = cell.lattice();
         for (std::size_t c = 0; c < 3; ++c) lattice(0, c) += 0.01 * cell.lattice()(1, c);
         for (std::size_t i = 0; i < 2; ++i) positions(i, 0) += 0.01 * positions(i, 1);
-        cell = PeriodicCell(lattice);
+        cell = PeriodicCell<>(lattice);
         plan.update_cell(cell);
     }
 }

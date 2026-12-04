@@ -14,23 +14,23 @@
 
 namespace
 {
-libewald::PeriodicCell example_cell()
+libewald::PeriodicCell<> example_cell()
 {
-    libewald::PeriodicCell::matrix_type lattice;
+    libewald::PeriodicCell<>::matrix_type lattice;
     lattice(0, 0) = 6.1;
     lattice(1, 1) = 6.4;
     lattice(2, 2) = 6.7;
     lattice(0, 1) = 0.4;
     lattice(1, 2) = 0.3;
-    return libewald::PeriodicCell(lattice);
+    return libewald::PeriodicCell<>(lattice);
 }
 
-libewald::MultipoleZeroModeContext dipole_zero_mode_context(
-    const libewald::PeriodicCell&           cell,
+libewald::MultipoleZeroModeContext<> dipole_zero_mode_context(
+    const libewald::PeriodicCell<>&         cell,
     const libewald::TensorField<double, 3>& dipoles,
     double external_permittivity = std::numeric_limits<double>::infinity())
 {
-    libewald::MultipoleZeroModeContext context;
+    libewald::MultipoleZeroModeContext<> context;
     context.volume                = cell.volume();
     context.external_permittivity = external_permittivity;
     for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
@@ -43,13 +43,13 @@ libewald::MultipoleZeroModeContext dipole_zero_mode_context(
     return context;
 }
 
-libewald::MultipoleZeroModeContext charge_field_zero_mode_context(
-    const libewald::PeriodicCell&           cell,
+libewald::MultipoleZeroModeContext<> charge_field_zero_mode_context(
+    const libewald::PeriodicCell<>&         cell,
     const libewald::TensorField<double, 3>& positions,
     const libewald::TensorField<double>&    charges,
     double external_permittivity = std::numeric_limits<double>::infinity())
 {
-    libewald::MultipoleZeroModeContext context;
+    libewald::MultipoleZeroModeContext<> context;
     context.volume                = cell.volume();
     context.external_permittivity = external_permittivity;
     for (std::size_t particle = 0; particle < charges.size(); ++particle)
@@ -117,10 +117,10 @@ struct MixedObservables
 };
 
 /** @brief Apply W_ab = -dU/d epsilon_ab to the mixed energy coupling. */
-MixedObservables contract_fields(const MixedFields&                        fields,
-                                 const libewald::TensorField<double>&      charges,
-                                 const libewald::TensorField<double, 3>&   dipoles,
-                                 const libewald::MultipoleZeroModeContext& charge_context)
+MixedObservables contract_fields(const MixedFields&                          fields,
+                                 const libewald::TensorField<double>&        charges,
+                                 const libewald::TensorField<double, 3>&     dipoles,
+                                 const libewald::MultipoleZeroModeContext<>& charge_context)
 {
     MixedObservables result;
     for (std::size_t i = 0; i < charges.size(); ++i)
@@ -172,7 +172,7 @@ void require_close(double actual, double expected, double tolerance, const char*
 /** @brief Check every sector and all nine components at two boundary conditions. */
 template <class Evaluate>
 std::array<MixedObservables, 2> validate_virials(const char*                             method,
-                                                 const libewald::PeriodicCell&           cell,
+                                                 const libewald::PeriodicCell<>&         cell,
                                                  const libewald::TensorField<double, 3>& positions,
                                                  const libewald::TensorField<double>&    charges,
                                                  const libewald::TensorField<double, 3>& dipoles,
@@ -200,7 +200,8 @@ std::array<MixedObservables, 2> validate_virials(const char*                    
                     for (std::size_t c = 0; c < 3; ++c) lattice(a, c) += h * cell.lattice()(b, c);
                     for (std::size_t i = 0; i < positions.size(); ++i)
                         points(i, a) += h * positions(i, b);
-                    shifted[side] = evaluate(libewald::PeriodicCell(lattice), points, permittivity);
+                    shifted[side] =
+                        evaluate(libewald::PeriodicCell<>(lattice), points, permittivity);
                 }
                 for (std::size_t sector = 0; sector < 3; ++sector)
                 {
@@ -265,8 +266,8 @@ std::array<MixedObservables, 2> validate_virials(const char*                    
 
 int main()
 {
-    const auto                       cell = example_cell();
-    constexpr libewald::EwaldCutoffs cutoffs{
+    const auto                         cell = example_cell();
+    constexpr libewald::EwaldCutoffs<> cutoffs{
         .real_space       = 2.0,
         .reciprocal_space = 2.5,
     };
@@ -294,8 +295,8 @@ int main()
     // Prepare plans, scratch storage, and outputs once, before the evaluation loop.
     const libewald::OpenMPExecutor       executor(2);
     const libewald::AllPairsNeighborList neighbors(positions.size());
-    libewald::EwaldPlan potential_plan(cell, libewald::CoulombPotentialKernel(0.8), cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel> potential_workspace(
+    libewald::EwaldPlan potential_plan(cell, libewald::CoulombPotentialKernel<>(0.8), cutoffs);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> potential_workspace(
         positions.size(), executor.concurrency());
     MixedFields fields(positions.size());
 
@@ -483,7 +484,7 @@ int main()
     libewald::EwaldPlan potential_strain_plan(cell, potential_strain, cutoffs);
     libewald::EwaldPlan charge_strain_plan(cell, charge_strain, cutoffs);
     libewald::EwaldPlan dipole_strain_plan(cell, dipole_strain, cutoffs);
-    libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::CoulombPotentialKernel>>
+    libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::CoulombPotentialKernel<>>>
         potential_strain_workspace(positions.size(), executor.concurrency());
     libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::MultipoleKernel<0, 0>>>
         charge_strain_workspace(positions.size(), executor.concurrency());
@@ -556,11 +557,11 @@ int main()
 #ifdef LIBEWALD_HAS_FFTW
     // One source FFT for charges and one for dipoles. Each inverse FFT batches
     // the fields with all nine responses. Sources of different ranks use separate plans.
-    const libewald::ParticleMeshParameters mesh_parameters{
+    const libewald::ParticleMeshParameters<> mesh_parameters{
         {24, 24, 24}, cutoffs.reciprocal_space, cutoffs.real_space};
     libewald::ParticleMeshFieldPlan      charge_mesh_plan(cell,
                                                           mesh_parameters,
-                                                          libewald::FftwBackend(1),
+                                                          libewald::FftwBackend<>(1),
                                                           libewald::BSplineMeshInterpolation<6>{},
                                                           potential_plan.kernel(),
                                                           charge_field_plan.kernel(),
@@ -568,7 +569,7 @@ int main()
                                                           charge_strain);
     libewald::ParticleMeshFieldPlan      dipole_mesh_plan(cell,
                                                           mesh_parameters,
-                                                          libewald::FftwBackend(1),
+                                                          libewald::FftwBackend<>(1),
                                                           libewald::BSplineMeshInterpolation<6>{},
                                                           dipole_field_plan.kernel(),
                                                           dipole_strain);
@@ -583,7 +584,7 @@ int main()
         dipole_mesh_plan.update_cell(current_cell);
         const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
         const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
-        const libewald::CoulombPotentialKernel::zero_mode_context_type potential_context{};
+        const libewald::CoulombPotentialKernel<>::zero_mode_context_type potential_context{};
         libewald::evaluate_into(charge_mesh_plan,
                                 points,
                                 charges,

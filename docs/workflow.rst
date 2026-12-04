@@ -21,7 +21,7 @@ C++: prepare, then evaluate
    libewald::OpenMPExecutor executor{4};
    libewald::EwaldPlan plan{
        cell, libewald::MultipoleKernel<1, 0>{0.8},
-       libewald::EwaldCutoffs{.real_space = 6.0, .reciprocal_space = 8.0}};
+       libewald::EwaldCutoffs<>{.real_space = 6.0, .reciprocal_space = 8.0}};
    libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 0>> workspace{
        positions.size(), executor.concurrency()};
    libewald::TensorField<double, 3> field(positions.size());

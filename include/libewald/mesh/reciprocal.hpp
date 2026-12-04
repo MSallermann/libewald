@@ -38,6 +38,7 @@ void particle_mesh_reciprocal_sum_into(
     const Executor&                                                              executor)
 // clang-format on
 {
+    using scalar_type = detail::kernel_scalar_t<Kernel>;
     using source_type = typename Kernel::source_type;
     using result_type = typename Kernel::result_type;
 
@@ -83,7 +84,7 @@ void particle_mesh_reciprocal_sum_into(
                       [&](std::size_t index, std::size_t worker)
                       {
                           static_cast<void>(worker);
-                          double real_value = 0.0;
+                          scalar_type real_value = 0.0;
                           for (std::size_t private_worker = 0; private_worker < worker_count;
                                ++private_worker)
                           {
@@ -98,7 +99,7 @@ void particle_mesh_reciprocal_sum_into(
     }
 
     plan.forward_plan().execute(source_grid);
-    const double inverse_volume = 1.0 / plan.cell().volume();
+    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
     executor.for_each(
         point_count,
         [&](std::size_t point, std::size_t worker)
@@ -118,11 +119,11 @@ void particle_mesh_reciprocal_sum_into(
                 structure_imaginary.data()[component] = source_grid.imaginary(grid_index);
             }
 
-            const auto   mode  = detail::apply_reciprocal_operator(plan.kernel(),
-                                                                   plan.reciprocal_operator(point),
-                                                                   structure_real,
-                                                                   structure_imaginary);
-            const double scale = inverse_volume * plan.reciprocal_correction(point);
+            const auto mode = detail::apply_reciprocal_operator(plan.kernel(),
+                                                                plan.reciprocal_operator(point),
+                                                                structure_real,
+                                                                structure_imaginary);
+            const scalar_type scale = inverse_volume * plan.reciprocal_correction(point);
             for (std::size_t component = 0; component < result_type::size; ++component)
             {
                 const std::size_t grid_index      = component * point_count + point;
