@@ -7,8 +7,8 @@
 
 #include <concepts>
 #include <cstddef>
+#include <libewald/detail/execution_storage.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
-#include <libewald/execution.hpp>
 #include <libewald/kernel.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
@@ -26,6 +26,36 @@ concept SelfCorrectionKernel =
     KernelOperatorContractible<Kernel,
                                typename Kernel::self_operator_type,
                                typename Kernel::source_type>;
+
+// Uniform operators are evaluated once on the host. CUDA captures their values;
+// synchronous host execution can borrow them. Particle tensors stay in place.
+template <class Kernel, class Sources, class Results, class Executor, bool Add>
+struct SelfAndZeroCorrection
+{
+    using Backend = ExecutionStorage<Executor>;
+    typename Backend::template Capture<Kernel>                              kernel;
+    typename Backend::template Capture<typename Kernel::self_operator_type> self_operator;
+    typename Backend::template Capture<typename Kernel::result_type>        zero_value;
+    Sources                                                                 sources;
+    Results                                                                 results;
+
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
+    {
+        using Result            = typename Kernel::result_type;
+        const auto self_value   = contract_with_kernel(kernel, self_operator, sources[particle]);
+        auto       result       = results[particle];
+        const auto offsets      = logical_offsets<0, Result::rank>(result);
+        const auto zero_offsets = logical_offsets<0, Result::rank>(zero_value);
+        for (std::size_t c = 0; c < Result::size; ++c)
+        {
+            const auto value = -self_value.data()[c] + zero_value.data()[zero_offsets[c]];
+            if constexpr (Add)
+                result.data()[offsets[c]] += value;
+            else
+                result.data()[offsets[c]] = value;
+        }
+    }
+};
 }  // namespace detail
 
 /**
@@ -48,10 +78,13 @@ concept SelfCorrectionKernel =
  *
  * The minus sign is part of this function rather than ``kernel.self()``. This
  * keeps the kernel method equal to the analytical zero-displacement operator.
+ * Evaluation overwrites results. The self operator is evaluated once on the
+ * host; CUDA copies it into the queued task. Keep source/output storage alive
+ * until executor.synchronize(); inputs must not alias outputs.
  */
 template <detail::SelfCorrectionKernel Kernel,
           detail::TensorFieldArgument  SourceField,
-          HostExecutionPolicy          Executor>
+          ExecutionPolicy              Executor>
     requires(detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void self_correction_into(const Kernel&                                                 kernel,
                           const SourceField&                                            sources,
@@ -68,21 +101,16 @@ void self_correction_into(const Kernel&                                         
         return;
     }
 
-    const auto self_operator  = kernel.self();
-    const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
-
+    const auto        self_operator = kernel.self();
+    const result_type zero{};
+    const auto        source_view = detail::borrow_field(sources);
     executor.for_each(
         sources.size(),
-        [&](std::size_t particle)
-        {
-            const auto self_interaction =
-                detail::contract_with_kernel(kernel, self_operator, sources[particle]);
-            auto correction = results[particle];
-            for (std::size_t component = 0; component < result_type::size; ++component)
-            {
-                correction.data()[result_offsets[component]] = -self_interaction.data()[component];
-            }
-        });
+        detail::SelfAndZeroCorrection<Kernel,
+                                      decltype(source_view),
+                                      decltype(results),
+                                      Executor,
+                                      false>{kernel, self_operator, zero, source_view, results});
 }
 
 }  // namespace libewald

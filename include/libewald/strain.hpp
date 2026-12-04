@@ -90,7 +90,7 @@ struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
  *
  * @code{.cpp}
  * const auto derivative = libewald::StrainDerivativeKernel{kernel};
- * libewald::EwaldPlan plan(cell, derivative, cutoffs);
+ * libewald::EwaldPlan plan(cell, derivative, cutoffs, executor);
  * // result(i, ..., a, b) = d field(i, ...) / d epsilon_ab
  * @endcode
  */

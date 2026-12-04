@@ -5,6 +5,7 @@
 #include <chrono>
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
@@ -86,6 +87,38 @@ auto strided_view(typename Tensor::value_type* data, std::size_t count)
     return View(count == 0 ? data : data + count - 1, count, strides);
 }
 
+// Zero-mode context is supplied on the host even when particle fields live on
+// the device. Exercise finite Yukawa modes and both vacuum/conducting boundaries.
+template <class Kernel, class Positions, class Sources, class Cell>
+auto boundary_context(const Positions& positions,
+                      const Sources&   sources,
+                      const Cell&      cell,
+                      bool             conducting)
+{
+    using Real = libewald::detail::kernel_scalar_t<Kernel>;
+    typename Kernel::zero_mode_context_type context{};
+    if constexpr (requires { context.volume; }) context.volume = cell.volume();
+    if constexpr (requires { context.external_permittivity; })
+        context.external_permittivity =
+            conducting ? std::numeric_limits<Real>::infinity() : Real{1};
+    for (std::size_t p = 0; p < sources.size(); ++p)
+    {
+        if constexpr (requires { context.total_charge; }) context.total_charge += sources(p);
+        if constexpr (requires { context.total; })
+            for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
+                context.total.data()[c] += sources[p].data()[c];
+        if constexpr (requires { context.total_dipole; })
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                if constexpr (Kernel::source_type::rank == 0)
+                    context.total_dipole(axis) += sources(p) * positions(p, axis);
+                else if constexpr (Kernel::source_type::rank == 1)
+                    context.total_dipole(axis) += sources(p, axis);
+            }
+    }
+    return context;
+}
+
 template <class Kernel>
 void compare_real_space(Kernel kernel)
 {
@@ -119,6 +152,13 @@ void compare_real_space(Kernel kernel)
     libewald::EwaldWorkspace<Kernel, libewald::CudaExecutor> reciprocal_workspace(
         reciprocal_plan.mode_count(), executor);
 
+    libewald::EwaldPlan full_plan(initial_cell,
+                                  kernel,
+                                  libewald::EwaldCutoffs<Real>{cutoff, Real{6.3}},
+                                  libewald::CudaExecutor{0});
+    libewald::EwaldWorkspace<Kernel, libewald::CudaExecutor> full_workspace(
+        full_plan.reciprocal_vectors().size(), executor);
+
     for (const std::size_t count :
          {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{37}})
     {
@@ -148,6 +188,8 @@ void compare_real_space(Kernel kernel)
             plan.update_cell(cell, executor);
             reciprocal_plan.update_cell(cell, executor);
             reciprocal_workspace.prepare(reciprocal_plan.mode_count(), executor);
+            full_plan.update_cell(cell, executor);
+            full_workspace.prepare(full_plan.reciprocal_vectors().size(), executor);
             for (std::size_t particle = 0; particle < count; ++particle)
             {
                 Coordinate fractional;
@@ -169,6 +211,8 @@ void compare_real_space(Kernel kernel)
             device_sources.upload_async({packed_sources.data(), packed_sources.size()}, executor);
             device_results.upload_async({packed_results.data(), packed_results.size()}, executor);
             const auto output = strided_view<Result>(packed_results.data() + 1, count);
+            const auto reciprocal_reference =
+                test_support::reciprocal_reference(cell, kernel, positions, sources, Real{6.3});
             // Preserve the real-space fixture; the larger case exercises the
             // reciprocal reduction across more source terms than a warp has lanes.
             if (count <= 7)
@@ -206,9 +250,84 @@ void compare_real_space(Kernel kernel)
                                   .margin(tolerance));
                     }
                 }
+
+                auto       context = boundary_context<Kernel>(positions, sources, cell, step != 0);
+                const auto zero    = kernel.zero_mode(context);
+                const auto self_operator  = kernel.self();
+                const double tolerance    = std::same_as<Real, float> ? 1.e-4 : 8.e-12;
+                auto         check_output = [&](const auto& expected)
+                {
+                    device_results.download_async({packed_results.data(), packed_results.size()},
+                                                  executor);
+                    executor.synchronize();
+                    CHECK(packed_results.data()[0] == Real{-99});
+                    CHECK(packed_results.data()[packed_results.size() - 1] == Real{-99});
+                    for (std::size_t p = 0; p < count; ++p)
+                    {
+                        const auto offsets =
+                            libewald::detail::logical_offsets<0, Result::rank>(output[p]);
+                        const auto value = expected(p);
+                        for (std::size_t c = 0; c < Result::size; ++c)
+                            CHECK(output[p].data()[offsets[c]] == Catch::Approx(value.data()[c])
+                                                                      .epsilon(tolerance)
+                                                                      .margin(tolerance));
+                    }
+                };
+                libewald::self_correction_into(kernel, ds, dr, executor);
+                check_output(
+                    [&](std::size_t p)
+                    {
+                        auto value = libewald::detail::contract_with_kernel(
+                            kernel, self_operator, sources[p]);
+                        for (std::size_t c = 0; c < Result::size; ++c) value.data()[c] *= Real{-1};
+                        return value;
+                    });
+                libewald::zero_mode_into(kernel, context, dr, executor);
+                check_output([&](std::size_t) { return zero; });
+
+                const libewald::OpenMPExecutor cpu(2);
+                const libewald::EwaldPlan      cpu_plan(
+                    cell, kernel, libewald::EwaldCutoffs<Real>{cutoff, Real{6.3}}, cpu);
+                libewald::EwaldWorkspace<Kernel> cpu_workspace(cpu_plan.reciprocal_vectors().size(),
+                                                               cpu);
+                libewald::detail::field_for_tensor_t<Result> cpu_results(count);
+                libewald::evaluate_into(cpu_plan,
+                                        positions,
+                                        sources,
+                                        cpu_results.view(),
+                                        context,
+                                        cpu_workspace,
+                                        libewald::AllPairsNeighborList(count),
+                                        cpu);
+                const auto* mode_address = full_workspace.modes();
+                libewald::evaluate_into(full_plan,
+                                        dp,
+                                        ds,
+                                        dr,
+                                        context,
+                                        full_workspace,
+                                        libewald::AllPairsNeighborList(count),
+                                        executor);
+                check_output([&](std::size_t p) { return cpu_results[p]; });
+                // Repeat through a device CSR list into the same storage. Compare
+                // against independently evaluated contributions, not just another plan.
+                libewald::evaluate_into(
+                    full_plan, dp, ds, dr, context, full_workspace, neighbors.view(), executor);
+                context = {};  // The queued correction owns the already evaluated uniform value.
+                check_output(
+                    [&](std::size_t p)
+                    {
+                        const auto self = libewald::detail::contract_with_kernel(
+                            kernel, self_operator, sources[p]);
+                        Result value;
+                        for (std::size_t c = 0; c < Result::size; ++c)
+                            value.data()[c] = reference[p].data()[c] +
+                                              reciprocal_reference[p].data()[c] - self.data()[c] +
+                                              zero.data()[c];
+                        return value;
+                    });
+                CHECK(full_workspace.modes() == mode_address);
             }
-            const auto reciprocal_reference =
-                test_support::reciprocal_reference(cell, kernel, positions, sources, Real{6.3});
             const auto* scratch_address = reciprocal_workspace.modes();
             reciprocal_plan.evaluate_into(dp, ds, dr, reciprocal_workspace, executor);
             // Repeat into the same output to verify overwrite semantics and reuse.
@@ -257,11 +376,13 @@ void compare_kernels()
 }
 }  // namespace
 
-TEST_CASE("CUDA real and reciprocal results match CPU in single precision", "[cuda]")
+TEST_CASE("Complete CUDA Ewald and individual contributions match CPU in single precision",
+          "[cuda]")
 {
     compare_kernels<float>();
 }
-TEST_CASE("CUDA real and reciprocal results match CPU in double precision", "[cuda]")
+TEST_CASE("Complete CUDA Ewald and individual contributions match CPU in double precision",
+          "[cuda]")
 {
     compare_kernels<double>();
 }

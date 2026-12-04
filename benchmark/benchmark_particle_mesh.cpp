@@ -584,7 +584,7 @@ int run(const Options& options)
         const auto                     charges = make_charges(count, options.seed);
         libewald::VerletNeighborList<> neighbors;
         neighbors.rebuild(cell, positions, options.real_cutoff, options.neighbor_skin, executor);
-        const libewald::EwaldPlan direct_plan(cell, kernel, cutoffs);
+        const libewald::EwaldPlan direct_plan(cell, kernel, cutoffs, executor);
         libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> direct_workspace(
             direct_plan.reciprocal_vectors().size(), executor);
         libewald::TensorField<double>                                    direct_result(count);

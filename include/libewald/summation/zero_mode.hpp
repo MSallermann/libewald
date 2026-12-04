@@ -7,7 +7,7 @@
 
 #include <concepts>
 #include <cstddef>
-#include <libewald/execution.hpp>
+#include <libewald/detail/execution_storage.hpp>
 #include <libewald/kernel.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <libewald/tensor_field.hpp>
@@ -20,6 +20,21 @@ namespace detail
 /// @brief Kernel whose zero mode is represented by a tensor result.
 template <class Kernel>
 concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type>;
+
+template <class Result, class Results, class Executor>
+struct ZeroModeBroadcast
+{
+    typename ExecutionStorage<Executor>::template Capture<Result> value;
+    Results                                                       results;
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
+    {
+        auto       result        = results[particle];
+        const auto offsets       = logical_offsets<0, Result::rank>(result);
+        const auto value_offsets = logical_offsets<0, Result::rank>(value);
+        for (std::size_t c = 0; c < Result::size; ++c)
+            result.data()[offsets[c]] = value.data()[value_offsets[c]];
+    }
+};
 }  // namespace detail
 
 /**
@@ -33,7 +48,10 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  *
  * The reciprocal zero mode has no spatial phase and is therefore uniform. The
  * function evaluates ``kernel.zero_mode(context)`` once and copies that value
- * to every particle. For an integrable long-range kernel, this may be the
+ * to every particle, overwriting results. The kernel and context are evaluated
+ * on the host; CUDA copies the resulting uniform tensor into the queued task.
+ * The context can be reused after this call; output storage must remain alive
+ * until executor.synchronize(). For an integrable long-range kernel, this may be the
  * ordinary finite contribution
  *
  * @f[
@@ -48,7 +66,7 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  * only nonzero reciprocal lattice vectors. This mechanical separation does not
  * imply that the zero mode is omitted from the complete Ewald sum.
  */
-template <detail::ZeroModeKernel Kernel, HostExecutionPolicy Executor>
+template <detail::ZeroModeKernel Kernel, ExecutionPolicy Executor>
 void zero_mode_into(const Kernel&                                                 kernel,
                     const typename Kernel::zero_mode_context_type&                context,
                     detail::field_view_for_tensor_t<typename Kernel::result_type> results,
@@ -60,20 +78,10 @@ void zero_mode_into(const Kernel&                                               
         return;
     }
 
-    const auto value          = kernel.zero_mode(context);
-    const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
-    const auto value_offsets  = detail::logical_offsets<0, result_type::rank>(value);
-
+    const auto value = kernel.zero_mode(context);
     executor.for_each(
         results.size(),
-        [&](std::size_t particle)
-        {
-            auto result = results[particle];
-            for (std::size_t component = 0; component < result_type::size; ++component)
-            {
-                result.data()[result_offsets[component]] = value.data()[value_offsets[component]];
-            }
-        });
+        detail::ZeroModeBroadcast<result_type, decltype(results), Executor>{value, results});
 }
 
 }  // namespace libewald

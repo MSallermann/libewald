@@ -3,10 +3,12 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/detail/execution_storage.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/reciprocal_space.hpp>
 #include <vector>
 
+#include "real_space_reference.hpp"
 #include "reciprocal_reference.hpp"
 
 namespace reduction_tests
@@ -190,6 +192,92 @@ void check(const Executor& executor)
     const libewald::TensorFieldView<const double>    no_sources(nullptr, 0);
     const libewald::TensorFieldView<double>          no_results(nullptr, 0);
     no_modes.evaluate_into(no_positions, no_sources, no_results, empty, executor);
+    executor.synchronize();
+
+    // Exercise the complete workflow with the very same call site on Serial,
+    // OpenMP and CUDA. All host metadata must be checked before modifying output.
+    const Kernel        kernel(0.7);
+    libewald::EwaldPlan full_plan(
+        cell,
+        kernel,
+        libewald::EwaldCutoffs<>{.real_space = 2.0, .reciprocal_space = 3.2},
+        executor);
+    libewald::EwaldWorkspace<Kernel, Executor> full_workspace;
+    const Kernel::zero_mode_context_type       context;
+    const libewald::AllPairsNeighborList       all_pairs(2);
+    CHECK_THROWS_AS(
+        libewald::evaluate_into(full_plan, p, s, r, context, full_workspace, all_pairs, executor),
+        std::invalid_argument);
+    CHECK(read(results, executor) == zeros);
+    full_workspace.prepare(full_plan.reciprocal_vectors().size(), executor);
+    CHECK_THROWS_AS(libewald::evaluate_into(full_plan,
+                                            p,
+                                            s,
+                                            r,
+                                            context,
+                                            full_workspace,
+                                            libewald::AllPairsNeighborList(1),
+                                            executor),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(libewald::evaluate_into(full_plan,
+                                            p,
+                                            s,
+                                            libewald::TensorFieldView<double>(results.data(), 1),
+                                            context,
+                                            full_workspace,
+                                            all_pairs,
+                                            executor),
+                    std::invalid_argument);
+    CHECK(read(results, executor) == zeros);
+
+    auto compare_full = [&](const auto& neighbors)
+    {
+        libewald::evaluate_into(full_plan, p, s, r, context, full_workspace, neighbors, executor);
+        const auto actual = read(results, executor);
+        const auto real   = test_support::real_space_reference(
+            full_plan.cell(), kernel, host_positions, host_sources, 2.0, all_pairs);
+        const auto reciprocal = test_support::reciprocal_reference(
+            full_plan.cell(), kernel, host_positions, host_sources, 3.2);
+        for (std::size_t i = 0; i < 2; ++i)
+            CHECK(actual[i] ==
+                  Catch::Approx(real(i) + reciprocal(i) - kernel.self()() * host_sources(i))
+                      .margin(1.e-12));
+    };
+    compare_full(all_pairs);
+    // Caller-owned CSR storage uses the same interface as built-in neighbors.
+    auto offsets = Backend::upload(std::vector<std::size_t>{0, 2, 4}, executor);
+    auto indices = Backend::upload(std::vector<std::size_t>{0, 1, 0, 1}, executor);
+    const libewald::NeighborListView custom(offsets.data(), indices.data(), 2);
+    compare_full(custom);
+    full_plan.update_cell(larger_cell, executor);
+    REQUIRE(full_plan.reciprocal_vectors().size() > full_workspace.mode_capacity());
+    const auto previous = read(results, executor);
+    CHECK_THROWS_AS(
+        libewald::evaluate_into(full_plan, p, s, r, context, full_workspace, custom, executor),
+        std::invalid_argument);
+    CHECK(read(results, executor) == previous);
+    full_workspace.prepare(full_plan.reciprocal_vectors().size(), executor);
+    compare_full(custom);
+
+    // With no nonzero modes or pairs in range, self correction still applies;
+    // an empty particle field queues no writes and needs no particle scratch.
+    libewald::EwaldPlan corrections_only(
+        cell,
+        kernel,
+        libewald::EwaldCutoffs<>{.real_space = 0.5, .reciprocal_space = 0.1},
+        executor);
+    libewald::evaluate_into(corrections_only, p, s, r, context, empty, all_pairs, executor);
+    const auto corrected = read(results, executor);
+    for (std::size_t i = 0; i < 2; ++i)
+        CHECK(corrected[i] == Catch::Approx(-kernel.self()() * host_sources(i)).margin(1.e-12));
+    libewald::evaluate_into(corrections_only,
+                            no_positions,
+                            no_sources,
+                            no_results,
+                            context,
+                            empty,
+                            libewald::AllPairsNeighborList(0),
+                            executor);
     executor.synchronize();
 }
 }  // namespace reduction_tests

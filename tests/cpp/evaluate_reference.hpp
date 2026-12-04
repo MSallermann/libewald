@@ -18,7 +18,7 @@ template <detail::EwaldSummationKernel Kernel,
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
     const OpenMPExecutor   executor;
-    const EwaldPlan        plan(cell, kernel, cutoffs);
+    const EwaldPlan        plan(cell, kernel, cutoffs, executor);
     EwaldWorkspace<Kernel> workspace(plan.reciprocal_vectors().size(), executor);
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
     const AllPairsNeighborList                               neighbors(positions.size());

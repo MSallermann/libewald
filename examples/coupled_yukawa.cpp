@@ -56,9 +56,9 @@ int main()
     const AllPairsNeighborList                 neighbors(positions.size());
     const auto                                 context = context_for(cell, sources);
 
-    EwaldPlan              field_plan(cell, kernel, cutoffs);
-    EwaldPlan              gradient_plan(cell, gradient_kernel, cutoffs);
-    EwaldPlan              strain_plan(cell, strain_kernel, cutoffs);
+    EwaldPlan              field_plan(cell, kernel, cutoffs, executor);
+    EwaldPlan              gradient_plan(cell, gradient_kernel, cutoffs, executor);
+    EwaldPlan              strain_plan(cell, strain_kernel, cutoffs, executor);
     EwaldWorkspace<Kernel> field_workspace(field_plan.reciprocal_vectors().size(), executor);
     EwaldWorkspace<example::CoupledYukawaGradientKernel> gradient_workspace(
         gradient_plan.reciprocal_vectors().size(), executor);
@@ -169,7 +169,7 @@ int main()
                 for (std::size_t c = 0; c < 3; ++c) deformed(a, c) += sign * h * lattice(b, c);
                 for (std::size_t i = 0; i < 2; ++i) shifted(i, a) += sign * h * positions(i, b);
                 const PeriodicCell<> strained_cell(deformed);
-                field_plan.update_cell(strained_cell);
+                field_plan.update_cell(strained_cell, executor);
                 field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
                 auto& output = sign > 0 ? plus : minus;
                 evaluate_into(field_plan,
@@ -187,7 +187,7 @@ int main()
                         strain_error,
                         std::abs(strain(i, c, a, b) - (plus(i, c) - minus(i, c)) / (2 * h)));
         }
-    field_plan.update_cell(cell);
+    field_plan.update_cell(cell, executor);
     field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
 
     // The energy convention belongs to this application: U = 1/2 sum(s . F).

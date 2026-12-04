@@ -90,7 +90,8 @@ template <class Kernel,
           class Sources,
           class Neighbors,
           class Results,
-          class Executor>
+          class Executor,
+          bool Add = false>
 struct RealSpaceTarget
 {
     using Real = kernel_scalar_t<Kernel>;
@@ -122,7 +123,12 @@ struct RealSpaceTarget
         auto       result  = results[target];
         const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
         for (std::size_t component = 0; component < Kernel::result_type::size; ++component)
-            result.data()[offsets[component]] = total.data()[component];
+        {
+            if constexpr (Add)
+                result.data()[offsets[component]] += total.data()[component];
+            else
+                result.data()[offsets[component]] = total.data()[component];
+        }
     }
 };
 }  // namespace detail

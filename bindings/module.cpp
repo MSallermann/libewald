@@ -282,8 +282,8 @@ class PreparedEwald
               const Kernel&                   kernel,
               libewald::EwaldCutoffs<>        cutoffs,
               std::size_t                     thread_count)
-            : plan_(cell, kernel, cutoffs),
-              executor_(thread_count),
+            : executor_(thread_count),
+              plan_(cell, kernel, cutoffs, executor_),
               workspace_(plan_.reciprocal_vectors().size(), executor_)
         {
         }
@@ -324,13 +324,13 @@ class PreparedEwald
 
         void update_cell(const libewald::PeriodicCell<>& cell) override
         {
-            plan_.update_cell(cell);
+            plan_.update_cell(cell, executor_);
             workspace_.prepare(plan_.reciprocal_vectors().size(), executor_);
         }
 
        private:
-        libewald::EwaldPlan<Kernel>      plan_;
         libewald::OpenMPExecutor         executor_;
+        libewald::EwaldPlan<Kernel>      plan_;
         libewald::EwaldWorkspace<Kernel> workspace_;
     };
 

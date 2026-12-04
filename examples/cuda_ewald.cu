@@ -1,7 +1,7 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
+#include <libewald/direct.hpp>
 #include <libewald/kernels/multipole.hpp>
-#include <libewald/real_space.hpp>
 
 int main()
 {
@@ -22,7 +22,21 @@ int main()
 
         const libewald::CudaExecutor       executor(0);
         const libewald::PeriodicCell<Real> cell(lattice);
-        libewald::RealSpacePlan            plan(cell, Kernel(Real{0.7}), Real{5}, executor);
+        libewald::EwaldPlan                plan(
+            cell,
+            Kernel(Real{0.7}),
+            libewald::EwaldCutoffs<Real>{.real_space = Real{5}, .reciprocal_space = Real{6}},
+            executor);
+        libewald::EwaldWorkspace<Kernel, libewald::CudaExecutor> workspace(
+            plan.reciprocal_vectors().size(), executor);
+        // Boundary information is host data supplied explicitly by the caller.
+        // A finite exterior permittivity also exercises the uniform boundary field.
+        Kernel::zero_mode_context_type context;
+        context.volume                = cell.volume();
+        context.external_permittivity = Real{1};
+        for (std::size_t p = 0; p < dipoles.size(); ++p)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                context.total_dipole(axis) += dipoles(p, axis);
         libewald::CudaBuffer<Real> device_positions(6, executor), device_dipoles(6, executor),
             device_field(6, executor);
         device_positions.upload_async({positions.data(), 6}, executor);
@@ -36,11 +50,18 @@ int main()
 
         // Reuse the plan and buffers for subsequent steps. This call only enqueues
         // device work. The download is also queued; synchronize before reading on the host.
-        plan.evaluate_into(positions_view, dipoles_view, field_view, neighbors.view(), executor);
+        libewald::evaluate_into(plan,
+                                positions_view,
+                                dipoles_view,
+                                field_view,
+                                context,
+                                workspace,
+                                neighbors.view(),
+                                executor);
         device_field.download_async({field.data(), 6}, executor);
         executor.synchronize();
         for (std::size_t particle = 0; particle < field.size(); ++particle)
-            std::cout << "Real-space dipole field " << particle << ": " << field(particle, 0) << ' '
+            std::cout << "Ewald dipole field " << particle << ": " << field(particle, 0) << ' '
                       << field(particle, 1) << ' ' << field(particle, 2) << '\n';
     }
     catch (const std::exception& error)

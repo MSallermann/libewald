@@ -128,9 +128,10 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
 
     libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, libewald::OpenMPExecutor{2});
-    libewald::EwaldPlan                                          plan(cell, kernel, cutoffs);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> workspace(
-        plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
+    const libewald::SerialExecutor executor;
+    libewald::EwaldPlan            plan(cell, kernel, cutoffs, executor);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>, libewald::SerialExecutor>
+        workspace(plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
     libewald::TensorField<double>                                    filtered(2);
     libewald::TensorField<double>                                    direct(2);
     const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;

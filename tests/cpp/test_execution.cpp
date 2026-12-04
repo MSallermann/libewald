@@ -66,12 +66,14 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
 {
     const auto                               cell = cubic_cell(4.0);
     const libewald::CoulombPotentialKernel<> kernel(0.8);
+    const libewald::OpenMPExecutor           parallel(2);
     const libewald::EwaldPlan                plan(cell,
                                                   kernel,
                                                   libewald::EwaldCutoffs<>{
                                                       .real_space       = 5.0,
                                                       .reciprocal_space = 6.0,
-                                                  });
+                                                  },
+                                                  parallel);
     const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
 
     libewald::TensorField<double, 3> positions(3);
@@ -87,11 +89,16 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     charges(2) = -0.6;
     const libewald::AllPairsNeighborList all_pairs(positions.size());
 
-    const libewald::SerialExecutor                               serial;
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> serial_workspace(
-        plan.reciprocal_vectors().size(), serial);
+    const libewald::SerialExecutor serial;
+    const libewald::EwaldPlan      serial_plan(
+        cell,
+        kernel,
+        libewald::EwaldCutoffs<>{plan.real_space_cutoff(), plan.reciprocal_space_cutoff()},
+        serial);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>, libewald::SerialExecutor>
+                                  serial_workspace(plan.reciprocal_vectors().size(), serial);
     libewald::TensorField<double> serial_result(positions.size());
-    libewald::evaluate_into(plan,
+    libewald::evaluate_into(serial_plan,
                             positions,
                             charges,
                             serial_result.view(),
@@ -100,7 +107,6 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                             all_pairs,
                             serial);
 
-    const libewald::OpenMPExecutor                               parallel(2);
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> parallel_workspace(
         plan.reciprocal_vectors().size(), parallel);
     libewald::TensorField<double> parallel_result(positions.size());

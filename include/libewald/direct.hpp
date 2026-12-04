@@ -41,25 +41,6 @@ void validate_ewald_fields(const PositionField&                                 
     }
 }
 
-template <class ResultType, HostExecutionPolicy Executor>
-void clear_results(field_view_for_tensor_t<ResultType> results, const Executor& executor)
-{
-    if (results.empty())
-    {
-        return;
-    }
-    const auto offsets = logical_offsets<0, ResultType::rank>(results[0]);
-    executor.for_each(results.size(),
-                      [&](std::size_t particle)
-                      {
-                          auto result = results[particle];
-                          for (std::size_t component = 0; component < ResultType::size; ++component)
-                          {
-                              result.data()[offsets[component]] = 0.0;
-                          }
-                      });
-}
-
 template <class Kernel,
           TensorFieldArgument   PositionField,
           TensorFieldArgument   SourceField,
@@ -78,78 +59,42 @@ void accumulate_real_space(
 {
     const auto position_view = borrow_field(positions);
     const auto source_view   = borrow_field(sources);
-    // Each target owns its result; only dispatch differs between backends.
     executor.for_each(positions.size(),
-                      [&](std::size_t target)
-                      {
-                          accumulate_real_space_target(cell,
-                                                       kernel,
-                                                       cutoff,
-                                                       translations.data(),
-                                                       translations.size(),
-                                                       position_view,
-                                                       source_view,
-                                                       neighbors,
-                                                       target,
-                                                       results[target]);
-                      });
+                      RealSpaceTarget<Kernel,
+                                      decltype(position_view),
+                                      decltype(source_view),
+                                      NeighborList,
+                                      decltype(results),
+                                      Executor,
+                                      true>{cell,
+                                            kernel,
+                                            cutoff,
+                                            translations.data(),
+                                            translations.size(),
+                                            position_view,
+                                            source_view,
+                                            neighbors,
+                                            results});
 }
 
-template <class Kernel,
-          TensorFieldArgument PositionField,
-          TensorFieldArgument SourceField,
-          HostExecutionPolicy Executor>
-void accumulate_reciprocal_space(const EwaldPlan<Kernel>&                              plan,
-                                 const PositionField&                                  positions,
-                                 const SourceField&                                    sources,
-                                 field_view_for_tensor_t<typename Kernel::result_type> results,
-                                 EwaldWorkspace<Kernel>&                               workspace,
-                                 const Executor&                                       executor)
-{
-    using Real = kernel_scalar_t<Kernel>;
-    workspace.validate(executor);
-    evaluate_reciprocal<true>(plan.kernel(),
-                              plan.reciprocal_vectors().data(),
-                              plan.reciprocal_vectors().size(),
-                              borrow_field(positions),
-                              borrow_field(sources),
-                              results,
-                              workspace.modes(),
-                              Real{1} / plan.cell().volume(),
-                              executor);
-}
-
-template <class Kernel, TensorFieldArgument SourceField, HostExecutionPolicy Executor>
+template <class Kernel, TensorFieldArgument SourceField, ExecutionPolicy Executor>
 void accumulate_self_and_zero(const Kernel&                                         kernel,
                               const SourceField&                                    sources,
                               field_view_for_tensor_t<typename Kernel::result_type> results,
                               const typename Kernel::zero_mode_context_type& zero_mode_context,
                               const Executor&                                executor)
 {
-    using result_type = typename Kernel::result_type;
     if (sources.empty())
     {
         return;
     }
-    const auto self_operator  = kernel.self();
-    const auto zero_value     = kernel.zero_mode(zero_mode_context);
-    const auto result_offsets = logical_offsets<0, result_type::rank>(results[0]);
-    const auto zero_offsets   = logical_offsets<0, result_type::rank>(zero_value);
-
-    executor.for_each(sources.size(),
-                      [&](std::size_t particle)
-                      {
-                          const auto self_interaction =
-                              contract_with_kernel(kernel, self_operator, sources[particle]);
-                          auto result = results[particle];
-                          for (std::size_t component = 0; component < result_type::size;
-                               ++component)
-                          {
-                              result.data()[result_offsets[component]] +=
-                                  -self_interaction.data()[component] +
-                                  zero_value.data()[zero_offsets[component]];
-                          }
-                      });
+    const auto self_operator = kernel.self();
+    const auto zero_value    = kernel.zero_mode(zero_mode_context);
+    const auto source_view   = borrow_field(sources);
+    executor.for_each(
+        sources.size(),
+        SelfAndZeroCorrection<Kernel, decltype(source_view), decltype(results), Executor, true>{
+            kernel, self_operator, zero_value, source_view, results});
 }
 
 }  // namespace detail
@@ -172,21 +117,30 @@ void accumulate_self_and_zero(const Kernel&                                     
  * ``needs_rebuild`` for the built-in skin-based implementation.
  * Pass ``AllPairsNeighborList(positions.size())`` for the unfiltered direct
  * path.
+ *
+ * CUDA views and neighbor rows must address device-accessible memory. The plan
+ * and workspace use the same executor type; no executor is retained. Evaluation
+ * allocates nothing and queues stages on the supplied CUDA stream without
+ * waiting. Keep plan, workspace, inputs, outputs, neighbors and stream alive
+ * until completion; outputs must not alias inputs. Each concurrent evaluation
+ * needs separate workspace and output storage. The zero-mode context is
+ * caller-provided host data, consumed during this call, never inferred from
+ * device sources. kernel.self() and kernel.zero_mode(context) run on the host;
+ * their values and the kernel's contraction must be usable on the selected backend.
  */
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
           RealSpaceNeighborList        NeighborList,
-          HostExecutionPolicy          Executor>
-    requires(SumExecutionPolicy<Executor> &&
-             detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
+          SumExecutionPolicy           Executor>
+    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-void evaluate_into(const EwaldPlan<Kernel>&                                      plan,
+void evaluate_into(const EwaldPlan<Kernel, Executor>&                            plan,
                    const PositionField&                                          positions,
                    const SourceField&                                            sources,
                    detail::field_view_for_tensor_t<typename Kernel::result_type> results,
                    const typename Kernel::zero_mode_context_type&                zero_mode_context,
-                   EwaldWorkspace<Kernel>&                                       workspace,
+                   EwaldWorkspace<Kernel, Executor>&                             workspace,
                    const NeighborList&                                           neighbors,
                    const Executor&                                               executor)
 {
@@ -200,19 +154,37 @@ void evaluate_into(const EwaldPlan<Kernel>&                                     
         throw std::invalid_argument("Ewald workspace is smaller than the evaluation requires");
     }
 
+    plan.validate(executor);
     workspace.validate(executor);
-    using result_type = typename Kernel::result_type;
-    detail::clear_results<result_type>(results, executor);
-    detail::accumulate_real_space(plan.cell(),
-                                  plan.kernel(),
-                                  plan.real_space_cutoff(),
-                                  plan.real_space_translations(),
-                                  positions,
-                                  sources,
-                                  neighbors,
-                                  results,
-                                  executor);
-    detail::accumulate_reciprocal_space(plan, positions, sources, results, workspace, executor);
+    // Validate all host metadata before submitting any work. The ordered stages
+    // overwrite real space, then add nonzero reciprocal modes and corrections.
+    const auto position_view = detail::borrow_field(positions);
+    const auto source_view   = detail::borrow_field(sources);
+    executor.for_each(positions.size(),
+                      detail::RealSpaceTarget<Kernel,
+                                              decltype(position_view),
+                                              decltype(source_view),
+                                              NeighborList,
+                                              decltype(results),
+                                              Executor>{plan.cell(),
+                                                        plan.kernel(),
+                                                        plan.real_space_cutoff(),
+                                                        plan.real_space_translations().data(),
+                                                        plan.real_space_translations().size(),
+                                                        position_view,
+                                                        source_view,
+                                                        neighbors,
+                                                        results});
+    using Real = detail::kernel_scalar_t<Kernel>;
+    detail::evaluate_reciprocal<true>(plan.kernel(),
+                                      plan.reciprocal_vectors().data(),
+                                      plan.reciprocal_vectors().size(),
+                                      position_view,
+                                      source_view,
+                                      results,
+                                      workspace.modes(),
+                                      Real{1} / plan.cell().volume(),
+                                      executor);
     detail::accumulate_self_and_zero(plan.kernel(), sources, results, zero_mode_context, executor);
 }
 

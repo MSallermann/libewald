@@ -2,11 +2,12 @@
 
 /**
  * @file plan.hpp
- * @brief Immutable geometry and reciprocal vectors for repeated Ewald sums.
+ * @brief Prepared geometry and reciprocal vectors for repeated Ewald sums.
  */
 
 #include <cmath>
 #include <cstddef>
+#include <libewald/detail/execution_storage.hpp>
 #include <libewald/kernel.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/periodic_cell.hpp>
@@ -38,47 +39,70 @@ struct EwaldCutoffs
 /**
  * @brief Prepared data shared by repeated Ewald evaluations.
  * @tparam Kernel Analytical Ewald kernel type.
+ * @tparam Executor Selects host or device storage; no executor instance is retained.
  *
  * Constructing a plan validates the cutoffs and generates the reciprocal
  * vectors and real-space lattice translations once. Reuse the plan while the
  * kernel parameters and cutoffs remain unchanged; call ``update_cell`` when
  * the simulation cell changes.
  */
-template <EwaldKernel Kernel>
+template <EwaldKernel Kernel, SumExecutionPolicy Executor = OpenMPExecutor>
 class EwaldPlan
 {
+    using Backend      = detail::ExecutionStorage<Executor>;
+    using VectorBuffer = typename Backend::template Buffer<typename Kernel::coordinate_type>;
+
    public:
     /// @brief Scalar precision selected by the kernel.
     using scalar_type = detail::kernel_scalar_t<Kernel>;
     /// @brief Geometry in the kernel precision.
     using cell_type = PeriodicCell<scalar_type>;
-    /// @brief Construct a plan and precompute its lattice-vector data.
-    EwaldPlan(cell_type cell, Kernel kernel, EwaldCutoffs<scalar_type> cutoffs)
+    /** @brief Prepare lattice vectors in the executor's accessible memory.
+     * @param cell Periodic simulation geometry.
+     * @param kernel Analytical interaction kernel, owned by value.
+     * @param cutoffs Real- and reciprocal-space truncation radii.
+     * @param executor Execution context for preparation; not retained.
+     */
+    EwaldPlan(cell_type                 cell,
+              Kernel                    kernel,
+              EwaldCutoffs<scalar_type> cutoffs,
+              const Executor&           executor)
         : cell_(cell),
           kernel_(std::move(kernel)),
           real_space_cutoff_(cutoffs.real_space),
-          reciprocal_space_cutoff_(cutoffs.reciprocal_space),
-          reciprocal_vectors_(reciprocal_space_vectors(cell_, reciprocal_space_cutoff_)),
-          real_space_translations_(real_space_lattice_translations(cell_, real_space_cutoff_))
+          reciprocal_space_cutoff_(cutoffs.reciprocal_space)
     {
+        update_cell(cell, executor);
     }
 
     /**
      * @brief Replace the periodic cell and rebuild cell-dependent data.
      * @param cell New periodic simulation cell.
+     * @param executor Execution context; finish outstanding uses on other streams first.
      *
      * The kernel, cutoffs, and plan object remain unchanged. Reciprocal vectors
      * and real-space translation candidates are regenerated for the new cell.
      * Call workspace.prepare(reciprocal_vectors().size(), executor) afterward
      * to ensure the workspace fits any increase in reciprocal-vector count.
      */
-    void update_cell(cell_type cell)
+    void update_cell(cell_type cell, const Executor& executor)
     {
-        auto reciprocal_vectors      = reciprocal_space_vectors(cell, reciprocal_space_cutoff_);
-        auto real_space_translations = real_space_lattice_translations(cell, real_space_cutoff_);
-        cell_                        = std::move(cell);
-        reciprocal_vectors_          = std::move(reciprocal_vectors);
-        real_space_translations_     = std::move(real_space_translations);
+        validate(executor);
+        auto reciprocal   = reciprocal_space_vectors(cell, reciprocal_space_cutoff_);
+        auto translations = real_space_lattice_translations(cell, real_space_cutoff_);
+        executor.synchronize();
+        auto new_reciprocal      = Backend::upload(std::move(reciprocal), executor);
+        auto new_translations    = Backend::upload(std::move(translations), executor);
+        reciprocal_vectors_      = std::move(new_reciprocal);
+        real_space_translations_ = std::move(new_translations);
+        cell_                    = std::move(cell);
+    }
+
+    /// @brief Verify that this executor can access the plan's geometry buffers.
+    void validate(const Executor& executor) const
+    {
+        Backend::validate(reciprocal_vectors_, executor);
+        Backend::validate(real_space_translations_, executor);
     }
 
     /// @brief Return the periodic cell.
@@ -92,26 +116,24 @@ class EwaldPlan
     {
         return reciprocal_space_cutoff_;
     }
-    /// @brief Return the precomputed nonzero reciprocal vectors.
-    [[nodiscard]] const std::vector<typename cell_type::vector_type>& reciprocal_vectors()
-        const noexcept
+    /// @brief Borrow reciprocal vectors in executor-accessible memory (device memory for CUDA).
+    [[nodiscard]] const VectorBuffer& reciprocal_vectors() const noexcept
     {
         return reciprocal_vectors_;
     }
-    /// @brief Return the precomputed candidate real-space lattice translations.
-    [[nodiscard]] const std::vector<typename cell_type::vector_type>& real_space_translations()
-        const noexcept
+    /// @brief Borrow candidate translations in executor-accessible memory.
+    [[nodiscard]] const VectorBuffer& real_space_translations() const noexcept
     {
         return real_space_translations_;
     }
 
    private:
-    cell_type                                    cell_;
-    Kernel                                       kernel_;
-    scalar_type                                  real_space_cutoff_;
-    scalar_type                                  reciprocal_space_cutoff_;
-    std::vector<typename cell_type::vector_type> reciprocal_vectors_;
-    std::vector<typename cell_type::vector_type> real_space_translations_;
+    cell_type    cell_;
+    Kernel       kernel_;
+    scalar_type  real_space_cutoff_;
+    scalar_type  reciprocal_space_cutoff_;
+    VectorBuffer reciprocal_vectors_;
+    VectorBuffer real_space_translations_;
 };
 
 }  // namespace libewald

@@ -79,14 +79,14 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
     if (!mesh)
     {
         const EwaldCutoffs<Real> cutoffs{Real{3.25}, Real{2.25}};
-        EwaldPlan                plan(cell, kernel, cutoffs);
-        EwaldPlan                strain_plan(cell, strain, cutoffs);
+        EwaldPlan                plan(cell, kernel, cutoffs, executor);
+        EwaldPlan                strain_plan(cell, strain, cutoffs, executor);
         EwaldWorkspace<Kernel>   workspace(plan.reciprocal_vectors().size(), executor);
         EwaldWorkspace<Strain> strain_workspace(strain_plan.reciprocal_vectors().size(), executor);
         evaluate_into(
             plan, positions, sources, field.view(), context, workspace, neighbors, executor);
         // Reuse storage and rebuild cached geometry without changing precision.
-        plan.update_cell(cell);
+        plan.update_cell(cell, executor);
         evaluate_into(
             plan, positions, sources, single.view(), context, workspace, neighbors, executor);
         evaluate_into(strain_plan,
