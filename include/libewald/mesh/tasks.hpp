@@ -150,7 +150,6 @@ void mesh_reciprocal(const Plan&      plan,
         ScatterParticles<Interpolation, decltype(p), decltype(s), Executor>{
             plan.interpolation(), plan.cell(), plan.parameters().grid, plan.point_count(), p, s},
         input.view(),
-        workspace.scatter_grids(),
         executor);
     if (positions.empty()) return;
     plan.forward_plan().execute(input, workspace.fft_scratch(), executor);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <libewald/device.hpp>
 #include <libewald/execution.hpp>
@@ -17,6 +18,23 @@ struct AddMeshValue
     LIBEWALD_HOST_DEVICE void operator()(Real& destination, Real value) const
     {
         destination += value;
+    }
+};
+// Particles can touch the same mesh point. Atomic updates avoid clearing
+// and merging a full private grid for every worker on every evaluation.
+struct AtomicAddMeshValue
+{
+    template <class Real>
+    LIBEWALD_HOST_DEVICE void operator()(Real& destination, Real value) const
+    {
+#ifdef __CUDA_ARCH__
+        atomicAdd(&destination, value);
+#else
+        // The loop barrier orders clearing and FFT reads; only the addition
+        // needs to be atomic. This also supports non-OpenMP host executors.
+        static_assert(std::atomic_ref<Real>::required_alignment <= alignof(Real));
+        std::atomic_ref<Real>(destination).fetch_add(value, std::memory_order_relaxed);
+#endif
     }
 };
 template <class View>
@@ -79,37 +97,16 @@ struct ExecutionStorage<Executor>
         executor.for_each(count, task);
     }
 
-    // Host scattering uses one private mesh per worker, then merges grids.
-    // The CUDA specialization uses atomics and requires no private meshes.
-    static std::size_t scatter_workers(const Executor& executor) { return executor.concurrency(); }
+    // Clear once, then spread particles into the shared mesh. The loop boundary
+    // ensures every zero is written before any particle starts accumulating.
     template <class Task, class View>
-    static void scatter(std::size_t           count,
-                        const Task&           task,
-                        View                  output,
-                        std::span<const View> partials,
-                        const Executor&       executor)
+    static void scatter(std::size_t count, const Task& task, View output, const Executor& executor)
     {
-        const auto workers = executor.concurrency();
-        executor.for_each(workers,
-                          [&](std::size_t worker)
-                          {
-                              auto mesh = partials[worker];
-                              for (std::size_t i = 0; i < mesh.size(); ++i)
-                                  ClearMesh<View>{mesh}(i);
-                              for (std::size_t p = count * worker / workers;
-                                   p < count * (worker + 1) / workers;
-                                   ++p)
-                                  task(p, mesh, AddMeshValue{});
-                          });
-        executor.for_each(output.size(),
-                          [&](std::size_t i)
-                          {
-                              typename View::value_type value{};
-                              for (std::size_t worker = 0; worker < workers; ++worker)
-                                  value += partials[worker].real(i);
-                              output.real(i)      = value;
-                              output.imaginary(i) = 0;
-                          });
+        executor.for_each(output.size(), ClearMesh<View>{output});
+        if (executor.concurrency() == 1)
+            executor.for_each(count, ScatterMesh<Task, View, AddMeshValue>{task, output, {}});
+        else
+            executor.for_each(count, ScatterMesh<Task, View, AtomicAddMeshValue>{task, output, {}});
     }
 
     static std::size_t scan(const Buffer<std::size_t>& counts,

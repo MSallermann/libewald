@@ -284,8 +284,8 @@ class MeshPlanData
     Operators                               operators_;
 };
 
-/** Common workspace for both plan interfaces. Only the execution backend decides
- * whether scattering needs private meshes. cuFFT scratch is caller-owned too. */
+/** Common workspace for both plan interfaces. Mesh storage is independent of
+ * the worker count. FFT scratch is caller-owned on both CPU and CUDA. */
 template <class Plan>
 class MeshWorkspace
 {
@@ -294,7 +294,6 @@ class MeshWorkspace
 
    public:
     using buffer_type = typename Plan::backend_type::buffer_type;
-    using View        = ComplexView<typename buffer_type::value_type>;
     MeshWorkspace(const Plan& plan, const Executor& executor)
         : shape_(plan.parameters().grid),
           source_(
@@ -306,21 +305,12 @@ class MeshWorkspace
               executor))
     {
         plan.validate(executor);
-        const auto count = Storage::scatter_workers(executor);
-        partials_.reserve(count);
-        views_.reserve(count);
-        for (std::size_t i = 0; i < count; ++i)
-        {
-            partials_.push_back(plan.fft_backend().make_buffer(source_.size(), executor));
-            views_.push_back(partials_.back().view());
-        }
     }
-    [[nodiscard]] bool supports(const Plan& plan, const Executor& executor) const noexcept
+    [[nodiscard]] bool supports(const Plan& plan, const Executor&) const noexcept
     {
         return shape_ == plan.parameters().grid &&
                source_.size() == plan.forward_plan().required_buffer_size() &&
                result_.size() == plan.backward_plan().required_buffer_size() &&
-               views_.size() >= Storage::scatter_workers(executor) &&
                scratch_.size() >= std::max(plan.forward_plan().workspace_size(),
                                            plan.backward_plan().workspace_size());
     }
@@ -332,10 +322,9 @@ class MeshWorkspace
         result_.validate(executor);
         Storage::validate(scratch_, executor);
     }
-    [[nodiscard]] buffer_type&          source_grid() noexcept { return source_; }
-    [[nodiscard]] buffer_type&          result_grid() noexcept { return result_; }
-    [[nodiscard]] std::span<const View> scatter_grids() const noexcept { return views_; }
-    [[nodiscard]] std::span<std::byte>  fft_scratch() noexcept
+    [[nodiscard]] buffer_type&         source_grid() noexcept { return source_; }
+    [[nodiscard]] buffer_type&         result_grid() noexcept { return result_; }
+    [[nodiscard]] std::span<std::byte> fft_scratch() noexcept
     {
         return {scratch_.data(), scratch_.size()};
     }
@@ -344,8 +333,6 @@ class MeshWorkspace
     GridShape                                    shape_;
     buffer_type                                  source_, result_;
     typename Storage::template Buffer<std::byte> scratch_;
-    std::vector<buffer_type>                     partials_;
-    std::vector<View>                            views_;
 };
 }  // namespace detail
 

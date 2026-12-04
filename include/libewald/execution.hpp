@@ -139,8 +139,8 @@ concept SumExecutionPolicy =
  * @brief Additional synchronous host execution capability for per-worker scratch.
  *
  * for_each_worker invokes callback(index, worker), with a stable worker index
- * in [0, concurrency()). This capability is used by CPU PME scatter operations;
- * shared real-space, reciprocal-space, and neighbor tasks do not use worker IDs.
+ * in [0, concurrency()). Shared real-space, reciprocal-space, mesh and neighbor
+ * tasks do not use worker IDs.
  */
 template <class Executor>
 concept HostExecutionPolicy =

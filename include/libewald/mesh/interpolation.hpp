@@ -444,8 +444,8 @@ static_assert(MeshInterpolation<CubicBSplineMeshInterpolation<>>);
 
 namespace detail
 {
-// Only the additive update differs: CPU workers own private meshes; CUDA uses
-// atomic addition. Both backends evaluate exactly the same assignment stencil.
+// The executor selects ordinary or atomic addition. CPU and CUDA evaluate
+// exactly the same assignment stencil.
 template <class Interpolation, class Position, class Source, class Mesh, class Add>
 LIBEWALD_HOST_DEVICE void scatter_particle(
     const Interpolation&                                     interpolation,

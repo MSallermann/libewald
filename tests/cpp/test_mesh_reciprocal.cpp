@@ -379,3 +379,52 @@ TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum"
         }
     }
 }
+
+TEST_CASE("Parallel PME preserves overlapping stencils when reusing a workspace",
+          "[particle_mesh][execution]")
+{
+    using namespace libewald;
+    const auto             cell = mesh_test_cell();
+    const OpenMPExecutor   one_worker(1);
+    const ParticleMeshPlan plan(cell,
+                                MultipoleKernel<1, 0>(0.7),
+                                ParticleMeshParameters<>{{16, 16, 16}, 3.0, 2.0},
+                                FftwBackend<>{},
+                                BSplineMeshInterpolation<6>{},
+                                one_worker);
+    // Changing the executor's worker count must not require more mesh storage.
+    ParticleMeshWorkspace  workspace(plan, one_worker);
+    constexpr std::size_t  count = 257;
+    TensorField<double, 3> positions(count), sources(count), reference(count), result(count);
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t a = 0; a < 3; ++a)
+        {
+            // All stencils overlap across a periodic face: exercise concurrent
+            // additions to the same grid values, with several source components.
+            positions(i, a) = -0.02 + 0.001 * static_cast<double>((i + a) % 17);
+            sources(i, a)   = 0.1 + static_cast<double>((i + 2 * a) % 7);
+        }
+    particle_mesh_reciprocal_sum_into(
+        plan, positions, sources, reference.view(), workspace, one_worker);
+    for (const std::size_t workers : {2, 3, 4})
+    {
+        const OpenMPExecutor executor(workers);
+        REQUIRE(workspace.supports(plan, executor));
+        for (int repeat = 0; repeat < 3; ++repeat)
+        {
+            particle_mesh_reciprocal_sum_into(
+                plan, positions, sources, result.view(), workspace, executor);
+            for (std::size_t i = 0; i < count; ++i)
+                for (std::size_t a = 0; a < 3; ++a)
+                    REQUIRE(result(i, a) == Catch::Approx(reference(i, a)).margin(1.e-10));
+        }
+    }
+    // FFTs overwrite both parts of the source mesh. A subsequent zero-source
+    // evaluation must clear those values rather than retain the previous field.
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t a = 0; a < 3; ++a) sources(i, a) = 0;
+    particle_mesh_reciprocal_sum_into(
+        plan, positions, sources, result.view(), workspace, OpenMPExecutor{4});
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t a = 0; a < 3; ++a) REQUIRE(result(i, a) == 0.0);
+}
