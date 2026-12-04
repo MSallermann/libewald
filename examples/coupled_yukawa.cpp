@@ -59,11 +59,11 @@ int main()
     EwaldPlan              field_plan(cell, kernel, cutoffs);
     EwaldPlan              gradient_plan(cell, gradient_kernel, cutoffs);
     EwaldPlan              strain_plan(cell, strain_kernel, cutoffs);
-    EwaldWorkspace<Kernel> field_workspace(positions.size(), executor.concurrency());
-    EwaldWorkspace<example::CoupledYukawaGradientKernel> gradient_workspace(positions.size(),
-                                                                            executor.concurrency());
-    EwaldWorkspace<StrainDerivativeKernel<Kernel>>       strain_workspace(positions.size(),
-                                                                          executor.concurrency());
+    EwaldWorkspace<Kernel> field_workspace(field_plan.reciprocal_vectors().size(), executor);
+    EwaldWorkspace<example::CoupledYukawaGradientKernel> gradient_workspace(
+        gradient_plan.reciprocal_vectors().size(), executor);
+    EwaldWorkspace<StrainDerivativeKernel<Kernel>> strain_workspace(
+        strain_plan.reciprocal_vectors().size(), executor);
     TensorField<double, 2>       field(2), plus(2), minus(2), source_response(2);
     TensorField<double, 2, 3>    gradient(2);
     TensorField<double, 2, 3, 3> strain(2);
@@ -170,6 +170,7 @@ int main()
                 for (std::size_t i = 0; i < 2; ++i) shifted(i, a) += sign * h * positions(i, b);
                 const PeriodicCell<> strained_cell(deformed);
                 field_plan.update_cell(strained_cell);
+                field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
                 auto& output = sign > 0 ? plus : minus;
                 evaluate_into(field_plan,
                               shifted,
@@ -187,6 +188,7 @@ int main()
                         std::abs(strain(i, c, a, b) - (plus(i, c) - minus(i, c)) / (2 * h)));
         }
     field_plan.update_cell(cell);
+    field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
 
     // The energy convention belongs to this application: U = 1/2 sum(s . F).
     // M is symmetric, so dU/ds = F. The virial needs only this local contraction.

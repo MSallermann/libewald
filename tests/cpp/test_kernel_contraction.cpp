@@ -8,6 +8,9 @@
 #include <libewald/summation/self_correction.hpp>
 #include <numbers>
 
+#include "../common/real_space_reference.hpp"
+#include "../common/reciprocal_reference.hpp"
+
 namespace
 {
 libewald::PeriodicCell<> cubic_cell(double side_length)
@@ -88,7 +91,7 @@ TEST_CASE("Ewald sums use a kernel's custom operator contraction", "[kernel][con
     sources(0) = 2.0;
     sources(1) = -3.0;
 
-    const auto result = libewald::real_space_sum(
+    const auto result = test_support::real_space_reference(
         cell, kernel, positions, sources, 1.1, libewald::AllPairsNeighborList(positions.size()));
     const auto screened_inverse_distance = std::erfc(0.7);
     REQUIRE(result(0) == Catch::Approx(-6.0 * screened_inverse_distance));
@@ -107,9 +110,9 @@ TEST_CASE("Custom contractions cover reciprocal and self operators", "[kernel][c
     sources(1) = 2.0;
 
     const auto reference_reciprocal =
-        libewald::reciprocal_space_sum(cell, reference_kernel, positions, sources, 1.01);
+        test_support::reciprocal_reference(cell, reference_kernel, positions, sources, 1.01);
     const auto custom_reciprocal =
-        libewald::reciprocal_space_sum(cell, custom_kernel, positions, sources, 1.01);
+        test_support::reciprocal_reference(cell, custom_kernel, positions, sources, 1.01);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(custom_reciprocal(particle) == Catch::Approx(2.0 * reference_reciprocal(particle)));

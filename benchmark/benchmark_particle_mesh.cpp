@@ -586,7 +586,7 @@ int run(const Options& options)
         neighbors.rebuild(cell, positions, options.real_cutoff, options.neighbor_skin, executor);
         const libewald::EwaldPlan direct_plan(cell, kernel, cutoffs);
         libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> direct_workspace(
-            count, executor.concurrency());
+            direct_plan.reciprocal_vectors().size(), executor);
         libewald::TensorField<double>                                    direct_result(count);
         const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode{};
         const auto                                                       direct_timing = time_call(

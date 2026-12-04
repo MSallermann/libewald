@@ -278,9 +278,9 @@ template <std::size_t Rank, std::floating_point Real>
 }
 
 template <std::size_t Rank, std::floating_point Real>
-void fill_reciprocal_derivative(CartesianTensor<Rank, Real>& result,
-                                const Tensor<Real, 3>&       wavevector,
-                                Real                         prefactor) noexcept
+LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>& result,
+                                                     const Tensor<Real, 3>&       wavevector,
+                                                     Real prefactor) noexcept
 {
     for (std::size_t component = 0; component < result.size; ++component)
     {
@@ -412,8 +412,8 @@ class MultipoleKernel
      * @param wavevector Nonzero reciprocal-space vector.
      * @return Real or split-complex reciprocal operator without the volume factor.
      */
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& wavevector) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
+    reciprocal_space(const coordinate_type& wavevector) const noexcept
     {
         Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
@@ -458,7 +458,7 @@ class MultipoleKernel
      * @param row Row of the cell-strain component.
      * @param column Column of the cell-strain component.
      */
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_strain(
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3);

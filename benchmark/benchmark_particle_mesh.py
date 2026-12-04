@@ -329,7 +329,6 @@ def main() -> None:
             kernel,
             args.real_cutoff,
             args.reciprocal_cutoff,
-            particle_capacity=count,
             threads=threads,
         )
         direct_output = np.empty(count, dtype=np.float64)

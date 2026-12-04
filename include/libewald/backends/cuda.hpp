@@ -87,6 +87,31 @@ __global__ void cuda_for_each(std::size_t count, Callback callback)
          index += step)
         callback(index);
 }
+
+template <SumReductionTask Task>
+__global__ void cuda_reduce_sum(std::size_t rows, std::size_t terms, Task task)
+{
+    using Value                 = typename Task::value_type;
+    constexpr unsigned width    = 32;
+    const unsigned     lane     = threadIdx.x % width;
+    const std::size_t  row_step = static_cast<std::size_t>(gridDim.x) * (blockDim.x / width);
+    // One whole warp owns a row, so all lanes reach every shuffle together.
+    // Lane-local arrays avoid shared-memory growth for high-rank tensor fields.
+    for (std::size_t row =
+             static_cast<std::size_t>(blockIdx.x) * (blockDim.x / width) + threadIdx.x / width;
+         row < rows;
+         row += row_step)
+    {
+        Value value{};
+        for (std::size_t term = lane; term < terms; term += width)
+            task.accumulate(row, term, value);
+        for (unsigned offset = width / 2; offset != 0; offset /= 2)
+            for (std::size_t component = 0; component < Value::size; ++component)
+                value.data()[component] +=
+                    __shfl_down_sync(0xffffffff, value.data()[component], offset);
+        if (lane == 0) task.store(row, value);
+    }
+}
 #endif
 }  // namespace detail
 
@@ -97,6 +122,11 @@ __global__ void cuda_for_each(std::size_t count, Callback callback)
  * select device() and restore the caller's current device. A borrowed stream must
  * belong to this device and outlive submitted work; nullptr selects that device's
  * default stream. Callbacks and referenced storage must be valid on the device.
+ *
+ * Construction caches cudaDevAttrMaxGridDimX. Launches use the number of blocks
+ * needed to cover the work, capped at that device limit; grid-stride loops cover
+ * any remaining work. This is a hardware bound, not an occupancy tuning policy.
+ * Evaluation does not query device attributes or allocate launch scratch.
  */
 class CudaExecutor
 {
@@ -109,6 +139,10 @@ class CudaExecutor
         const detail::CudaDeviceScope scope(device_);
         unsigned                      flags = 0;
         detail::check_cuda(cudaStreamGetFlags(stream_, &flags));
+        int max_grid_blocks = 0;
+        detail::check_cuda(
+            cudaDeviceGetAttribute(&max_grid_blocks, cudaDevAttrMaxGridDimX, device_));
+        max_grid_blocks_ = static_cast<unsigned>(max_grid_blocks);
     }
 
     /// @brief Return the selected CUDA device ordinal.
@@ -125,6 +159,24 @@ class CudaExecutor
     }
 
 #if defined(__CUDACC__) || defined(DOXYGEN)
+    /** @brief Enqueue independent sums using warp-private accumulator storage.
+     * @param rows Number of independent sums.
+     * @param terms Contributions per sum; zero stores the additive identity.
+     * @param task Trivially copyable SumReductionTask with device-callable methods.
+     * @note Performs no allocation or synchronization; task.store runs once per row.
+     */
+    template <SumReductionTask Task>
+        requires std::is_trivially_copyable_v<Task>
+    void reduce_sum(std::size_t rows, std::size_t terms, Task task) const
+    {
+        if (rows == 0) return;
+        const detail::CudaDeviceScope scope(device_);
+        constexpr unsigned            threads = 128;
+        const auto                    blocks  = block_count(rows, threads / 32);
+        detail::cuda_reduce_sum<<<blocks, threads, 0, stream_>>>(rows, terms, task);
+        detail::check_cuda(cudaGetLastError());
+    }
+
     /**
      * @brief Enqueue callback(index) for every index below count.
      * @param count Number of invocations; zero submits no work.
@@ -139,20 +191,30 @@ class CudaExecutor
         if (count == 0) return;
         const detail::CudaDeviceScope scope(device_);
         constexpr unsigned            threads = 128;
-        const auto                    blocks =
-            static_cast<unsigned>(std::min<std::size_t>(1 + (count - 1) / threads, 65535));
+        const auto                    blocks  = block_count(count, threads);
         detail::cuda_for_each<<<blocks, threads, 0, stream_>>>(count, callback);
         detail::check_cuda(cudaGetLastError());
     }
 #endif
 
    private:
+    // Callers handle zero work before launching. This ceiling division avoids
+    // overflow even when count is close to the size_t limit.
+    [[nodiscard]] unsigned block_count(std::size_t count,
+                                       std::size_t items_per_block) const noexcept
+    {
+        return static_cast<unsigned>(
+            std::min<std::size_t>(1 + (count - 1) / items_per_block, max_grid_blocks_));
+    }
+
     int          device_;
     cudaStream_t stream_;
+    unsigned     max_grid_blocks_;
 };
 
 #if defined(__CUDACC__)
 static_assert(ExecutionPolicy<CudaExecutor>);
+static_assert(SumExecutionPolicy<CudaExecutor>);
 static_assert(!HostExecutionPolicy<CudaExecutor>);
 #endif
 

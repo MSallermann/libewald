@@ -19,7 +19,7 @@ template <detail::EwaldSummationKernel Kernel,
 {
     const OpenMPExecutor   executor;
     const EwaldPlan        plan(cell, kernel, cutoffs);
-    EwaldWorkspace<Kernel> workspace(positions.size(), executor.concurrency());
+    EwaldWorkspace<Kernel> workspace(plan.reciprocal_vectors().size(), executor);
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
     const AllPairsNeighborList                               neighbors(positions.size());
     evaluate_into(plan,

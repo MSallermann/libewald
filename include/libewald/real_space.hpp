@@ -23,6 +23,18 @@ namespace libewald
  *
  * This plan overwrites the real-space contribution only, including noncentral
  * self images. It does not evaluate reciprocal, self-correction, or zero modes.
+ *
+ * For target ``i`` and source ``j``, the displacement passed to the kernel is
+ * ``positions[i] - positions[j] + A * n``. The plan evaluates
+ *
+ * @f[
+ *   y_i^{\mathrm{real}} =
+ *   \sum_j \sum_{\mathbf n}'
+ *   T_\mathrm{sr}(\mathbf r_i - \mathbf r_j + A\mathbf n) s_j.
+ * @f]
+ *
+ * The prime excludes only the ``i == j`` and ``n == 0`` self interaction.
+ * Nonzero periodic images of a particle remain part of the sum.
  */
 template <detail::RealSpaceSummationKernel Kernel, ExecutionPolicy Executor>
 class RealSpacePlan

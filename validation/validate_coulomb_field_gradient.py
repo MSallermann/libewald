@@ -43,7 +43,6 @@ def main() -> None:
         gradient_kernel,
         real_cutoff,
         reciprocal_cutoff,
-        particle_capacity=len(positions),
     )
     values = np.empty(
         (
@@ -68,7 +67,6 @@ def main() -> None:
                 field_kernel,
                 real_cutoff,
                 reciprocal_cutoff,
-                particle_capacity=len(plus),
             )
             values = np.empty(
                 (
@@ -83,7 +81,6 @@ def main() -> None:
                 field_kernel,
                 real_cutoff,
                 reciprocal_cutoff,
-                particle_capacity=len(minus),
             )
             values = np.empty(
                 (

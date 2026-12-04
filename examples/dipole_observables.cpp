@@ -297,27 +297,27 @@ int main()
     const libewald::AllPairsNeighborList neighbors(positions.size());
     libewald::EwaldPlan potential_plan(cell, libewald::CoulombPotentialKernel<>(0.8), cutoffs);
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> potential_workspace(
-        positions.size(), executor.concurrency());
+        potential_plan.reciprocal_vectors().size(), executor);
     MixedFields fields(positions.size());
 
     libewald::EwaldPlan charge_field_plan(cell, libewald::MultipoleKernel<0, 0>(0.8), cutoffs);
     libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 0>> charge_field_workspace(
-        positions.size(), executor.concurrency());
+        charge_field_plan.reciprocal_vectors().size(), executor);
 
     const libewald::EwaldPlan charge_gradient_plan(
         cell, libewald::MultipoleKernel<0, 1>(0.8), cutoffs);
     libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 1>> charge_gradient_workspace(
-        positions.size(), executor.concurrency());
+        charge_gradient_plan.reciprocal_vectors().size(), executor);
     libewald::TensorField<double, 3, 3> charge_field_gradients(positions.size());
 
     libewald::EwaldPlan dipole_field_plan(cell, libewald::MultipoleKernel<1, 0>(0.8), cutoffs);
     libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 0>> dipole_field_workspace(
-        positions.size(), executor.concurrency());
+        dipole_field_plan.reciprocal_vectors().size(), executor);
 
     const libewald::EwaldPlan dipole_gradient_plan(
         cell, libewald::MultipoleKernel<1, 1>(0.8), cutoffs);
     libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 1>> dipole_gradient_workspace(
-        positions.size(), executor.concurrency());
+        dipole_gradient_plan.reciprocal_vectors().size(), executor);
     libewald::TensorField<double, 3, 3> dipole_field_gradients(positions.size());
 
     const auto charge_context = charge_field_zero_mode_context(cell, positions, charges);
@@ -485,20 +485,27 @@ int main()
     libewald::EwaldPlan charge_strain_plan(cell, charge_strain, cutoffs);
     libewald::EwaldPlan dipole_strain_plan(cell, dipole_strain, cutoffs);
     libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::CoulombPotentialKernel<>>>
-        potential_strain_workspace(positions.size(), executor.concurrency());
+        potential_strain_workspace(potential_strain_plan.reciprocal_vectors().size(), executor);
     libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::MultipoleKernel<0, 0>>>
-        charge_strain_workspace(positions.size(), executor.concurrency());
+        charge_strain_workspace(charge_strain_plan.reciprocal_vectors().size(), executor);
     libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::MultipoleKernel<1, 0>>>
-               dipole_strain_workspace(positions.size(), executor.concurrency());
+               dipole_strain_workspace(dipole_strain_plan.reciprocal_vectors().size(), executor);
     const auto direct_evaluate =
         [&](const auto& current_cell, const auto& points, double permittivity)
     {
         potential_plan.update_cell(current_cell);
+        potential_workspace.prepare(potential_plan.reciprocal_vectors().size(), executor);
         charge_field_plan.update_cell(current_cell);
+        charge_field_workspace.prepare(charge_field_plan.reciprocal_vectors().size(), executor);
         dipole_field_plan.update_cell(current_cell);
+        dipole_field_workspace.prepare(dipole_field_plan.reciprocal_vectors().size(), executor);
         potential_strain_plan.update_cell(current_cell);
+        potential_strain_workspace.prepare(potential_strain_plan.reciprocal_vectors().size(),
+                                           executor);
         charge_strain_plan.update_cell(current_cell);
+        charge_strain_workspace.prepare(charge_strain_plan.reciprocal_vectors().size(), executor);
         dipole_strain_plan.update_cell(current_cell);
+        dipole_strain_workspace.prepare(dipole_strain_plan.reciprocal_vectors().size(), executor);
         const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
         const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
         libewald::evaluate_into(potential_plan,

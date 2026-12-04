@@ -50,7 +50,6 @@ def dipole_finite_difference(
         libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0),
         real_space_cutoff,
         reciprocal_space_cutoff,
-        particle_capacity=len(positions),
     )
     fields = np.empty(
         (
@@ -91,7 +90,6 @@ def main() -> None:
         ),
         real_space_cutoff,
         reciprocal_space_cutoff,
-        particle_capacity=len(positions),
     )
     gradients = np.empty(
         (

@@ -69,8 +69,8 @@ class EwaldPlan
      *
      * The kernel, cutoffs, and plan object remain unchanged. Reciprocal vectors
      * and real-space translation candidates are regenerated for the new cell.
-     * Existing workspaces remain valid when their particle and worker
-     * capacities are unchanged.
+     * Call workspace.prepare(reciprocal_vectors().size(), executor) afterward
+     * to ensure the workspace fits any increase in reciprocal-vector count.
      */
     void update_cell(cell_type cell)
     {

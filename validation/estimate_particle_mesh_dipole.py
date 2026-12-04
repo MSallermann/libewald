@@ -120,8 +120,7 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
     )
     cutoffs = (args.real_cutoff, args.reciprocal_cutoff)
     direct_plan = libewald.PreparedEwald(
-        cell, kernel, cutoffs[0], cutoffs[1], particle_capacity=len(positions)
-    )
+        cell, kernel, cutoffs[0], cutoffs[1])
     direct = np.empty(
         (
             len(positions),

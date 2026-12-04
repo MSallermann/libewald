@@ -55,10 +55,10 @@ concept ReciprocalSpaceSummationKernel =
 
 /** @brief Apply a purely real reciprocal operator to a complex structure factor. */
 template <class Kernel, class Operator, TensorArgument Source>
-[[nodiscard]] auto apply_reciprocal_operator(const Kernel&   kernel,
-                                             const Operator& tensor_operator,
-                                             const Source&   structure_real,
-                                             const Source&   structure_imaginary)
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto apply_reciprocal_operator(const Kernel&   kernel,
+                                                                  const Operator& tensor_operator,
+                                                                  const Source&   structure_real,
+                                                                  const Source& structure_imaginary)
 {
     using result_type = typename Kernel::result_type;
     return SplitComplexOperator<result_type>{
@@ -69,10 +69,10 @@ template <class Kernel, class Operator, TensorArgument Source>
 
 /** @brief Apply a split-complex reciprocal operator to a complex structure factor. */
 template <class Kernel, SplitComplexOperatorType Operator, TensorArgument Source>
-[[nodiscard]] auto apply_reciprocal_operator(const Kernel&   kernel,
-                                             const Operator& tensor_operator,
-                                             const Source&   structure_real,
-                                             const Source&   structure_imaginary)
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto apply_reciprocal_operator(const Kernel&   kernel,
+                                                                  const Operator& tensor_operator,
+                                                                  const Source&   structure_real,
+                                                                  const Source& structure_imaginary)
 {
     using operator_type = std::remove_cvref_t<Operator>;
     using result_type   = typename Kernel::result_type;
@@ -100,7 +100,8 @@ template <class Kernel, SplitComplexOperatorType Operator, TensorArgument Source
 
 /// @brief Cartesian dot product used to form reciprocal-space phases.
 template <std::floating_point Real, TensorArgument Position>
-Real reciprocal_phase(const Tensor<Real, 3>& wavevector, const Position& position) noexcept
+LIBEWALD_HOST_DEVICE Real reciprocal_phase(const Tensor<Real, 3>& wavevector,
+                                           const Position&        position) noexcept
 {
     Real phase = 0;
     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -109,150 +110,167 @@ Real reciprocal_phase(const Tensor<Real, 3>& wavevector, const Position& positio
     }
     return phase;
 }
-}  // namespace detail
 
-/**
- * @brief Evaluate the nonzero reciprocal-space Ewald contribution at every particle.
- * @tparam Kernel Analytical Ewald kernel with a real or split-complex reciprocal operator.
- * @tparam PositionField Owning field or field view matching the kernel coordinate type.
- * @tparam SourceField Owning field or field view matching the kernel source type.
- * @param cell Periodic simulation cell.
- * @param kernel Analytical kernel containing the Ewald splitting parameters.
- * @param positions Tensor field of Cartesian particle positions.
- * @param sources Tensor field of source values carried by the particles.
- * @param cutoff Positive finite spherical reciprocal-space cutoff.
- * @return Owning tensor field containing one accumulated result per particle.
- * @throws std::invalid_argument If the position and source counts differ or the
- * cutoff is not positive and finite.
- * @throws std::overflow_error If the reciprocal-vector search bounds cannot be
- * represented internally.
- *
- * For each nonzero reciprocal lattice vector, the function stores the real and
- * imaginary parts of the structure factor in separate real tensors:
- *
- * @f[
- *   S(\mathbf k) = \sum_j s_j e^{-i\mathbf k\cdot\mathbf r_j}
- *     = S_\mathrm{real}(\mathbf k) + i S_\mathrm{imag}(\mathbf k),
- * @f]
- *
- * where
- *
- * @f[
- *   S_\mathrm{real}(\mathbf k) =
- *     \sum_j s_j\cos(\mathbf k\cdot\mathbf r_j),\qquad
- *   S_\mathrm{imag}(\mathbf k) =
- *     -\sum_j s_j\sin(\mathbf k\cdot\mathbf r_j).
- * @f]
- *
- * Write the reciprocal operator as
- *
- * @f[
- *   \widetilde T_\mathrm{lr}(\mathbf k) = A(\mathbf k) + iB(\mathbf k).
- * @f]
- *
- * Applying it to the structure factor gives real and imaginary mode values
- *
- * @f[
- *   M_\mathrm{real} = A:S_\mathrm{real} - B:S_\mathrm{imag},\qquad
- *   M_\mathrm{imag} = A:S_\mathrm{imag} + B:S_\mathrm{real}.
- * @f]
- *
- * The returned field is the real part of the conventional complex expression
- *
- * @f[
- *   y_i^{\mathrm{reciprocal}}
- *   = \frac{1}{V}\operatorname{Re}\!\left[
- *       \sum_{\mathbf k\ne 0} e^{i\mathbf k\cdot\mathbf r_i}
- *       \widetilde T_\mathrm{lr}(\mathbf k) : S(\mathbf k)
- *     \right]
- *   = \frac{1}{V}\sum_{\mathbf k\ne 0}
- *       \left[M_\mathrm{real}(\mathbf k)\cos(\mathbf k\cdot\mathbf r_i)
- *       - M_\mathrm{imag}(\mathbf k)\sin(\mathbf k\cdot\mathbf r_i)\right].
- * @f]
- *
- * The split real representation avoids complex storage in the summation loop.
- * The reciprocal-vector generator supplies both members of every ``+k`` and
- * ``-k`` pair. The zero mode and self correction are separate contributions
- * and are not applied here. A finite zero mode still belongs in the complete
- * Ewald sum and is evaluated through ``zero_mode``.
- */
-template <detail::ReciprocalSpaceSummationKernel Kernel,
-          detail::TensorFieldArgument            PositionField,
-          detail::TensorFieldArgument            SourceField>
-    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
-             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto reciprocal_space_sum(const PeriodicCell<detail::kernel_scalar_t<Kernel>>& cell,
-                                        const Kernel&                                        kernel,
-                                        const PositionField&            positions,
-                                        const SourceField&              sources,
-                                        detail::kernel_scalar_t<Kernel> cutoff)
-    -> detail::field_for_tensor_t<typename Kernel::result_type>
+// A source reduction produces one complex structure factor per wavevector.
+// Finish decides whether to store it for several channels or immediately apply
+// one kernel. The executor owns the per-worker/per-lane accumulator storage.
+template <class Source, class Positions, class Sources, class Finish>
+struct StructureFactorReduction
 {
-    detail::validate_cutoff(cutoff);
-    if (positions.size() != sources.size())
+    using Real       = typename Source::value_type;
+    using value_type = Tensor<Real, 2, Source::size>;
+    const Tensor<Real, 3>* wavevectors;
+    Positions              positions;
+    Sources                sources;
+    Finish                 finish;
+
+    LIBEWALD_HOST_DEVICE void accumulate(std::size_t mode,
+                                         std::size_t particle,
+                                         value_type& value) const
     {
-        throw std::invalid_argument("Position and source counts must match");
-    }
-
-    using scalar_type = detail::kernel_scalar_t<Kernel>;
-    using source_type = typename Kernel::source_type;
-    using result_type = typename Kernel::result_type;
-    detail::field_for_tensor_t<result_type> results(positions.size());
-    if (positions.empty())
-    {
-        return results;
-    }
-
-    // Field views may be strided, so map logical source components to their
-    // storage offsets once and reuse the mapping for every particle.
-    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(sources[0]);
-    std::vector<scalar_type> cosine_phases(positions.size());
-    std::vector<scalar_type> sine_phases(positions.size());
-    const scalar_type        inverse_volume = scalar_type{1} / cell.volume();
-
-    for (const auto& wavevector : reciprocal_space_vectors(cell, cutoff))
-    {
-        source_type structure_real;
-        source_type structure_imag;
-
-        // Cache phases because each value is used once for the structure
-        // factor and once again when evaluating its particle's result.
-        for (std::size_t particle = 0; particle < positions.size(); ++particle)
+        const Real phase  = reciprocal_phase(wavevectors[mode], positions[particle]);
+        const Real cosine = std::cos(phase), sine = std::sin(phase);
+        const auto source  = sources[particle];
+        const auto offsets = logical_offsets<0, Source::rank>(source);
+        for (std::size_t c = 0; c < Source::size; ++c)
         {
-            const scalar_type phase = detail::reciprocal_phase(wavevector, positions[particle]);
-            cosine_phases[particle] = std::cos(phase);
-            sine_phases[particle]   = std::sin(phase);
-
-            const auto source = sources[particle];
-            for (std::size_t component = 0; component < source_type::size; ++component)
-            {
-                const auto source_value = source.data()[source_offsets[component]];
-                structure_real.data()[component] += source_value * cosine_phases[particle];
-                structure_imag.data()[component] -= source_value * sine_phases[particle];
-            }
-        }
-
-        const auto tensor_operator = kernel.reciprocal_space(wavevector);
-        const auto mode            = detail::apply_reciprocal_operator(
-            kernel, tensor_operator, structure_real, structure_imag);
-        for (std::size_t target = 0; target < positions.size(); ++target)
-        {
-            auto target_result = results[target];
-            for (std::size_t component = 0; component < result_type::size; ++component)
-            {
-                target_result.data()[component] +=
-                    inverse_volume * (mode.real.data()[component] * cosine_phases[target] -
-                                      mode.imaginary.data()[component] * sine_phases[target]);
-            }
+            value(0, c) += source.data()[offsets[c]] * cosine;
+            value(1, c) -= source.data()[offsets[c]] * sine;
         }
     }
-    return results;
+    LIBEWALD_HOST_DEVICE void store(std::size_t mode, const value_type& value) const
+    {
+        Source real, imaginary;
+        for (std::size_t c = 0; c < Source::size; ++c)
+        {
+            real.data()[c]      = value(0, c);
+            imaginary.data()[c] = value(1, c);
+        }
+        finish(mode, real, imaginary);
+    }
+};
+
+template <class Kernel, class Executor>
+struct StoreReciprocalMode
+{
+    typename ExecutionStorage<Executor>::template Capture<Kernel> kernel;
+    const typename Kernel::coordinate_type*                       wavevectors;
+    SplitComplexOperator<typename Kernel::result_type>*           modes;
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t                         mode,
+                                         const typename Kernel::source_type& real,
+                                         const typename Kernel::source_type& imaginary) const
+    {
+        modes[mode] = apply_reciprocal_operator(
+            kernel, kernel.reciprocal_space(wavevectors[mode]), real, imaginary);
+    }
+};
+
+template <class Source>
+struct StoreStructureFactor
+{
+    SplitComplexOperator<Source>* factors;
+    LIBEWALD_HOST_DEVICE void     operator()(std::size_t   mode,
+                                             const Source& real,
+                                             const Source& imaginary) const
+    {
+        factors[mode] = {real, imaginary};
+    }
+};
+
+template <class Kernel, class Executor>
+struct ApplyStructureFactor
+{
+    const SplitComplexOperator<typename Kernel::source_type>* factors;
+    StoreReciprocalMode<Kernel, Executor>                     finish;
+    LIBEWALD_HOST_DEVICE void                                 operator()(std::size_t mode) const
+    {
+        finish(mode, factors[mode].real, factors[mode].imaginary);
+    }
+};
+
+template <class Result>
+LIBEWALD_HOST_DEVICE void add_reciprocal_mode(const SplitComplexOperator<Result>& mode,
+                                              typename Result::value_type         cosine,
+                                              typename Result::value_type         sine,
+                                              typename Result::value_type*        value)
+{
+    for (std::size_t c = 0; c < Result::size; ++c)
+        value[c] += mode.real.data()[c] * cosine - mode.imaginary.data()[c] * sine;
 }
 
-}  // namespace libewald
-
-namespace libewald
+template <class Result, bool Add, class View>
+LIBEWALD_HOST_DEVICE void store_reciprocal_projection(View                               result,
+                                                      const typename Result::value_type* value,
+                                                      typename Result::value_type inverse_volume)
 {
+    const auto offsets = logical_offsets<0, Result::rank>(result);
+    for (std::size_t c = 0; c < Result::size; ++c)
+    {
+        if constexpr (Add)
+            result.data()[offsets[c]] += inverse_volume * value[c];
+        else
+            result.data()[offsets[c]] = inverse_volume * value[c];
+    }
+}
+
+// Each output row owns its complete field. There are no particle fields indexed
+// by a worker ID, no scatter atomics, and no global reduction of worker slices.
+template <class Result, class Positions, class Results, bool Add>
+struct ReciprocalProjection
+{
+    using value_type = Result;
+    using Real       = typename Result::value_type;
+    const Tensor<Real, 3>*              wavevectors;
+    const SplitComplexOperator<Result>* modes;
+    Positions                           positions;
+    Results                             results;
+    Real                                inverse_volume;
+
+    LIBEWALD_HOST_DEVICE void accumulate(std::size_t target,
+                                         std::size_t mode,
+                                         value_type& value) const
+    {
+        const Real phase  = reciprocal_phase(wavevectors[mode], positions[target]);
+        const Real cosine = std::cos(phase), sine = std::sin(phase);
+        add_reciprocal_mode(modes[mode], cosine, sine, value.data());
+    }
+    LIBEWALD_HOST_DEVICE void store(std::size_t target, const value_type& value) const
+    {
+        store_reciprocal_projection<Result, Add>(results[target], value.data(), inverse_volume);
+    }
+};
+
+template <bool Add,
+          class Kernel,
+          class Positions,
+          class Sources,
+          class Results,
+          SumExecutionPolicy Executor>
+void evaluate_reciprocal(const Kernel&                                       kernel,
+                         const typename Kernel::coordinate_type*             wavevectors,
+                         std::size_t                                         mode_count,
+                         Positions                                           positions,
+                         Sources                                             sources,
+                         Results                                             results,
+                         SplitComplexOperator<typename Kernel::result_type>* modes,
+                         kernel_scalar_t<Kernel>                             inverse_volume,
+                         const Executor&                                     executor)
+{
+    if (positions.empty()) return;
+    using Finish = StoreReciprocalMode<Kernel, Executor>;
+    executor.reduce_sum(
+        mode_count,
+        positions.size(),
+        StructureFactorReduction<typename Kernel::source_type, Positions, Sources, Finish>{
+            wavevectors, positions, sources, Finish{kernel, wavevectors, modes}});
+    executor.reduce_sum(positions.size(),
+                        mode_count,
+                        ReciprocalProjection<typename Kernel::result_type, Positions, Results, Add>{
+                            wavevectors, modes, positions, results, inverse_volume});
+}
+
+}  // namespace detail
+
 /**
  * @brief Prepared reciprocal operators for several related field channels.
  *
@@ -328,110 +346,122 @@ using ReciprocalFieldViews =
     std::tuple<detail::field_view_for_tensor_t<typename Kernels::result_type>...>;
 
 /**
- * @brief Reusable scratch storage for a multi-channel reciprocal evaluation.
- * @tparam Kernels Reciprocal field kernels in the associated plan.
+ * @brief Shared structure factors and per-channel reciprocal-mode storage.
  *
- * The phase arrays are private to each worker, avoiding synchronization while
- * allowing the structure factor and target evaluation to reuse the same phase
- * values. Each channel also owns worker-local partial result fields.
+ * Capacity counts reciprocal vectors. Storage is independent of particle count
+ * and CPU worker count; shared reduction tasks own their local accumulators.
  */
 template <detail::ReciprocalSpaceSummationKernel... Kernels>
     requires(sizeof...(Kernels) > 1)
 class ReciprocalFieldWorkspace
 {
-    using workspace_tuple = std::tuple<EwaldWorkspace<Kernels>...>;
-    using first_kernel    = std::tuple_element_t<0, std::tuple<Kernels...>>;
+    using first_kernel = std::tuple_element_t<0, std::tuple<Kernels...>>;
 
    public:
-    /// @brief Scalar precision common to the field channels.
-    using scalar_type = detail::kernel_scalar_t<std::tuple_element_t<0, std::tuple<Kernels...>>>;
-    /// @brief Common source tensor type accepted by every channel.
+    /// @brief Common source tensor of the field channels.
     using source_type = typename first_kernel::source_type;
-
-    /** @brief Prepare storage for the supplied particle and worker capacities. */
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-    ReciprocalFieldWorkspace(std::size_t particle_capacity, std::size_t worker_capacity)
-        : partials_(EwaldWorkspace<Kernels>(particle_capacity, worker_capacity)...),
-          cosine_phases_(phase_storage_size(particle_capacity, worker_capacity)),
-          sine_phases_(phase_storage_size(particle_capacity, worker_capacity)),
-          particle_capacity_(particle_capacity),
-          worker_capacity_(worker_capacity)
+    /** @brief Prepare shared factors and each channel's modes. */
+    template <HostExecutionPolicy Executor>
+    ReciprocalFieldWorkspace(std::size_t mode_capacity, const Executor& executor)
     {
-        if (worker_capacity == 0)
-        {
-            throw std::invalid_argument("Reciprocal field workspace requires a worker");
-        }
+        prepare(mode_capacity, executor);
     }
-
+    /// @brief Grow shared factors and channel modes after changing the cell.
+    template <HostExecutionPolicy Executor>
+    void prepare(std::size_t mode_capacity, const Executor& executor)
+    {
+        std::apply([&](auto&... workspace) { (workspace.prepare(mode_capacity, executor), ...); },
+                   modes_);
+        if (mode_capacity > factors_.size()) factors_.resize(mode_capacity);
+    }
     /// @brief Return whether an evaluation fits without allocation.
-    [[nodiscard]] bool supports(std::size_t particle_count, std::size_t worker_count) const noexcept
+    [[nodiscard]] bool supports(std::size_t mode_count) const noexcept
     {
-        return particle_count <= particle_capacity_ && worker_count <= worker_capacity_ &&
-               std::apply([particle_count, worker_count](const auto&... workspace)
-                          { return (workspace.supports(particle_count, worker_count) && ...); },
-                          partials_);
+        return mode_count <= factors_.size() &&
+               std::apply([mode_count](const auto&... workspace)
+                          { return (workspace.supports(mode_count) && ...); },
+                          modes_);
     }
-
-    /// @brief Borrow one channel's worker-local partial-result workspace.
+    /// @brief Borrow shared split-complex structure factors.
+    [[nodiscard]] auto* factors() noexcept { return factors_.data(); }
+    /// @brief Borrow the mode workspace for one output channel.
     template <std::size_t Index>
-    [[nodiscard]] auto& partial_workspace() noexcept
+    [[nodiscard]] auto& mode_workspace() noexcept
     {
-        return std::get<Index>(partials_);
-    }
-
-    /// @brief Store one worker's cached phase for one particle.
-    [[nodiscard]] scalar_type& cosine_phase(std::size_t worker, std::size_t particle) noexcept
-    {
-        return cosine_phases_[worker * particle_capacity_ + particle];
-    }
-    /// @brief Store one worker's cached phase for one particle.
-    [[nodiscard]] scalar_type& sine_phase(std::size_t worker, std::size_t particle) noexcept
-    {
-        return sine_phases_[worker * particle_capacity_ + particle];
-    }
-    /// @brief Read one worker's cached cosine phase.
-    [[nodiscard]] scalar_type cosine_phase(std::size_t worker, std::size_t particle) const noexcept
-    {
-        return cosine_phases_[worker * particle_capacity_ + particle];
-    }
-    /// @brief Read one worker's cached sine phase.
-    [[nodiscard]] scalar_type sine_phase(std::size_t worker, std::size_t particle) const noexcept
-    {
-        return sine_phases_[worker * particle_capacity_ + particle];
+        return std::get<Index>(modes_);
     }
 
    private:
-    [[nodiscard]] static std::size_t phase_storage_size(std::size_t particle_capacity,
-                                                        std::size_t worker_capacity)
-    {
-        if (particle_capacity != 0 &&
-            worker_capacity > std::numeric_limits<std::size_t>::max() / particle_capacity)
-        {
-            throw std::length_error("Reciprocal phase storage exceeds size_t");
-        }
-        return particle_capacity * worker_capacity;
-    }
-
-    workspace_tuple          partials_;
-    std::vector<scalar_type> cosine_phases_;
-    std::vector<scalar_type> sine_phases_;
-    std::size_t              particle_capacity_ = 0;
-    std::size_t              worker_capacity_   = 0;
+    std::vector<SplitComplexOperator<source_type>> factors_;
+    std::tuple<EwaldWorkspace<Kernels>...>         modes_;
 };
 
+namespace detail
+{
+// The host multi-channel path reduces all output components together so each
+// particle/mode phase is evaluated once, without an N-by-K phase cache.
+template <class Positions, class... Kernels>
+struct MultiReciprocalProjection
+{
+    using Real       = kernel_scalar_t<std::tuple_element_t<0, std::tuple<Kernels...>>>;
+    using value_type = Tensor<Real, (Kernels::result_type::size + ...)>;
+    const Tensor<Real, 3>*                                                    wavevectors;
+    std::tuple<const SplitComplexOperator<typename Kernels::result_type>*...> modes;
+    Positions                                                                 positions;
+    ReciprocalFieldViews<Kernels...>                                          results;
+    Real                                                                      inverse_volume;
+
+    void accumulate(std::size_t target, std::size_t mode, value_type& value) const
+    {
+        const Real  phase  = reciprocal_phase(wavevectors[mode], positions[target]);
+        const Real  cosine = std::cos(phase), sine = std::sin(phase);
+        std::size_t offset = 0;
+        std::apply(
+            [&](const auto*... channel_modes)
+            {
+                (
+                    [&]
+                    {
+                        add_reciprocal_mode(
+                            channel_modes[mode], cosine, sine, value.data() + offset);
+                        offset += Kernels::result_type::size;
+                    }(),
+                    ...);
+            },
+            modes);
+    }
+    void store(std::size_t target, const value_type& value) const
+    {
+        std::size_t offset = 0;
+        std::apply(
+            [&](auto... channel_results)
+            {
+                (
+                    [&]
+                    {
+                        store_reciprocal_projection<typename Kernels::result_type, true>(
+                            channel_results[target], value.data() + offset, inverse_volume);
+                        offset += Kernels::result_type::size;
+                    }(),
+                    ...);
+            },
+            results);
+    }
+};
+}  // namespace detail
+
 /**
- * @brief Evaluate several reciprocal field channels while sharing Fourier work.
+ * @brief Add several reciprocal field channels, sharing the source reduction.
  *
- * The source structure factor and particle phases are computed once per mode.
- * Each channel then applies its own reciprocal operator to the shared structure
- * factor. The function performs no allocation when the workspace is prepared
- * for the requested particle and worker counts.
+ * Structure factors are computed once per wavevector. Each channel applies its
+ * operator and projects its modes using the same reduction tasks as the single
+ * channel CPU/CUDA path. The prepared workspace performs no per-call allocation.
  */
 template <detail::ReciprocalSpaceSummationKernel... Kernels,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
           HostExecutionPolicy         Executor>
-    requires(sizeof...(Kernels) > 1 &&
+    requires(sizeof...(Kernels) > 1 && SumExecutionPolicy<Executor> &&
              detail::field_matches_tensor<
                  PositionField,
                  typename std::tuple_element_t<0, std::tuple<Kernels...>>::coordinate_type>() &&
@@ -445,152 +475,48 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
                                ReciprocalFieldWorkspace<Kernels...>&  workspace,
                                const Executor&                        executor)
 {
-    using scalar_type = detail::kernel_scalar_t<std::tuple_element_t<0, std::tuple<Kernels...>>>;
-    const std::size_t particle_count = positions.size();
-    if (sources.size() != particle_count)
-    {
-        throw std::invalid_argument("Position and source counts must match");
-    }
-    const std::size_t worker_count = executor.concurrency();
-    if (!workspace.supports(particle_count, worker_count))
-    {
-        throw std::invalid_argument("Reciprocal field workspace is too small");
-    }
-    const bool result_counts_match = [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        return ((std::get<Index>(results).size() == particle_count) && ...);
-    }(std::index_sequence_for<Kernels...>{});
-    if (!result_counts_match)
-    {
+    using first_kernel = std::tuple_element_t<0, std::tuple<Kernels...>>;
+    using source_type  = typename first_kernel::source_type;
+    using Real         = detail::kernel_scalar_t<first_kernel>;
+    const auto count   = positions.size();
+    if (sources.size() != count ||
+        !std::apply([count](const auto&... r) { return ((r.size() == count) && ...); }, results))
         throw std::invalid_argument("Position, source, and result counts must match");
-    }
-    if (particle_count == 0)
+    const auto modes = plan.reciprocal_vectors().size();
+    if (!workspace.supports(modes))
+        throw std::invalid_argument("Reciprocal field workspace has insufficient mode capacity");
+    if (count == 0) return;
+    const auto  p       = detail::borrow_field(positions);
+    const auto  s       = detail::borrow_field(sources);
+    const auto* vectors = plan.reciprocal_vectors().data();
+    using Finish        = detail::StoreStructureFactor<source_type>;
+    executor.reduce_sum(
+        modes,
+        count,
+        detail::StructureFactorReduction<source_type, decltype(p), decltype(s), Finish>{
+            vectors, p, s, Finish{workspace.factors()}});
+    [&]<std::size_t... I>(std::index_sequence<I...>)
     {
-        return;
-    }
-
-    using source_type = typename std::tuple_element_t<0, std::tuple<Kernels...>>::source_type;
-    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(sources[0]);
-    const auto result_offsets = [&]<std::size_t... Index>(std::index_sequence<Index...>)
-    {
-        return std::tuple{
-            detail::logical_offsets<0, Kernels::result_type::rank>(std::get<Index>(results)[0])...};
+        (
+            [&]
+            {
+                using Kernel = std::tuple_element_t<I, std::tuple<Kernels...>>;
+                auto* values = workspace.template mode_workspace<I>().modes();
+                executor.for_each(
+                    modes,
+                    detail::ApplyStructureFactor<Kernel, Executor>{
+                        workspace.factors(), {plan.template kernel<I>(), vectors, values}});
+            }(),
+            ...);
     }(std::index_sequence_for<Kernels...>{});
-    const auto partial_offsets = [&]<std::size_t... Index>(std::index_sequence<Index...>)
+    const auto values = [&]<std::size_t... I>(std::index_sequence<I...>)
     {
-        return std::tuple{detail::logical_offsets<0, Kernels::result_type::rank>(
-            workspace.template partial_workspace<Index>().partial_result(0, 0))...};
+        return std::tuple<const SplitComplexOperator<typename Kernels::result_type>*...>{
+            workspace.template mode_workspace<I>().modes()...};
     }(std::index_sequence_for<Kernels...>{});
-
-    // Clear every channel's worker-local accumulation fields.
-    executor.for_each_worker(
-        worker_count * particle_count,
-        [&](std::size_t index, std::size_t worker)
-        {
-            static_cast<void>(worker);
-            const std::size_t partial_worker = index / particle_count;
-            const std::size_t particle       = index % particle_count;
-            [&]<std::size_t... Index>(std::index_sequence<Index...>)
-            {
-                (
-                    [&]
-                    {
-                        auto partial = workspace.template partial_workspace<Index>().partial_result(
-                            partial_worker, particle);
-                        for (std::size_t component = 0; component < Kernels::result_type::size;
-                             ++component)
-                        {
-                            partial.data()[std::get<Index>(partial_offsets)[component]] = 0.0;
-                        }
-                    }(),
-                    ...);
-            }(std::index_sequence_for<Kernels...>{});
-        });
-
-    const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
-    executor.for_each_worker(
-        plan.reciprocal_vectors().size(),
-        [&](std::size_t wavevector_index, std::size_t worker)
-        {
-            const auto& wavevector = plan.reciprocal_vectors()[wavevector_index];
-            source_type structure_real;
-            source_type structure_imaginary;
-
-            for (std::size_t particle = 0; particle < particle_count; ++particle)
-            {
-                const scalar_type phase = detail::reciprocal_phase(wavevector, positions[particle]);
-                const scalar_type cosine_phase           = std::cos(phase);
-                const scalar_type sine_phase             = std::sin(phase);
-                workspace.cosine_phase(worker, particle) = cosine_phase;
-                workspace.sine_phase(worker, particle)   = sine_phase;
-                const auto source                        = sources[particle];
-                for (std::size_t component = 0; component < source_type::size; ++component)
-                {
-                    const scalar_type source_value = source.data()[source_offsets[component]];
-                    structure_real.data()[component] += source_value * cosine_phase;
-                    structure_imaginary.data()[component] -= source_value * sine_phase;
-                }
-            }
-
-            [&]<std::size_t... Index>(std::index_sequence<Index...>)
-            {
-                (
-                    [&]
-                    {
-                        const auto mode = detail::apply_reciprocal_operator(
-                            plan.template kernel<Index>(),
-                            plan.template kernel<Index>().reciprocal_space(wavevector),
-                            structure_real,
-                            structure_imaginary);
-                        for (std::size_t target = 0; target < particle_count; ++target)
-                        {
-                            auto partial =
-                                workspace.template partial_workspace<Index>().partial_result(
-                                    worker, target);
-                            const scalar_type cosine_phase = workspace.cosine_phase(worker, target);
-                            const scalar_type sine_phase   = workspace.sine_phase(worker, target);
-                            for (std::size_t component = 0; component < Kernels::result_type::size;
-                                 ++component)
-                            {
-                                partial.data()[std::get<Index>(partial_offsets)[component]] +=
-                                    inverse_volume *
-                                    (mode.real.data()[component] * cosine_phase -
-                                     mode.imaginary.data()[component] * sine_phase);
-                            }
-                        }
-                    }(),
-                    ...);
-            }(std::index_sequence_for<Kernels...>{});
-        });
-
-    executor.for_each_worker(
-        particle_count,
-        [&](std::size_t particle, std::size_t worker)
-        {
-            static_cast<void>(worker);
-            [&]<std::size_t... Index>(std::index_sequence<Index...>)
-            {
-                (
-                    [&]
-                    {
-                        auto result = std::get<Index>(results)[particle];
-                        for (std::size_t partial_worker = 0; partial_worker < worker_count;
-                             ++partial_worker)
-                        {
-                            const auto partial =
-                                workspace.template partial_workspace<Index>().partial_result(
-                                    partial_worker, particle);
-                            for (std::size_t component = 0; component < Kernels::result_type::size;
-                                 ++component)
-                            {
-                                result.data()[std::get<Index>(result_offsets)[component]] +=
-                                    partial.data()[std::get<Index>(partial_offsets)[component]];
-                            }
-                        }
-                    }(),
-                    ...);
-            }(std::index_sequence_for<Kernels...>{});
-        });
+    executor.reduce_sum(count,
+                        modes,
+                        detail::MultiReciprocalProjection<decltype(p), Kernels...>{
+                            vectors, values, p, results, Real{1} / plan.cell().volume()});
 }
-
 }  // namespace libewald

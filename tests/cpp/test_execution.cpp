@@ -89,7 +89,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
 
     const libewald::SerialExecutor                               serial;
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> serial_workspace(
-        positions.size(), serial.concurrency());
+        plan.reciprocal_vectors().size(), serial);
     libewald::TensorField<double> serial_result(positions.size());
     libewald::evaluate_into(plan,
                             positions,
@@ -102,7 +102,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
 
     const libewald::OpenMPExecutor                               parallel(2);
     libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> parallel_workspace(
-        positions.size(), parallel.concurrency());
+        plan.reciprocal_vectors().size(), parallel);
     libewald::TensorField<double> parallel_result(positions.size());
     libewald::evaluate_into(plan,
                             positions,
@@ -119,7 +119,7 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                 Catch::Approx(serial_result(particle)).epsilon(2.0e-13));
     }
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> small_workspace(1, 1);
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> small_workspace(0, parallel);
     REQUIRE_THROWS_AS(libewald::evaluate_into(plan,
                                               positions,
                                               charges,
@@ -129,4 +129,13 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
                                               all_pairs,
                                               parallel),
                       std::invalid_argument);
+}
+
+#include "../common/reduction_workflow.hpp"
+
+TEST_CASE("Host reductions and prepared reciprocal sums share the execution contract",
+          "[execution][reciprocal]")
+{
+    reduction_tests::check(libewald::SerialExecutor{});
+    reduction_tests::check(libewald::OpenMPExecutor{2});
 }

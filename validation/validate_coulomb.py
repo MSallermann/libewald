@@ -72,7 +72,6 @@ def main() -> None:
         libewald.CoulombPotentialKernel(alpha),
         6.0,
         8.0,
-        particle_capacity=len(positions),
     )
     coulomb = np.empty((len(positions),))
     coulomb_plan.evaluate(positions, charges, coulomb)

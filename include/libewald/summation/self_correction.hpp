@@ -71,11 +71,10 @@ void self_correction_into(const Kernel&                                         
     const auto self_operator  = kernel.self();
     const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
 
-    executor.for_each_worker(
+    executor.for_each(
         sources.size(),
-        [&](std::size_t particle, std::size_t worker)
+        [&](std::size_t particle)
         {
-            static_cast<void>(worker);
             const auto self_interaction =
                 detail::contract_with_kernel(kernel, self_operator, sources[particle]);
             auto correction = results[particle];

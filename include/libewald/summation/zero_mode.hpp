@@ -44,7 +44,7 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  * apply a regularization or boundary convention. A vanishing Fourier transform
  * at the origin gives a zero contribution.
  *
- * This contribution is separate from ``reciprocal_space_sum``, which includes
+ * This contribution is separate from ``ReciprocalSpacePlan``, which includes
  * only nonzero reciprocal lattice vectors. This mechanical separation does not
  * imply that the zero mode is omitted from the complete Ewald sum.
  */
@@ -64,11 +64,10 @@ void zero_mode_into(const Kernel&                                               
     const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
     const auto value_offsets  = detail::logical_offsets<0, result_type::rank>(value);
 
-    executor.for_each_worker(
+    executor.for_each(
         results.size(),
-        [&](std::size_t particle, std::size_t worker)
+        [&](std::size_t particle)
         {
-            static_cast<void>(worker);
             auto result = results[particle];
             for (std::size_t component = 0; component < result_type::size; ++component)
             {

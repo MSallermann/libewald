@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "../common/reciprocal_reference.hpp"
 #include "evaluate_reference.hpp"
 
 namespace
@@ -71,8 +72,9 @@ TEST_CASE("Particle mesh applies the trilinear reciprocal correction", "[particl
                                           },
                                           libewald::FftwBackend<>{});
 
-    const auto   mesh   = test_support::mesh_reciprocal(plan, positions, charges);
-    const auto   direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
+    const auto mesh = test_support::mesh_reciprocal(plan, positions, charges);
+    const auto direct =
+        test_support::reciprocal_reference(cell, kernel, positions, charges, cutoff);
     const double window = libewald::TrilinearMeshInterpolation<>{}.fourier_window(
         {.x = 1, .y = 0, .z = 0}, plan.parameters().grid);
     const double correction = 1.0 / (window * window);
@@ -119,7 +121,7 @@ TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh
     libewald::particle_mesh_reciprocal_sum_into(
         plan, positions, charges, mesh.view(), workspace, libewald::SerialExecutor{});
     const auto direct =
-        libewald::reciprocal_space_sum(updated_cell, kernel, positions, charges, cutoff);
+        test_support::reciprocal_reference(updated_cell, kernel, positions, charges, cutoff);
     REQUIRE(plan.cell().volume() == Catch::Approx(updated_cell.volume()));
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
@@ -149,8 +151,9 @@ TEST_CASE("Particle mesh accepts an independently replaceable interpolation poli
                                           libewald::FftwBackend<>{},
                                           UnitWindowTrilinearInterpolation{});
 
-    const auto mesh   = test_support::mesh_reciprocal(plan, positions, charges);
-    const auto direct = libewald::reciprocal_space_sum(cell, kernel, positions, charges, cutoff);
+    const auto mesh = test_support::mesh_reciprocal(plan, positions, charges);
+    const auto direct =
+        test_support::reciprocal_reference(cell, kernel, positions, charges, cutoff);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         for (std::size_t row = 0; row < 3; ++row)

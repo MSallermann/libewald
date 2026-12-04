@@ -8,6 +8,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "../common/reciprocal_reference.hpp"
+
 namespace
 {
 using namespace libewald;
@@ -79,8 +81,8 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         const EwaldCutoffs<Real> cutoffs{Real{3.25}, Real{2.25}};
         EwaldPlan                plan(cell, kernel, cutoffs);
         EwaldPlan                strain_plan(cell, strain, cutoffs);
-        EwaldWorkspace<Kernel>   workspace(3, executor.concurrency());
-        EwaldWorkspace<Strain>   strain_workspace(3, executor.concurrency());
+        EwaldWorkspace<Kernel>   workspace(plan.reciprocal_vectors().size(), executor);
+        EwaldWorkspace<Strain> strain_workspace(strain_plan.reciprocal_vectors().size(), executor);
         evaluate_into(
             plan, positions, sources, field.view(), context, workspace, neighbors, executor);
         // Reuse storage and rebuild cached geometry without changing precision.
@@ -283,8 +285,11 @@ TEMPLATE_TEST_CASE("Shared reciprocal phases retain the kernel precision",
     const Gradient               gradient(Real{0.75});
     const StrainDerivativeKernel strain(kernel);
     ReciprocalFieldPlan          plan(cell, Real{2.25}, kernel, gradient, strain);
-    ReciprocalFieldWorkspace<Kernel, Gradient, StrainDerivativeKernel<Kernel>> workspace(2, 2);
-    static_assert(std::same_as<decltype(workspace.cosine_phase(0, 0)), Real&>);
+    ReciprocalFieldWorkspace<Kernel, Gradient, StrainDerivativeKernel<Kernel>> workspace(
+        plan.reciprocal_vectors().size(), OpenMPExecutor{2});
+    static_assert(std::same_as<
+                  typename std::remove_cvref_t<decltype(workspace.factors()[0].real)>::value_type,
+                  Real>);
     TensorField<Real, 3> positions(2), sources(2), field(2);
     positions(0, 0) = Real{-0.25};
     positions(1, 1) = Real{1.25};
@@ -305,7 +310,10 @@ TEMPLATE_TEST_CASE("Shared reciprocal phases retain the kernel precision",
             for (std::size_t c = 0; c < Field::tensor_size; ++c)
                 REQUIRE(actual[i].data()[c] == Catch::Approx(expected[i].data()[c]).margin(1.e-6));
     };
-    compare(field, reciprocal_space_sum(cell, kernel, positions, sources, Real{2.25}));
-    compare(spatial, reciprocal_space_sum(cell, gradient, positions, sources, Real{2.25}));
-    compare(response, reciprocal_space_sum(cell, strain, positions, sources, Real{2.25}));
+    compare(field,
+            test_support::reciprocal_reference(cell, kernel, positions, sources, Real{2.25}));
+    compare(spatial,
+            test_support::reciprocal_reference(cell, gradient, positions, sources, Real{2.25}));
+    compare(response,
+            test_support::reciprocal_reference(cell, strain, positions, sources, Real{2.25}));
 }

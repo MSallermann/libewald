@@ -41,7 +41,6 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
         libewald.CoulombPotentialKernel(0.7),
         2.0,
         1.01,
-        particle_capacity=len(positions),
     )
     reference = np.empty((len(positions),))
     reference_plan.evaluate(positions, charges, reference)
@@ -50,7 +49,6 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
         libewald.CoulombPotentialKernel(0.7),
         2.0,
         1.01,
-        particle_capacity=len(positions),
     )
     filtered = np.empty((len(positions),))
     filtered_plan.evaluate(positions, charges, filtered, neighbor_list=neighbors)
@@ -73,18 +71,27 @@ def test_prepared_ewald_reuses_caller_owned_output():
         kernel,
         real_space_cutoff=2.0,
         reciprocal_space_cutoff=1.01,
-        particle_capacity=2,
         threads=2,
     )
 
     evaluator.evaluate(positions, charges, output)
-    reference_plan = libewald.PreparedEwald(
-        cell, kernel, 2.0, 1.01, particle_capacity=len(positions)
-    )
+    reference_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
     reference = np.empty((len(positions),))
     reference_plan.evaluate(positions, charges, reference)
     np.testing.assert_allclose(output, reference)
     assert np.isnan(output_storage[:, 1]).all()
+
+    # Particle counts no longer size direct scratch; cell changes can add modes.
+    positions = np.vstack([positions, [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]])
+    charges = np.array([1.0, -1.0, 0.5, -0.5])
+    updated_cell = libewald.PeriodicCell(np.eye(3) * (4.0 * np.pi))
+    evaluator.update_cell(updated_cell)
+    output = np.empty(4)
+    evaluator.evaluate(positions, charges, output)
+    fresh = libewald.PreparedEwald(updated_cell, kernel, 2.0, 1.01, threads=2)
+    reference = np.empty(4)
+    fresh.evaluate(positions, charges, reference)
+    np.testing.assert_allclose(output, reference)
 
 
 def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
@@ -97,9 +104,7 @@ def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
         .cast("d", shape=(2, 3))
     )
     charges_buffer = array("d", [1.0, -1.0])
-    buffer_result_plan = libewald.PreparedEwald(
-        cell, kernel, 2.0, 1.01, particle_capacity=len(positions_buffer)
-    )
+    buffer_result_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
     buffer_result = np.empty((len(positions_buffer),))
     buffer_result_plan.evaluate(positions_buffer, charges_buffer, buffer_result)
     position_storage = np.zeros((2, 4))
@@ -108,9 +113,7 @@ def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
     charge_storage = np.array([1.0, 99.0, -1.0, 99.0])
     charges = charge_storage[::2]
 
-    strided_result_plan = libewald.PreparedEwald(
-        cell, kernel, 2.0, 1.01, particle_capacity=len(positions)
-    )
+    strided_result_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
     strided_result = np.empty((len(positions),))
     strided_result_plan.evaluate(positions, charges, strided_result)
     separation = 0.5 * np.pi
@@ -134,9 +137,7 @@ def test_dipole_ewald_sum_includes_vacuum_zero_mode():
         external_permittivity=1.0,
     )
 
-    result_plan = libewald.PreparedEwald(
-        cell, kernel, 0.5, 0.5, particle_capacity=len(memoryview(positions))
-    )
+    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
     result = np.empty(
         (
             len(memoryview(positions)),
@@ -158,9 +159,7 @@ def test_coulomb_field_gradient_binding_returns_rank_two_field():
     positions = np.array([[0.3, -0.2, 0.4]])
     charges = np.array([1.0])
 
-    result_plan = libewald.PreparedEwald(
-        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
-    )
+    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
     result = np.empty(
         (
             len(positions),
@@ -184,9 +183,7 @@ def test_coulomb_field_binding_returns_vector_field():
         external_permittivity=1.0,
     )
 
-    result_plan = libewald.PreparedEwald(
-        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
-    )
+    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
     result = np.empty(
         (
             len(positions),
@@ -211,7 +208,6 @@ def test_yukawa_ewald_sum_includes_finite_zero_mode():
         kernel,
         0.5,
         0.5,
-        particle_capacity=len(memoryview(np.array([[0.3, -0.2, 0.4]]))),
     )
     result = np.empty((len(memoryview(np.array([[0.3, -0.2, 0.4]]))),))
     result_plan.evaluate(
@@ -248,9 +244,7 @@ def test_quadrupole_ewald_sum_accepts_rank_two_sources():
     quadrupoles = quadrupole_storage[:, :, :3]
     quadrupoles[0] = [[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]
 
-    result_plan = libewald.PreparedEwald(
-        cell, kernel, 0.5, 0.5, particle_capacity=len(positions)
-    )
+    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
     result = np.empty(
         (
             len(positions),
@@ -408,9 +402,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     dipole_result_plan.evaluate(
         positions, dipoles, dipole_result, zero_mode_context=dipole_context
     )
-    dipole_reference_plan = libewald.PreparedEwald(
-        cell, dipole_kernel, 0.5, 0.5, particle_capacity=len(positions)
-    )
+    dipole_reference_plan = libewald.PreparedEwald(cell, dipole_kernel, 0.5, 0.5)
     dipole_reference = np.empty(
         (
             len(positions),
@@ -475,9 +467,7 @@ def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
     yukawa_result_plan.evaluate(
         positions, charge, yukawa_result, zero_mode_context=yukawa_context
     )
-    yukawa_reference_plan = libewald.PreparedEwald(
-        cell, yukawa_kernel, 0.5, 0.5, particle_capacity=len(positions)
-    )
+    yukawa_reference_plan = libewald.PreparedEwald(cell, yukawa_kernel, 0.5, 0.5)
     yukawa_reference = np.empty((len(positions),))
     yukawa_reference_plan.evaluate(
         positions, charge, yukawa_reference, zero_mode_context=yukawa_context
@@ -531,7 +521,7 @@ def test_strain_adapter_differentiates_fields_in_prepared_plans(kind, mesh):
                 cell, value, 7.2, 1.3, libewald.GridShape(7, 7, 7), threads=2
             )
         return libewald.PreparedEwald(
-            cell, value, 7.2, 1.3, particle_capacity=2, threads=2
+            cell, value, 7.2, 1.3, threads=2
         )
 
     derivative = prepare(libewald.StrainDerivativeKernel(kernel))

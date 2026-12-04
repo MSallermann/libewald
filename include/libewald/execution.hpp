@@ -11,6 +11,7 @@
 #include <libewald/device.hpp>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #ifdef _OPENMP
 // Only these two stable OpenMP runtime entry points are needed here. Declaring
@@ -23,6 +24,38 @@ extern "C" int omp_get_thread_num();
 
 namespace libewald
 {
+/**
+ * @brief Task that accumulates and stores independent fixed-size tensor sums.
+ *
+ * value_type must be default-initializable and expose a scalar value_type
+ * (float or double), a positive compile-time size, and writable scalar data().
+ * accumulate(row, term, value) adds one contribution; store(row, value) receives
+ * the completed sum. Both methods must be const and return void.
+ *
+ * Semantically, value_type{} must be the additive identity and data() must
+ * address size contiguous scalars. Callbacks must not throw and must be callable
+ * in the executor's execution space. These requirements cannot be checked by
+ * the concept. CUDA additionally requires a trivially copyable task.
+ */
+template <class Task>
+concept SumReductionTask =
+    requires { typename Task::value_type; } &&
+    std::default_initializable<typename Task::value_type> &&
+    requires(const Task&                      task,
+             typename Task::value_type&       value,
+             const typename Task::value_type& result,
+             std::size_t                      row,
+             std::size_t                      term) {
+        typename Task::value_type::value_type;
+        requires(std::same_as<typename Task::value_type::value_type, float> ||
+                 std::same_as<typename Task::value_type::value_type, double>);
+        typename std::integral_constant<std::size_t, Task::value_type::size>;
+        requires(Task::value_type::size > 0);
+        { value.data() } -> std::same_as<typename Task::value_type::value_type*>;
+        { task.accumulate(row, term, value) } -> std::same_as<void>;
+        { task.store(row, result) } -> std::same_as<void>;
+    };
+
 namespace detail
 {
 /// @brief Common single-index callback probe, callable on either processor.
@@ -40,6 +73,38 @@ struct WorkerExecutionProbe
         static_cast<void>(worker);
     }
 };
+
+// Small scalar-array probe keeps the executor contract independent of Tensor.
+struct SumValueProbe
+{
+    using value_type                   = double;
+    static constexpr std::size_t size  = 1;
+    double                       value = 0;
+    LIBEWALD_HOST_DEVICE double* data() { return &value; }
+};
+struct SumTaskProbe
+{
+    using value_type = SumValueProbe;
+    LIBEWALD_HOST_DEVICE void accumulate(std::size_t, std::size_t, value_type&) const {}
+    LIBEWALD_HOST_DEVICE void store(std::size_t, const value_type&) const {}
+};
+
+template <class Executor, SumReductionTask Task>
+void host_reduce_sum(const Executor& executor,
+                     std::size_t     rows,
+                     std::size_t     terms,
+                     const Task&     task)
+{
+    if (rows == 0) return;
+    executor.for_each(rows,
+                      [&](std::size_t row)
+                      {
+                          typename Task::value_type value{};
+                          for (std::size_t term = 0; term < terms; ++term)
+                              task.accumulate(row, term, value);
+                          task.store(row, value);
+                      });
+}
 }  // namespace detail
 
 /**
@@ -56,11 +121,26 @@ concept ExecutionPolicy = requires(const Executor& executor, std::size_t count) 
 };
 
 /**
+ * @brief Executor supporting independent sums of fixed-size scalar arrays.
+ *
+ * reduce_sum(rows, terms, task) computes one sum per row for a SumReductionTask.
+ * Empty sums store zero. Callbacks obey the
+ * same memory/lifetime rules as for_each(). Accumulator storage belongs to the
+ * backend: host workers use local values; CUDA lanes cooperate in a warp.
+ * Floating-point addition order may differ between backends.
+ */
+template <class Executor>
+concept SumExecutionPolicy =
+    ExecutionPolicy<Executor> && requires(const Executor& executor, std::size_t count) {
+        { executor.reduce_sum(count, count, detail::SumTaskProbe{}) } -> std::same_as<void>;
+    };
+
+/**
  * @brief Additional synchronous host execution capability for per-worker scratch.
  *
  * for_each_worker invokes callback(index, worker), with a stable worker index
- * in [0, concurrency()). This capability is used by CPU direct/PME algorithms;
- * it is not required by the shared real-space or neighbor-list implementation.
+ * in [0, concurrency()). This capability is used by CPU PME scatter operations;
+ * shared real-space, reciprocal-space, and neighbor tasks do not use worker IDs.
  */
 template <class Executor>
 concept HostExecutionPolicy =
@@ -73,6 +153,12 @@ concept HostExecutionPolicy =
 class SerialExecutor
 {
    public:
+    /// @brief Reduce each row using a private accumulator, then call task.store().
+    template <SumReductionTask Task>
+    void reduce_sum(std::size_t rows, std::size_t terms, const Task& task) const
+    {
+        detail::host_reduce_sum(*this, rows, terms, task);
+    }
     /// @brief Return the single available worker.
     [[nodiscard]] constexpr std::size_t concurrency() const noexcept { return 1; }
 
@@ -108,6 +194,12 @@ class SerialExecutor
 class OpenMPExecutor
 {
    public:
+    /// @brief Distribute rows across workers, each with a private accumulator.
+    template <SumReductionTask Task>
+    void reduce_sum(std::size_t rows, std::size_t terms, const Task& task) const
+    {
+        detail::host_reduce_sum(*this, rows, terms, task);
+    }
     /// @brief No-op: the parallel loop completes before for_each() returns.
     void synchronize() const noexcept {}
 
@@ -171,5 +263,7 @@ class OpenMPExecutor
 
 static_assert(HostExecutionPolicy<SerialExecutor>);
 static_assert(HostExecutionPolicy<OpenMPExecutor>);
+static_assert(SumExecutionPolicy<SerialExecutor>);
+static_assert(SumExecutionPolicy<OpenMPExecutor>);
 
 }  // namespace libewald

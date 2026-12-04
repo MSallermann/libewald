@@ -7,6 +7,8 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "../common/reciprocal_reference.hpp"
+
 namespace
 {
 libewald::PeriodicCell<> reciprocal_unit_cell()
@@ -66,7 +68,7 @@ TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors
 
     // The cutoff contains the six unit reciprocal vectors. The x pair has a
     // phase difference of pi/2; the other four vectors have zero phase difference.
-    const auto result = libewald::reciprocal_space_sum(cell, kernel, positions, charges, 1.01);
+    const auto result = test_support::reciprocal_reference(cell, kernel, positions, charges, 1.01);
     libewald::CoulombPotentialKernel<>::coordinate_type unit_wavevector;
     unit_wavevector(0)             = 1.0;
     const double reciprocal_kernel = kernel.reciprocal_space(unit_wavevector)();
@@ -88,7 +90,7 @@ TEST_CASE("Reciprocal-space sum contracts tensor-valued dipole structure factors
     double                                     source_storage[4]{1.0, 2.0, -1.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 1, {4, 1});
 
-    const auto   result = libewald::reciprocal_space_sum(cell, kernel, positions, dipoles, 1.01);
+    const auto result = test_support::reciprocal_reference(cell, kernel, positions, dipoles, 1.01);
     const double diagonal_sum = -8.0 * std::numbers::pi * std::exp(-1.0 / (4.0 * 0.8 * 0.8));
 
     for (std::size_t component = 0; component < 3; ++component)
@@ -109,7 +111,7 @@ TEST_CASE("Reciprocal-space sum applies imaginary reciprocal operators", "[recip
     sources(0) = 1.0;
     sources(1) = 2.0;
 
-    const auto result = libewald::reciprocal_space_sum(cell, kernel, positions, sources, 1.01);
+    const auto result = test_support::reciprocal_reference(cell, kernel, positions, sources, 1.01);
 
     REQUIRE(result(0) == Catch::Approx(4.0 / cell.volume()));
     REQUIRE(result(1) == Catch::Approx(-2.0 / cell.volume()));
@@ -140,12 +142,13 @@ TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[recipro
 
     libewald::TensorField<double, 3> positions(1);
     libewald::TensorField<double>    charges;
-    REQUIRE_THROWS_AS(libewald::reciprocal_space_sum(cell, kernel, positions, charges, 1.0),
+    REQUIRE_THROWS_AS(test_support::reciprocal_reference(cell, kernel, positions, charges, 1.0),
                       std::invalid_argument);
 
     libewald::TensorField<double, 3> empty_positions;
-    REQUIRE_THROWS_AS(libewald::reciprocal_space_sum(cell, kernel, empty_positions, charges, 0.0),
-                      std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        test_support::reciprocal_reference(cell, kernel, empty_positions, charges, 0.0),
+        std::invalid_argument);
 }
 
 TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_space_sum]")
@@ -162,18 +165,19 @@ TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_spac
     charges(1) = 2.0;
 
     const libewald::ReciprocalFieldPlan plan(cell, 1.01, field_kernel, gradient_kernel);
-    libewald::ReciprocalFieldWorkspace<FieldKernel, GradientKernel> workspace(positions.size(), 1);
-    libewald::TensorField<double, 3>                                field(positions.size());
-    libewald::TensorField<double, 3, 3>                             gradient(positions.size());
-    libewald::ReciprocalFieldViews<FieldKernel, GradientKernel>     results{field.view(),
-                                                                            gradient.view()};
+    libewald::ReciprocalFieldWorkspace<FieldKernel, GradientKernel> workspace(
+        plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
+    libewald::TensorField<double, 3>                            field(positions.size());
+    libewald::TensorField<double, 3, 3>                         gradient(positions.size());
+    libewald::ReciprocalFieldViews<FieldKernel, GradientKernel> results{field.view(),
+                                                                        gradient.view()};
     libewald::reciprocal_space_sum_into(
         plan, positions, charges, results, workspace, libewald::SerialExecutor{});
 
     const auto field_reference =
-        libewald::reciprocal_space_sum(cell, field_kernel, positions, charges, 1.01);
+        test_support::reciprocal_reference(cell, field_kernel, positions, charges, 1.01);
     const auto gradient_reference =
-        libewald::reciprocal_space_sum(cell, gradient_kernel, positions, charges, 1.01);
+        test_support::reciprocal_reference(cell, gradient_kernel, positions, charges, 1.01);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         for (std::size_t axis = 0; axis < 3; ++axis)

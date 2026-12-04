@@ -122,8 +122,8 @@ class CoulombPotentialKernel
      * @return Scalar reciprocal-space operator, without the cell-volume factor.
      * @pre The wavevector norm is nonzero; use ``zero_mode`` for ``k = 0``.
      */
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& wavevector) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
+    reciprocal_space(const coordinate_type& wavevector) const noexcept
     {
         const Real wavevector_squared = squared_norm(wavevector);
         assert(wavevector_squared > Real{0});
@@ -136,7 +136,7 @@ class CoulombPotentialKernel
 
     /** @brief Reciprocal field derivative -delta_ab K - k_a dK/dk_b; outer 1/V is supplied by the
      * plan. */
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space_strain(
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);

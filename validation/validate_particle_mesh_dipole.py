@@ -147,7 +147,6 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
         kernel,
         args.real_cutoff,
         args.reciprocal_cutoff,
-        particle_capacity=len(positions),
     )
 
     def direct_sum(points: np.ndarray) -> np.ndarray:

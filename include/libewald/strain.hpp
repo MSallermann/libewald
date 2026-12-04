@@ -132,8 +132,8 @@ class StrainDerivativeKernel
     }
 
     /// @brief Evaluate -delta_ab K - k_a dK/dk_b, including any explicit cell response.
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
+    reciprocal_space(const coordinate_type& k) const noexcept
     {
         reciprocal_space_operator_type result;
         for (std::size_t a = 0; a < 3; ++a)

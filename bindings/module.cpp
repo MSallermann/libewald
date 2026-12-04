@@ -281,11 +281,10 @@ class PreparedEwald
         Model(const libewald::PeriodicCell<>& cell,
               const Kernel&                   kernel,
               libewald::EwaldCutoffs<>        cutoffs,
-              std::size_t                     particle_capacity,
               std::size_t                     thread_count)
             : plan_(cell, kernel, cutoffs),
               executor_(thread_count),
-              workspace_(particle_capacity, executor_.concurrency())
+              workspace_(plan_.reciprocal_vectors().size(), executor_)
         {
         }
 
@@ -323,7 +322,11 @@ class PreparedEwald
             }
         }
 
-        void update_cell(const libewald::PeriodicCell<>& cell) override { plan_.update_cell(cell); }
+        void update_cell(const libewald::PeriodicCell<>& cell) override
+        {
+            plan_.update_cell(cell);
+            workspace_.prepare(plan_.reciprocal_vectors().size(), executor_);
+        }
 
        private:
         libewald::EwaldPlan<Kernel>      plan_;
@@ -336,10 +339,8 @@ class PreparedEwald
     PreparedEwald(const libewald::PeriodicCell<>& cell,
                   const Kernel&                   kernel,
                   libewald::EwaldCutoffs<>        cutoffs,
-                  std::size_t                     particle_capacity,
                   std::size_t                     thread_count)
-        : implementation_(std::make_unique<Model<Kernel>>(
-              cell, kernel, cutoffs, particle_capacity, thread_count))
+        : implementation_(std::make_unique<Model<Kernel>>(cell, kernel, cutoffs, thread_count))
     {
     }
 
@@ -560,7 +561,6 @@ void bind_prepared_ewald_constructor(py::class_<PreparedEwald>& type)
                     const Kernel&                   kernel,
                     double                          real_space_cutoff,
                     double                          reciprocal_space_cutoff,
-                    std::size_t                     particle_capacity,
                     std::size_t                     threads)
                  {
                      return PreparedEwald(
@@ -568,14 +568,12 @@ void bind_prepared_ewald_constructor(py::class_<PreparedEwald>& type)
                          kernel,
                          libewald::EwaldCutoffs<>{.real_space       = real_space_cutoff,
                                                   .reciprocal_space = reciprocal_space_cutoff},
-                         particle_capacity,
                          threads);
                  }),
              py::arg("cell"),
              py::arg("kernel"),
              py::arg("real_space_cutoff"),
              py::arg("reciprocal_space_cutoff"),
-             py::arg("particle_capacity"),
              py::arg("threads") = 0);
 }
 

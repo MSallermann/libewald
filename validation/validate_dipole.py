@@ -37,7 +37,6 @@ def coulomb_finite_difference(
         libewald.CoulombPotentialKernel(alpha),
         real_space_cutoff,
         reciprocal_space_cutoff,
-        particle_capacity=len(positions),
     )
     potentials = np.empty((len(positions),))
     potentials_plan.evaluate(positions, charges, potentials)
@@ -69,7 +68,6 @@ def main() -> None:
         libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0),
         real_space_cutoff,
         reciprocal_space_cutoff,
-        particle_capacity=len(positions),
     )
     fields = np.empty(
         (

@@ -9,9 +9,13 @@
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/real_space.hpp>
+#include <libewald/reciprocal_space.hpp>
 #include <libewald/strain.hpp>
 #include <thread>
 #include <vector>
+
+#include "../common/real_space_reference.hpp"
+#include "../common/reciprocal_reference.hpp"
 
 namespace
 {
@@ -33,7 +37,7 @@ struct CoupledYukawa
         Real radial;
     };
     using real_space_operator_type       = Operator;
-    using reciprocal_space_operator_type = Operator;
+    using reciprocal_space_operator_type = libewald::SplitComplexOperator<Operator>;
     using self_operator_type             = Operator;
     struct zero_mode_context_type
     {
@@ -46,9 +50,11 @@ struct CoupledYukawa
     {
         return {radial.real_space(r)()};
     }
-    Operator reciprocal_space(const coordinate_type& k) const noexcept
+    LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
+    reciprocal_space(const coordinate_type& k) const noexcept
     {
-        return {radial.reciprocal_space(k)()};
+        const Real value = radial.reciprocal_space(k)();
+        return {Operator{value}, Operator{Real{0.3} * k(0) * value}};
     }
     Operator    self() const noexcept { return {radial.self()()}; }
     result_type zero_mode(const zero_mode_context_type& c) const noexcept
@@ -107,9 +113,14 @@ void compare_real_space(Kernel kernel)
     const libewald::PeriodicCell<Real> initial_cell(lattice);
     // Preparation and evaluation may use distinct streams: every operation
     // receives its execution context explicitly, and preparation has completed.
-    libewald::RealSpacePlan plan(initial_cell, kernel, cutoff, libewald::CudaExecutor{0});
+    libewald::RealSpacePlan       plan(initial_cell, kernel, cutoff, libewald::CudaExecutor{0});
+    libewald::ReciprocalSpacePlan reciprocal_plan(
+        initial_cell, kernel, Real{6.3}, libewald::CudaExecutor{0});
+    libewald::EwaldWorkspace<Kernel, libewald::CudaExecutor> reciprocal_workspace(
+        reciprocal_plan.mode_count(), executor);
 
-    for (const std::size_t count : {std::size_t{0}, std::size_t{1}, std::size_t{7}})
+    for (const std::size_t count :
+         {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{37}})
     {
         CAPTURE(count);
         libewald::TensorField<Real, 3>               positions(count);
@@ -135,6 +146,8 @@ void compare_real_space(Kernel kernel)
             changed(0, 0) += static_cast<Real>(step) * Real{0.2};
             libewald::PeriodicCell cell(changed);
             plan.update_cell(cell, executor);
+            reciprocal_plan.update_cell(cell, executor);
+            reciprocal_workspace.prepare(reciprocal_plan.mode_count(), executor);
             for (std::size_t particle = 0; particle < count; ++particle)
             {
                 Coordinate fractional;
@@ -155,33 +168,65 @@ void compare_real_space(Kernel kernel)
                                           executor);
             device_sources.upload_async({packed_sources.data(), packed_sources.size()}, executor);
             device_results.upload_async({packed_results.data(), packed_results.size()}, executor);
-            const auto reference = libewald::real_space_sum(
-                cell, kernel, positions, sources, cutoff, libewald::AllPairsNeighborList(count));
-            libewald::VerletNeighborList<Real, libewald::CudaExecutor> neighbors;
-            neighbors.rebuild(cell, dp, cutoff, Real{0.4}, executor);
-            REQUIRE_FALSE(neighbors.needs_rebuild(cell, dp, cutoff, executor));
-            // Repeated evaluation must overwrite, not accumulate, and retain the same buffers.
-            const auto* address = device_results.data();
-            plan.evaluate_into(dp, ds, dr, libewald::AllPairsNeighborList(count), executor);
-            plan.evaluate_into(dp, ds, dr, neighbors.view(), executor);
+            const auto output = strided_view<Result>(packed_results.data() + 1, count);
+            // Preserve the real-space fixture; the larger case exercises the
+            // reciprocal reduction across more source terms than a warp has lanes.
+            if (count <= 7)
+            {
+                const auto reference =
+                    test_support::real_space_reference(cell,
+                                                       kernel,
+                                                       positions,
+                                                       sources,
+                                                       cutoff,
+                                                       libewald::AllPairsNeighborList(count));
+                libewald::VerletNeighborList<Real, libewald::CudaExecutor> neighbors;
+                neighbors.rebuild(cell, dp, cutoff, Real{0.4}, executor);
+                REQUIRE_FALSE(neighbors.needs_rebuild(cell, dp, cutoff, executor));
+                // Repeated evaluation must overwrite, not accumulate, and retain the same buffers.
+                const auto* address = device_results.data();
+                plan.evaluate_into(dp, ds, dr, libewald::AllPairsNeighborList(count), executor);
+                plan.evaluate_into(dp, ds, dr, neighbors.view(), executor);
+                device_results.download_async({packed_results.data(), packed_results.size()},
+                                              executor);
+                executor.synchronize();
+                CHECK(device_results.data() == address);
+                CHECK(packed_results.data()[0] == Real{-99});
+                CHECK(packed_results.data()[packed_results.size() - 1] == Real{-99});
+                for (std::size_t particle = 0; particle < count; ++particle)
+                {
+                    const auto offsets =
+                        libewald::detail::logical_offsets<0, Result::rank>(output[particle]);
+                    for (std::size_t component = 0; component < Result::size; ++component)
+                    {
+                        const double tolerance = std::same_as<Real, float> ? 4.e-5 : 3.e-12;
+                        CHECK(output[particle].data()[offsets[component]] ==
+                              Catch::Approx(reference[particle].data()[component])
+                                  .epsilon(tolerance)
+                                  .margin(tolerance));
+                    }
+                }
+            }
+            const auto reciprocal_reference =
+                test_support::reciprocal_reference(cell, kernel, positions, sources, Real{6.3});
+            const auto* scratch_address = reciprocal_workspace.modes();
+            reciprocal_plan.evaluate_into(dp, ds, dr, reciprocal_workspace, executor);
+            // Repeat into the same output to verify overwrite semantics and reuse.
+            reciprocal_plan.evaluate_into(dp, ds, dr, reciprocal_workspace, executor);
             device_results.download_async({packed_results.data(), packed_results.size()}, executor);
             executor.synchronize();
-            CHECK(device_results.data() == address);
+            CHECK(reciprocal_workspace.modes() == scratch_address);
             CHECK(packed_results.data()[0] == Real{-99});
             CHECK(packed_results.data()[packed_results.size() - 1] == Real{-99});
-            const auto output = strided_view<Result>(packed_results.data() + 1, count);
             for (std::size_t particle = 0; particle < count; ++particle)
             {
                 const auto offsets =
                     libewald::detail::logical_offsets<0, Result::rank>(output[particle]);
-                for (std::size_t component = 0; component < Result::size; ++component)
-                {
-                    const double tolerance = std::same_as<Real, float> ? 4.e-5 : 3.e-12;
-                    CHECK(output[particle].data()[offsets[component]] ==
-                          Catch::Approx(reference[particle].data()[component])
-                              .epsilon(tolerance)
-                              .margin(tolerance));
-                }
+                for (std::size_t c = 0; c < Result::size; ++c)
+                    CHECK(output[particle].data()[offsets[c]] ==
+                          Catch::Approx(reciprocal_reference[particle].data()[c])
+                              .epsilon(std::same_as<Real, float> ? 8.e-5 : 4.e-12)
+                              .margin(std::same_as<Real, float> ? 8.e-5 : 4.e-12));
             }
         }
         if (count != 0)
@@ -212,11 +257,11 @@ void compare_kernels()
 }
 }  // namespace
 
-TEST_CASE("CUDA real-space results match CPU in single precision", "[cuda]")
+TEST_CASE("CUDA real and reciprocal results match CPU in single precision", "[cuda]")
 {
     compare_kernels<float>();
 }
-TEST_CASE("CUDA real-space results match CPU in double precision", "[cuda]")
+TEST_CASE("CUDA real and reciprocal results match CPU in double precision", "[cuda]")
 {
     compare_kernels<double>();
 }
@@ -378,4 +423,58 @@ TEST_CASE("Prepared CUDA workflow accepts Verlet and caller-owned neighbor lists
     } owner{stream};
     neighbor_tests::check_workflow<float>(libewald::CudaExecutor{0, stream});
     neighbor_tests::check_workflow<double>(libewald::CudaExecutor{0, stream});
+}
+
+#include "../common/reduction_workflow.hpp"
+
+TEST_CASE("CUDA reductions handle empty sums and uneven warp workloads", "[cuda][reciprocal]")
+{
+    reduction_tests::check(libewald::CudaExecutor{0});
+}
+
+namespace
+{
+struct GridInspectionTask
+{
+    using value_type = libewald::Tensor<double>;
+    std::size_t*    output;
+    std::size_t     rows;
+    __device__ void accumulate(std::size_t, std::size_t, value_type&) const {}
+    __device__ void store(std::size_t row, const value_type&) const
+    {
+        if (row == 0) output[0] = gridDim.x;
+        if (row == rows - 1) output[1] = row + 1;
+    }
+};
+}  // namespace
+
+TEST_CASE("CUDA launches use the device grid limit instead of the former fixed cap", "[cuda]")
+{
+    const libewald::CudaExecutor          executor(0);
+    libewald::CudaBuffer<std::size_t>     device(4, executor);
+    libewald::CudaHostBuffer<std::size_t> host(4);
+    auto*                                 output       = device.data();
+    int                                   device_limit = 0;
+    libewald::detail::check_cuda(
+        cudaDeviceGetAttribute(&device_limit, cudaDevAttrMaxGridDimX, executor.device()));
+
+    // Ask for one block beyond the former 65,535-block cap. Inspect the actual
+    // launch and its final output, without allocating an array for every item.
+    constexpr std::size_t requested_blocks = 65536;
+    constexpr std::size_t rows             = requested_blocks * 4;
+    constexpr std::size_t count            = requested_blocks * 128;
+    executor.reduce_sum(rows, 0, GridInspectionTask{output, rows});
+    executor.for_each(count,
+                      [output] __device__(std::size_t index)
+                      {
+                          if (index == 0) output[2] = gridDim.x;
+                          if (index == count - 1) output[3] = index + 1;
+                      });
+    device.download_async({host.data(), host.size()}, executor);
+    executor.synchronize();
+    const auto expected_blocks = std::min(requested_blocks, static_cast<std::size_t>(device_limit));
+    CHECK(host.data()[0] == expected_blocks);
+    CHECK(host.data()[1] == rows);
+    CHECK(host.data()[2] == expected_blocks);
+    CHECK(host.data()[3] == count);
 }

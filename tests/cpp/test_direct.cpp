@@ -42,9 +42,10 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
     libewald::EwaldPlan plan(initial_cell, kernel, cutoffs);
     plan.update_cell(updated_cell);
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> workspace(2, 1);
-    libewald::TensorField<double>                                prepared_result(2);
-    const libewald::AllPairsNeighborList                         all_pairs(positions.size());
+    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> workspace(
+        plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
+    libewald::TensorField<double>        prepared_result(2);
+    const libewald::AllPairsNeighborList all_pairs(positions.size());
     libewald::evaluate_into(plan,
                             positions,
                             charges,

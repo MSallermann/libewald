@@ -51,7 +51,6 @@ class Fields:
                     kernel,
                     REAL_SPACE_CUTOFF,
                     RECIPROCAL_SPACE_CUTOFF,
-                    particle_capacity=particle_count,
                     threads=2,
                 )
                 for kernel in kernels
