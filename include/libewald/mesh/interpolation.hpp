@@ -469,7 +469,7 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
                                  });
 }
 
-template <class Interpolation, class Position, class Mesh, class Result>
+template <bool Add = false, class Interpolation, class Position, class Mesh, class Result>
 LIBEWALD_HOST_DEVICE void gather_particle(
     const Interpolation&                                     interpolation,
     const PeriodicCell<typename Interpolation::scalar_type>& cell,
@@ -490,7 +490,13 @@ LIBEWALD_HOST_DEVICE void gather_particle(
                                          value(c) += weight * mesh.real(c * points + point);
                                  });
     const auto offsets = logical_offsets<0, Result::rank>(result);
-    for (std::size_t c = 0; c < Result::size; ++c) result.data()[offsets[c]] = value(c);
+    for (std::size_t c = 0; c < Result::size; ++c)
+    {
+        if constexpr (Add)
+            result.data()[offsets[c]] += value(c);
+        else
+            result.data()[offsets[c]] = value(c);
+    }
 }
 }  // namespace detail
 

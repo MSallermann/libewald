@@ -3,7 +3,7 @@ Zero mode
 
 The reciprocal zero mode is the :math:`\mathbf k=0` term of the Fourier sum.
 It is spatially uniform because it has no position-dependent phase.
-``libewald::reciprocal_space_sum`` leaves this term out of its nonzero-vector
+``libewald::ReciprocalSpacePlan`` leaves this term out of its nonzero-vector
 loop, and ``libewald::zero_mode_into`` evaluates it separately and writes the
 same result for every particle. Separating the term does not imply that it
 vanishes or should be discarded.
@@ -72,5 +72,11 @@ is the ordinary Fourier contribution
 
 It remains well-defined for a non-neutral cell whenever ``kappa > 0``.
 
-Keeping the zero mode outside ``reciprocal_space_sum`` also means that
+Keeping the zero mode outside ``ReciprocalSpacePlan`` also means that
 ``reciprocal_space(k)`` is never called at the origin, where it may be undefined.
+
+``zero_mode_into`` accepts a CUDA executor and a device output view as well.
+The context remains host data: the kernel evaluates it once, and a device loop
+broadcasts the resulting tensor. No particle data is downloaded to construct
+that context. The complete ``EwaldPlan`` already includes this contribution;
+do not add it a second time.

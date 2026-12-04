@@ -4,10 +4,10 @@
 #include <libewald/convergence/particle_mesh.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/direct.hpp>
+#include <libewald/evaluation.hpp>
 #include <libewald/execution.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/mesh/fft.hpp>
-#include <libewald/mesh/fields.hpp>
 #include <libewald/mesh/grid.hpp>
 #include <libewald/mesh/interpolation.hpp>
 #include <libewald/mesh/reciprocal.hpp>

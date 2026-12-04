@@ -29,8 +29,11 @@ Prepared evaluation
 
 .. doxygenconcept:: libewald::ExecutionPolicy
 
-The Python ``PreparedEwald`` wrapper exposes the same prepared plan and
-workspace path through a caller-owned output buffer.
+.. doxygenconcept:: libewald::SumReductionTask
+
+.. doxygenconcept:: libewald::SumExecutionPolicy
+
+.. doxygenconcept:: libewald::HostExecutionPolicy
 
 PeriodicCell
 ------------
@@ -50,8 +53,8 @@ Lattice-vector generation
 Real-space summation
 --------------------
 
-The ``real_space_sum`` entry point is documented in
-``include/libewald/summation/real_space.hpp`` and in :doc:`real_space_sum`.
+.. doxygenclass:: libewald::RealSpacePlan
+   :members:
 
 .. doxygenconcept:: libewald::RealSpaceNeighborList
 
@@ -64,7 +67,8 @@ The ``real_space_sum`` entry point is documented in
 Reciprocal-space summation
 --------------------------
 
-.. doxygenfunction:: libewald::reciprocal_space_sum
+.. doxygenclass:: libewald::ReciprocalSpacePlan
+   :members:
 
 FFT particle-mesh summation
 ----------------------------
@@ -74,11 +78,14 @@ FFT particle-mesh summation
 
 .. doxygenenum:: libewald::FftDirection
 
-.. doxygenconcept:: libewald::HostComplexBuffer
+.. doxygenclass:: libewald::ComplexView
+   :members:
 
-.. doxygenconcept:: libewald::HostFftPlan
+.. doxygenconcept:: libewald::ComplexBuffer
 
-.. doxygenconcept:: libewald::HostFftBackend
+.. doxygenconcept:: libewald::FftBackendFor
+
+.. doxygenconcept:: libewald::FftBackend
 
 .. doxygenstruct:: libewald::GridFrequency
    :members:
@@ -111,25 +118,11 @@ FFT particle-mesh summation
 .. doxygenclass:: libewald::ParticleMeshWorkspace
    :members:
 
-.. doxygenclass:: libewald::ReciprocalFieldPlan
-   :members:
-
-.. doxygenclass:: libewald::ReciprocalFieldWorkspace
-   :members:
-
-.. doxygenclass:: libewald::ParticleMeshFieldPlan
-   :members:
-
-.. doxygenclass:: libewald::ParticleMeshFieldWorkspace
-   :members:
-
 
 .. doxygenfunction:: libewald::particle_mesh_reciprocal_sum_into
 
-.. doxygenfunction:: libewald::reciprocal_space_sum_into
 
 
-.. doxygenfunction:: libewald::particle_mesh_reciprocal_field_sum_into
 
 
 The ``evaluate_into`` entry point is documented in
@@ -223,3 +216,30 @@ Tensor contraction
 ------------------
 
 .. doxygenfunction:: libewald::contract
+
+Runtime-sized field evaluation
+------------------------------
+
+.. doxygenclass:: libewald::PreparedPlan
+   :members:
+
+.. doxygenclass:: libewald::FieldKernel
+   :members:
+
+.. doxygenclass:: libewald::FieldView
+   :members:
+
+.. doxygenclass:: libewald::ContextView
+   :members:
+
+.. doxygenstruct:: libewald::FieldOutput
+   :members:
+
+C interface
+-----------
+
+See :doc:`c_api` for the workflow and extension ABI.
+
+.. doxygenfile:: c_api.h
+
+.. doxygenfile:: export.hpp

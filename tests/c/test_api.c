@@ -1,0 +1,107 @@
+/* This file is compiled as C, including the public and extension ABI headers. */
+#include <libewald/c_api.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define CHECK(x)                                                                          \
+    do                                                                                    \
+    {                                                                                     \
+        if (!(x))                                                                         \
+        {                                                                                 \
+            fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, ew_last_error()); \
+            exit(1);                                                                      \
+        }                                                                                 \
+    } while (0)
+#define OK(x) CHECK((x) == EW_OK)
+
+static ew_tensor_view view(void* p, size_t rank, const size_t* shape, const ptrdiff_t* strides)
+{
+    ew_tensor_view v = {p, EW_FLOAT64, rank, shape, strides, EW_HOST_MEMORY, -1};
+    return v;
+}
+static void run(ew_method method)
+{
+    ew_executor*  e    = NULL;
+    ew_kernel*    k[2] = {NULL, NULL};
+    ew_context*   c    = NULL;
+    ew_plan*      plan = NULL;
+    ew_workspace* w    = NULL;
+    OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e));
+    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, &k[0]));
+    OK(ew_multipole_kernel_create(.8, 1, 1, EW_FLOAT64, EW_OPENMP, &k[1]));
+    const double dipole[3] = {.7, .3, 0};
+    OK(ew_multipole_context_create(EW_FLOAT64, dipole, 216, 1, &c));
+    const ew_cell   cell = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
+    ew_plan_options opts = {EW_ABI_VERSION, EW_FLOAT64, method, 3, 2, {12, 12, 12}, 4, 2};
+    OK(ew_plan_create(&cell, &opts, k, 2, e, &plan));
+    ew_kernel_destroy(k[0]);
+    ew_kernel_destroy(k[1]); /* The plan retains the implementations. */
+    OK(ew_workspace_create(plan, e, &w));
+    double       p[6] = {0, 0, 0, 1.2, .7, 0}, s[6] = {.7, 0, 0, 0, .3, 0}, f[6] = {0}, g[18] = {0},
+                 reference[6], gradient[18];
+    const size_t vector_shape[2] = {2, 3}, gradient_shape[3] = {2, 3, 3};
+    const ptrdiff_t vector_stride[2]   = {3 * sizeof(double), sizeof(double)},
+                    gradient_stride[3] = {9 * sizeof(double), 3 * sizeof(double), sizeof(double)};
+    ew_tensor_view  pv                 = view(p, 2, vector_shape, vector_stride),
+                    sv                 = view(s, 2, vector_shape, vector_stride);
+    ew_output       out[2]             = {{view(f, 2, vector_shape, vector_stride), c},
+                                          {view(g, 3, gradient_shape, gradient_stride), c}};
+    const ew_neighbor_view all         = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
+    OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
+    memcpy(reference, f, sizeof f);
+    memcpy(gradient, g, sizeof g);
+    CHECK(isfinite(f[0]) && fabs(f[0]) > 1e-8);
+    OK(ew_evaluate(plan, EW_REAL_SPACE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
+    for (ew_stage stage = EW_RECIPROCAL_SPACE; stage <= EW_ZERO_MODE; stage++)
+        OK(ew_evaluate(plan, stage, &pv, &sv, out, 2, NULL, w, e, EW_ADD));
+    for (size_t i = 0; i < 6; i++) CHECK(fabs(f[i] - reference[i]) < 2e-12);
+    for (size_t i = 0; i < 18; i++) CHECK(fabs(g[i] - gradient[i]) < 2e-12);
+    /* A bad later binding must not partially overwrite the first output. */
+    f[0]           = 123;
+    out[1].context = NULL;
+    CHECK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE) ==
+          EW_INVALID_ARGUMENT);
+    CHECK(f[0] == 123);
+    out[1].context           = c;
+    out[1].field.scalar_type = EW_FLOAT32;
+    CHECK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE) ==
+          EW_INVALID_ARGUMENT);
+    CHECK(f[0] == 123);
+    out[1].field.scalar_type = EW_FLOAT64;
+    /* Reverse both source/position particle axes with negative byte strides. */
+    const ptrdiff_t reverse[2] = {-3 * (ptrdiff_t)sizeof(double), sizeof(double)};
+    pv.data                    = p + 3;
+    pv.strides                 = reverse;
+    sv.data                    = s + 3;
+    sv.strides                 = reverse;
+    OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
+    for (size_t i = 0; i < 3; i++) CHECK(fabs(f[i] - reference[i + 3]) < 2e-12);
+    /* A cell update rejects the old workspace before writing. */
+    OK(ew_plan_update_cell(plan, &cell, e));
+    f[0] = 123;
+    CHECK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE) ==
+          EW_INVALID_ARGUMENT);
+    CHECK(f[0] == 123);
+    ew_workspace_destroy(w);
+    OK(ew_workspace_create(plan, e, &w));
+    OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
+    OK(ew_executor_synchronize(e));
+    ew_plan_destroy(plan);
+    ew_workspace_destroy(w);
+    ew_context_destroy(c);
+    ew_executor_destroy(e);
+}
+int main(void)
+{
+    CHECK(ew_abi_version() == EW_ABI_VERSION);
+    run(EW_DIRECT);
+#ifdef LIBEWALD_HAS_FFTW
+    run(EW_PME);
+#endif
+    ew_kernel* invalid = NULL;
+    CHECK(ew_yukawa_kernel_create(.7, -1, EW_FLOAT64, EW_OPENMP, &invalid) == EW_INVALID_ARGUMENT);
+    CHECK(invalid == NULL);
+    puts("C API stages, strides, ownership and validation passed");
+    return 0;
+}

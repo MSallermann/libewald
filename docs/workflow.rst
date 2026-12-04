@@ -1,54 +1,105 @@
 Using libewald
 ==============
 
-Start with ``examples/dipole_observables.cpp`` or
-``examples/dipole_observables.py``. Both compute fields for charges and dipoles,
-then energies, translational forces, source gradients, and torques. Both check
-one force and one torque against finite differences of the total energy.
-
-The workflow is: prepare a plan, allocate workspace and outputs, then reuse
-those objects for each evaluation. There is no separate allocating or "fast"
-entry point.
+Start with ``examples/coupled_yukawa.cpp`` for a custom tensor kernel or
+``examples/dipole_observables.cpp`` for charge and dipole observables.
+``examples/prepared_fields.c`` demonstrates the :doc:`c_api`.
 
 C++: prepare, then evaluate
 ---------------------------
 
+Use ``PreparedPlan`` with an ordered, runtime-sized kernel list. Pair each
+output with its boundary context in the same order:
+
 .. code-block:: cpp
 
-   #include <libewald/direct.hpp>
+   #include <libewald/evaluation.hpp>
    #include <libewald/kernels/multipole.hpp>
 
    libewald::OpenMPExecutor executor{4};
-   libewald::EwaldPlan plan{
-       cell, libewald::MultipoleKernel<1, 0>{0.8},
-       libewald::EwaldCutoffs<>{.real_space = 6.0, .reciprocal_space = 8.0}};
-   libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 0>> workspace{
-       positions.size(), executor.concurrency()};
+   std::vector<libewald::FieldKernel<>> kernels{
+       libewald::MultipoleKernel<1, 0>{0.8},
+       libewald::MultipoleKernel<1, 1>{0.8},
+   };
+   // Additional kernels can be appended before preparing the plan.
+   libewald::PreparedPlan plan{
+       cell, libewald::EwaldCutoffs<>{6.0, 8.0}, kernels, executor};
+   auto workspace = plan.make_workspace(executor);
    libewald::TensorField<double, 3> field(positions.size());
+   libewald::TensorField<double, 3, 3> gradient(positions.size());
+   const libewald::FieldView<const double> p{positions.view()}, s{dipoles.view()};
+   std::array outputs{
+       libewald::FieldOutput<double>{field.view(), context},
+       libewald::FieldOutput<double>{gradient.view(), context},
+   };
    libewald::AllPairsNeighborList neighbors(positions.size());
 
-   // Repeat this call after updating positions, dipoles, and boundary data.
-   libewald::evaluate_into(
-       plan, positions, dipoles, field.view(), zero_mode_context,
-       workspace, neighbors, executor);
+   // Reuse descriptors, storage and scratch; update context in place.
+   plan.evaluate_into(p, s, outputs, workspace, neighbors, executor);
 
-``evaluate_into`` overwrites outputs. Inputs and outputs can be strided views.
-A ``VerletNeighborList`` or a caller-provided candidate list can replace
-``AllPairsNeighborList``; see :doc:`neighbor_list`. Rebuild it when necessary.
+``FieldKernel`` owns its concrete kernel. Numerical loops retain that kernel's
+compiled type; runtime dispatch happens around stages. All kernels in a plan
+use the same source shape and scalar precision, but their output shapes may
+differ. The list length is fixed when the plan is prepared. One kernel uses
+exactly the same workflow as several kernels.
 
-For PME, use ``ParticleMeshPlan`` and ``ParticleMeshWorkspace`` from
-``<libewald/particle_mesh.hpp>``. The evaluation call has exactly the same
-argument order. The plan owns the mesh, cutoffs, cached periodic translations,
-and FFT plans. To evaluate several fields from the same sources, use
-``ParticleMeshFieldPlan`` and ``ParticleMeshFieldWorkspace`` with tuples of
-output views and zero-mode contexts. The same ``evaluate_into`` call shares
-assignment and the source FFT automatically; see :doc:`particle_mesh_sum`.
+``FieldView`` borrows values and owns shape/stride metadata. Construct it outside
+repeated calls. ``FieldView::borrow`` also borrows the metadata without allocating.
+Strides are scalar elements and include the particle axis; shapes exclude that
+axis. ``FieldOutput`` pairs a writable view with a borrowed host context.
+Contexts must remain at stable addresses during submission; updating their
+contents in place is supported. Input/output aliasing is not supported.
 
-After a cell change, call ``plan.update_cell(new_cell)``, update the zero-mode
-context, and rebuild the neighbor list. Kernel parameters and cutoffs are fixed
-for a plan; construct a new plan to change them. Workspace requirements are
-explained in :doc:`performance`. Do not share a mutable workspace or output
-array between concurrent evaluations.
+PME uses the same class and evaluation method:
+
+.. code-block:: cpp
+
+   libewald::PreparedPlan plan{
+       cell, mesh_parameters, kernels, libewald::FftwBackend<>{4},
+       libewald::DynamicBSplineInterpolation<>{4}, executor};
+   auto workspace = plan.make_workspace(executor);
+
+PME assigns the sources once, executes one forward FFT, applies the requested
+operators, and batches all output components in the inverse FFT. Direct Ewald
+shares structure factors; each field projects its modes separately. Real-space
+and correction operations run independently for each requested field.
+
+Choose ``FieldKernel<Real, CudaExecutor>`` with ``CudaExecutor`` and
+``CufftBackend<Real>`` for CUDA. Pass device-backed views; explicit uploads,
+downloads and ``executor.synchronize()`` remain the caller's responsibility.
+No executor or stream is retained by the plan. See :doc:`cuda`.
+
+Individual contributions
+------------------------
+
+The same method selects complete, real, reciprocal, self, or zero-mode work.
+Overwrite is the default; accumulation is explicit:
+
+.. code-block:: cpp
+
+   plan.evaluate_into(p, s, outputs, workspace, neighbors, executor,
+                      libewald::EwaldStage::real_space);
+   for (auto stage : {libewald::EwaldStage::reciprocal_space,
+                      libewald::EwaldStage::self,
+                      libewald::EwaldStage::zero_mode}) {
+       plan.evaluate_into(p, s, outputs, workspace, neighbors, executor,
+                          stage, libewald::WriteMode::add);
+   }
+
+Contexts are required only for complete and zero-mode evaluation. Neighbor rows
+are used only for complete and real-space evaluation. Pass ``neighbors.view()``
+for a built-in Verlet list or a caller-owned CSR list; rebuilding is explicit.
+See :doc:`neighbor_list`. Low-level typed plans in ``direct.hpp`` and
+``particle_mesh.hpp`` remain available for numerical building blocks and
+single-kernel validation. The former variadic field plans and tuple-based
+multi-output entry points have been removed.
+
+After ``plan.update_cell(new_cell, executor)``, update the context, rebuild
+neighbors and create a fresh workspace. Old workspaces are rejected before
+output writes. FFT plans are retained, but mutable workspace buffers are
+separate. Kernel parameters, cutoffs and output fields are fixed for a plan.
+Finish outstanding work before changing the cell. Independent workspaces may
+be used for concurrent evaluations; do not share outputs or mutable contexts.
 
 Fields and physical quantities
 ------------------------------
@@ -65,7 +116,7 @@ observable output bundle or adapter; see :doc:`observables`.
 
 Cell derivatives are fields too: pass ``StrainDerivativeKernel{kernel}`` to
 an ordinary prepared plan, or combine it with the original field in a
-``ParticleMeshFieldPlan``. Energy derivatives such as virials are application
+``PreparedPlan``. Energy derivatives such as virials are application
 postprocessing. See :doc:`strain`.
 
 Python
@@ -79,7 +130,7 @@ an output buffer and call ``evaluate`` on either:
    evaluator = libewald.PreparedEwald(
        cell, libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0),
        real_space_cutoff=6.0, reciprocal_space_cutoff=8.0,
-       particle_capacity=len(positions), threads=4,
+       threads=4,
    )
    field = np.empty((len(positions), 3))
    evaluator.evaluate(positions, dipoles, field, zero_mode_context=context)
@@ -97,8 +148,12 @@ Where the code lives
 
    * - Path under ``include/libewald/``
      - Responsibility
+   * - ``evaluation.hpp``, ``evaluation/``
+     - Runtime-sized prepared field lists and explicit contribution selection.
+   * - ``c_api.h``, ``c_api/``
+     - C bindings and compiled custom-kernel exports.
    * - ``direct.hpp``, ``particle_mesh.hpp``
-     - Complete prepared evaluations: the normal application entry points.
+     - Low-level typed complete evaluations.
    * - ``direct/``
      - Direct-plan geometry and reusable workspace.
    * - ``mesh/``

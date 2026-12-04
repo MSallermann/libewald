@@ -7,8 +7,8 @@
 
 #include <libewald/direct.hpp>
 #include <libewald/direct/plan.hpp>
+#include <libewald/evaluation.hpp>
 #include <libewald/execution.hpp>
-#include <libewald/mesh/fields.hpp>
 #include <libewald/mesh/interpolation.hpp>
 #include <libewald/mesh/reciprocal.hpp>
 #include <libewald/tensor_field.hpp>

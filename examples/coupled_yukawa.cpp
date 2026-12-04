@@ -1,13 +1,14 @@
+#include <libewald/evaluation.hpp>
 /** @file coupled_yukawa.cpp
  * @brief Custom tensor kernel: fields, spatial/source/cell derivatives, and energy postprocessing.
  */
-#include "coupled_yukawa.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <libewald/ewald.hpp>
+
+#include "coupled_yukawa.hpp"
 
 namespace
 {
@@ -208,23 +209,22 @@ int main()
 
 #ifdef LIBEWALD_HAS_FFTW
     // The same custom kernels work together with one source FFT and a batched inverse.
-    ParticleMeshFieldPlan      mesh_plan(cell,
-                                         ParticleMeshParameters<>{{15, 15, 15}, 2.3, 7.2},
-                                         FftwBackend<>{},
-                                         CubicBSplineMeshInterpolation<>{},
-                                         executor,
-                                         kernel,
-                                         gradient_kernel,
-                                         strain_kernel);
-    ParticleMeshFieldWorkspace mesh_workspace(mesh_plan, executor);
-    evaluate_into(mesh_plan,
-                  positions,
-                  sources,
-                  std::tuple{field.view(), gradient.view(), strain.view()},
-                  std::tuple{context, context, context},
-                  mesh_workspace,
-                  neighbors,
-                  executor);
+    std::vector<libewald::FieldKernel<>> mesh_plan_kernels{kernel, gradient_kernel, strain_kernel};
+    libewald::PreparedPlan               mesh_plan(cell,
+                                                   ParticleMeshParameters<>{{15, 15, 15}, 2.3, 7.2},
+                                                   mesh_plan_kernels,
+                                                   FftwBackend<>{},
+                                                   DynamicBSplineInterpolation<>(4),
+                                                   executor);
+    auto                                 mesh_workspace = mesh_plan.make_workspace(executor);
+    mesh_plan.evaluate_into(positions.view(),
+                            sources.view(),
+                            std::array{libewald::FieldOutput<double>{field.view(), context},
+                                       libewald::FieldOutput<double>{gradient.view(), context},
+                                       libewald::FieldOutput<double>{strain.view(), context}},
+                            mesh_workspace,
+                            neighbors,
+                            executor);
     std::cout << "PME field at particle 0: " << field(0, 0) << ", " << field(0, 1) << '\n';
 #endif
     return spatial_error < 3.e-7 && source_error < 3.e-7 && strain_error < 3.e-7 ? 0 : 1;

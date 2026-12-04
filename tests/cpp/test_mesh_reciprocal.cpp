@@ -2,10 +2,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <libewald/backends/fftw.hpp>
+#include <libewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/lattice_vectors.hpp>
-#include <libewald/mesh/fields.hpp>
 #include <libewald/mesh/reciprocal.hpp>
 #include <libewald/particle_mesh.hpp>
 #include <libewald/summation/reciprocal_space.hpp>
@@ -257,19 +257,29 @@ TEST_CASE("Particle mesh shares one forward transform across field channels", "[
         .reciprocal_space_cutoff = cutoff,
         .real_space_cutoff       = 2.0,
     };
-    libewald::ParticleMeshFieldPlan      plan(cell,
-                                              parameters,
-                                              libewald::FftwBackend<>{},
-                                              libewald::TrilinearMeshInterpolation<>{},
-                                              libewald::OpenMPExecutor{1},
-                                              field_kernel,
-                                              gradient_kernel);
-    libewald::ParticleMeshFieldWorkspace workspace(plan, libewald::OpenMPExecutor{1});
-    libewald::TensorField<double, 3>     field(positions.size());
-    libewald::TensorField<double, 3, 3>  gradient(positions.size());
-    auto                                 results = std::tuple{field.view(), gradient.view()};
-    libewald::particle_mesh_reciprocal_field_sum_into(
-        plan, positions, charges, results, workspace, libewald::OpenMPExecutor{1});
+    std::vector<libewald::FieldKernel<
+        double,
+        libewald::OpenMPExecutor,
+        std::remove_cvref_t<decltype(libewald::TrilinearMeshInterpolation<>{})>>>
+                                     plan_kernels{field_kernel, gradient_kernel};
+    libewald::PreparedPlan           plan(cell,
+                                          parameters,
+                                          plan_kernels,
+                                          libewald::FftwBackend<>{},
+                                          libewald::TrilinearMeshInterpolation<>{},
+                                          libewald::OpenMPExecutor{1});
+    auto                             workspace = plan.make_workspace(libewald::OpenMPExecutor{1});
+    libewald::TensorField<double, 3> field(positions.size());
+    libewald::TensorField<double, 3, 3> gradient(positions.size());
+    std::array                          results{libewald::FieldOutput<double>{field.view(), {}},
+                                                libewald::FieldOutput<double>{gradient.view(), {}}};
+    plan.evaluate_into(positions.view(),
+                       charges.view(),
+                       results,
+                       workspace,
+                       libewald::AllPairsNeighborList(positions.size()),
+                       libewald::OpenMPExecutor{1},
+                       libewald::EwaldStage::reciprocal_space);
 
     const libewald::ParticleMeshPlan field_plan(cell,
                                                 field_kernel,
@@ -321,28 +331,30 @@ TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum"
         .reciprocal_space_cutoff = reciprocal_cutoff,
         .real_space_cutoff       = real_cutoff,
     };
-    libewald::ParticleMeshFieldPlan           plan(cell,
-                                                   parameters,
-                                                   libewald::FftwBackend<>{},
-                                                   libewald::TrilinearMeshInterpolation<>{},
-                                                   libewald::OpenMPExecutor{1},
-                                                   field_kernel,
-                                                   gradient_kernel);
-    libewald::ParticleMeshFieldWorkspace      workspace(plan, libewald::OpenMPExecutor{1});
-    libewald::TensorField<double, 3>          field(positions.size());
+    std::vector<libewald::FieldKernel<
+        double,
+        libewald::OpenMPExecutor,
+        std::remove_cvref_t<decltype(libewald::TrilinearMeshInterpolation<>{})>>>
+                                     plan_kernels{field_kernel, gradient_kernel};
+    libewald::PreparedPlan           plan(cell,
+                                          parameters,
+                                          plan_kernels,
+                                          libewald::FftwBackend<>{},
+                                          libewald::TrilinearMeshInterpolation<>{},
+                                          libewald::OpenMPExecutor{1});
+    auto                             workspace = plan.make_workspace(libewald::OpenMPExecutor{1});
+    libewald::TensorField<double, 3> field(positions.size());
     libewald::TensorField<double, 3, 3>       gradient(positions.size());
-    auto                                      results = std::tuple{field.view(), gradient.view()};
     const FieldKernel::zero_mode_context_type context{};
-    const auto                                contexts = std::tuple{context, context};
-    const libewald::AllPairsNeighborList      neighbors(positions.size());
-    libewald::evaluate_into(plan,
-                            positions,
-                            charges,
-                            results,
-                            contexts,
-                            workspace,
-                            neighbors,
-                            libewald::OpenMPExecutor{1});
+    std::array results{libewald::FieldOutput<double>{field.view(), context},
+                       libewald::FieldOutput<double>{gradient.view(), context}};
+    const libewald::AllPairsNeighborList neighbors(positions.size());
+    plan.evaluate_into(positions.view(),
+                       charges.view(),
+                       results,
+                       workspace,
+                       neighbors,
+                       libewald::OpenMPExecutor{1});
 
     const auto reference_field =
         test_support::mesh(cell,

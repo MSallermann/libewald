@@ -10,7 +10,7 @@ term that removes this interaction:
    y_i^{\mathrm{self}} = -T_\mathrm{lr}(0):s_i.
 
 The kernel's ``self()`` method returns the analytical operator
-``T_lr(0)``. The subtraction is performed by ``self_correction``.
+``T_lr(0)``. The subtraction is performed by ``self_correction_into``.
 
 .. code-block:: cpp
 
@@ -26,6 +26,13 @@ The kernel's ``self()`` method returns the analytical operator
    libewald::OpenMPExecutor executor;
    libewald::self_correction_into(kernel, charges, correction.view(), executor);
 
-Both owning ``TensorField`` objects and strided ``TensorFieldView`` objects are
-accepted as sources and outputs. The caller owns the output storage, which is
-intended to be added to the real-space and reciprocal-space contributions.
+Sources may be owning ``TensorField`` objects or strided ``TensorFieldView``
+objects; output is a caller-owned view. With ``CudaExecutor``, both views must
+address device-accessible memory. ``kernel.self()`` runs once on the host; its
+operator is captured by the device task, which contracts against each source.
+Evaluation overwrites the output and queues CUDA work without waiting.
+
+The complete ``EwaldPlan`` applies this correction automatically, fused with
+the zero-mode contribution in one particle loop. Standalone evaluation is for
+inspecting or assembling individual contributions; do not apply it again to a
+complete result.

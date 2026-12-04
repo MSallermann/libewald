@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/summation/reciprocal_space.hpp>
@@ -164,15 +165,22 @@ TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_spac
     charges(0) = 1.0;
     charges(1) = 2.0;
 
-    const libewald::ReciprocalFieldPlan plan(cell, 1.01, field_kernel, gradient_kernel);
-    libewald::ReciprocalFieldWorkspace<FieldKernel, GradientKernel> workspace(
-        plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
-    libewald::TensorField<double, 3>                            field(positions.size());
-    libewald::TensorField<double, 3, 3>                         gradient(positions.size());
-    libewald::ReciprocalFieldViews<FieldKernel, GradientKernel> results{field.view(),
-                                                                        gradient.view()};
-    libewald::reciprocal_space_sum_into(
-        plan, positions, charges, results, workspace, libewald::SerialExecutor{});
+    std::vector<libewald::FieldKernel<double, libewald::SerialExecutor>> kernels{field_kernel,
+                                                                                 gradient_kernel};
+    libewald::PreparedPlan                                               plan(
+        cell, libewald::EwaldCutoffs<>{1., 1.01}, kernels, libewald::SerialExecutor{});
+    auto                                workspace = plan.make_workspace(libewald::SerialExecutor{});
+    libewald::TensorField<double, 3>    field(positions.size());
+    libewald::TensorField<double, 3, 3> gradient(positions.size());
+    std::array                          results{libewald::FieldOutput<double>{field.view(), {}},
+                                                libewald::FieldOutput<double>{gradient.view(), {}}};
+    plan.evaluate_into(positions.view(),
+                       charges.view(),
+                       results,
+                       workspace,
+                       libewald::AllPairsNeighborList(2),
+                       libewald::SerialExecutor{},
+                       libewald::EwaldStage::reciprocal_space);
 
     const auto field_reference =
         test_support::reciprocal_reference(cell, field_kernel, positions, charges, 1.01);

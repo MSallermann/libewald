@@ -1,0 +1,128 @@
+#include <cuda_runtime.h>
+#include <libewald/c_api.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <type_traits>
+
+#define REQUIRE_C(x)                                                                           \
+    do                                                                                         \
+    {                                                                                          \
+        if (!(x))                                                                              \
+        {                                                                                      \
+            std::fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, ew_last_error()); \
+            std::exit(1);                                                                      \
+        }                                                                                      \
+    } while (0)
+#define OK(x) REQUIRE_C((x) == EW_OK)
+#define CUDA_OK(x) REQUIRE_C((x) == cudaSuccess)
+template <class R>
+void run(ew_method method)
+{
+    constexpr ew_scalar_type precision = std::is_same_v<R, float> ? EW_FLOAT32 : EW_FLOAT64;
+    cudaStream_t             stream{};
+    CUDA_OK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    ew_executor *cpu = nullptr, *gpu = nullptr;
+    OK(ew_executor_create(EW_OPENMP, 2, -1, nullptr, &cpu));
+    OK(ew_executor_create(EW_CUDA, 0, 0, stream, &gpu));
+    ew_kernel *ck[2]{}, *gk[2]{};
+    for (unsigned d = 0; d < 2; ++d)
+    {
+        OK(ew_multipole_kernel_create(.8, 1, d, precision, EW_OPENMP, &ck[d]));
+        OK(ew_multipole_kernel_create(.8, 1, d, precision, EW_CUDA, &gk[d]));
+    }
+    ew_cell         cell{{6, 0, 0, 0, 6, 0, 0, 0, 6}};
+    ew_plan_options opts{EW_ABI_VERSION, precision, method, 3, 2, {12, 12, 12}, 4, 2};
+    ew_plan *       cp = nullptr, *gp = nullptr;
+    ew_workspace *  cw = nullptr, *gw = nullptr;
+    ew_context*     context   = nullptr;
+    const double    dipole[3] = {.7, .3, 0};
+    OK(ew_multipole_context_create(precision, dipole, 216, 1, &context));
+    OK(ew_plan_create(&cell, &opts, ck, 2, cpu, &cp));
+    OK(ew_plan_create(&cell, &opts, gk, 2, gpu, &gp));
+    OK(ew_workspace_create(cp, cpu, &cw));
+    OK(ew_workspace_create(gp, gpu, &gw));
+    R  p[6] = {0, 0, 0, R{1.2}, R{.7}, 0}, s[6] = {R{.7}, 0, 0, 0, R{.3}, 0}, f[6], g[18], df[6],
+       dg[18];
+    R *dp = nullptr, *ds = nullptr, *dy = nullptr, *dz = nullptr;
+    CUDA_OK(cudaMalloc(&dp, sizeof p));
+    CUDA_OK(cudaMalloc(&ds, sizeof s));
+    CUDA_OK(cudaMalloc(&dy, sizeof f));
+    CUDA_OK(cudaMalloc(&dz, sizeof g));
+    CUDA_OK(cudaMemcpyAsync(dp, p, sizeof p, cudaMemcpyHostToDevice, stream));
+    CUDA_OK(cudaMemcpyAsync(ds, s, sizeof s, cudaMemcpyHostToDevice, stream));
+    const size_t    vshape[2] = {2, 3}, gshape[3] = {2, 3, 3};
+    const ptrdiff_t vs[2] = {3 * sizeof(R), sizeof(R)},
+                    gs[3] = {9 * sizeof(R), 3 * sizeof(R), sizeof(R)};
+    const auto      view  = [&](void* data, bool device, bool gradient = false)
+    {
+        return ew_tensor_view{data,
+                              precision,
+                              gradient ? 3u : 2u,
+                              gradient ? gshape : vshape,
+                              gradient ? gs : vs,
+                              device ? EW_DEVICE_MEMORY : EW_HOST_MEMORY,
+                              device ? 0 : -1};
+    };
+    ew_tensor_view         hp = view(p, false), hs = view(s, false), pv = view(dp, true),
+                           sv    = view(ds, true);
+    ew_output              co[2] = {{view(f, false), context}, {view(g, false, true), context}},
+                           go[2] = {{view(dy, true), context}, {view(dz, true, true), context}};
+    const ew_neighbor_view all{EW_ALL_PAIRS, 2, nullptr, nullptr, EW_HOST_MEMORY, -1};
+    // External full CSR candidate rows exercise the same kernel path on CUDA.
+    size_t offsets[3] = {0, 2, 4}, indices[4] = {0, 1, 0, 1}, *device_offsets = nullptr,
+           *device_indices = nullptr;
+    CUDA_OK(cudaMalloc(&device_offsets, sizeof offsets));
+    CUDA_OK(cudaMalloc(&device_indices, sizeof indices));
+    CUDA_OK(
+        cudaMemcpyAsync(device_offsets, offsets, sizeof offsets, cudaMemcpyHostToDevice, stream));
+    CUDA_OK(
+        cudaMemcpyAsync(device_indices, indices, sizeof indices, cudaMemcpyHostToDevice, stream));
+    const ew_neighbor_view csr{
+        EW_CSR_NEIGHBORS, 2, device_offsets, device_indices, EW_DEVICE_MEMORY, 0};
+    for (ew_stage stage :
+         {EW_COMPLETE, EW_REAL_SPACE, EW_RECIPROCAL_SPACE, EW_SELF_CORRECTION, EW_ZERO_MODE})
+    {
+        OK(ew_evaluate(cp, stage, &hp, &hs, co, 2, &all, cw, cpu, EW_OVERWRITE));
+        OK(ew_evaluate(gp, stage, &pv, &sv, go, 2, &csr, gw, gpu, EW_OVERWRITE));
+        CUDA_OK(cudaMemcpyAsync(df, dy, sizeof f, cudaMemcpyDeviceToHost, stream));
+        CUDA_OK(cudaMemcpyAsync(dg, dz, sizeof g, cudaMemcpyDeviceToHost, stream));
+        OK(ew_executor_synchronize(gpu));
+        const double tolerance = std::is_same_v<R, float> ? 3e-5 : 3e-12;
+        for (size_t i = 0; i < 6; ++i) REQUIRE_C(std::abs(df[i] - f[i]) < tolerance);
+        for (size_t i = 0; i < 18; ++i) REQUIRE_C(std::abs(dg[i] - g[i]) < tolerance);
+    }
+    ew_workspace_destroy(cw);
+    ew_workspace_destroy(gw);
+    ew_plan_destroy(cp);
+    ew_plan_destroy(gp);
+    ew_context_destroy(context);
+    for (unsigned d = 0; d < 2; ++d)
+    {
+        ew_kernel_destroy(ck[d]);
+        ew_kernel_destroy(gk[d]);
+    }
+    ew_executor_destroy(cpu);
+    ew_executor_destroy(gpu);
+    CUDA_OK(cudaFree(dp));
+    CUDA_OK(cudaFree(ds));
+    CUDA_OK(cudaFree(dy));
+    CUDA_OK(cudaFree(dz));
+    CUDA_OK(cudaFree(device_offsets));
+    CUDA_OK(cudaFree(device_indices));
+    CUDA_OK(cudaStreamDestroy(stream));
+}
+int main()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    run<float>(EW_DIRECT);
+    run<double>(EW_DIRECT);
+#ifdef LIBEWALD_HAS_FFTW
+    run<float>(EW_PME);
+    run<double>(EW_PME);
+#endif
+    std::puts("C API CPU/CUDA agreement passed");
+    return 0;
+}

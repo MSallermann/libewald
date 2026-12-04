@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <libewald/evaluation.hpp>
 #include <libewald/ewald.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
@@ -105,26 +106,29 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         using Interpolation = BSplineMeshInterpolation<4, Real>;
         static_assert(std::same_as<typename Backend::buffer_type::value_type, Real>);
         const ParticleMeshParameters<Real> parameters{{13, 13, 13}, Real{2.25}, Real{3.25}};
-        ParticleMeshFieldPlan              plan(
-            cell, parameters, Backend(2), Interpolation{}, executor, kernel, strain);
-        ParticleMeshFieldWorkspace workspace(plan, executor);
-        evaluate_into(plan,
-                      positions,
-                      sources,
-                      std::tuple{field.view(), response.view()},
-                      std::tuple{context, context},
-                      workspace,
-                      neighbors,
-                      executor);
+        std::vector<libewald::FieldKernel<Real,
+                                          libewald::OpenMPExecutor,
+                                          std::remove_cvref_t<decltype(Interpolation{})>>>
+                               plan_kernels{kernel, strain};
+        libewald::PreparedPlan plan(
+            cell, parameters, plan_kernels, Backend(2), Interpolation{}, executor);
+        auto workspace = plan.make_workspace(executor);
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           std::array{libewald::FieldOutput<Real>{field.view(), context},
+                                      libewald::FieldOutput<Real>{response.view(), context}},
+                           workspace,
+                           neighbors.view(),
+                           executor);
         plan.update_cell(cell, executor);
-        evaluate_into(plan,
-                      positions,
-                      sources,
-                      std::tuple{field.view(), response.view()},
-                      std::tuple{context, context},
-                      workspace,
-                      neighbors,
-                      executor);
+        workspace = plan.make_workspace(executor);
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           std::array{libewald::FieldOutput<Real>{field.view(), context},
+                                      libewald::FieldOutput<Real>{response.view(), context}},
+                           workspace,
+                           neighbors.view(),
+                           executor);
         ParticleMeshPlan single_plan(
             cell, kernel, parameters, Backend(2), Interpolation{}, executor);
         ParticleMeshWorkspace single_workspace(single_plan, executor);
@@ -274,7 +278,7 @@ TEMPLATE_TEST_CASE("Typed FFTW complex batches round trip", "[precision][fft]", 
 }
 #endif
 
-TEMPLATE_TEST_CASE("Shared reciprocal phases retain the kernel precision",
+TEMPLATE_TEST_CASE("Shared reciprocal fields retain the kernel precision",
                    "[precision]",
                    float,
                    double)
@@ -283,16 +287,13 @@ TEMPLATE_TEST_CASE("Shared reciprocal phases retain the kernel precision",
     using Real     = TestType;
     using Kernel   = MultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, Real>;
     using Gradient = MultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, Real>;
-    const auto                   cell = cell_for_precision<Real>();
-    const Kernel                 kernel(Real{0.75});
-    const Gradient               gradient(Real{0.75});
-    const StrainDerivativeKernel strain(kernel);
-    ReciprocalFieldPlan          plan(cell, Real{2.25}, kernel, gradient, strain);
-    ReciprocalFieldWorkspace<Kernel, Gradient, StrainDerivativeKernel<Kernel>> workspace(
-        plan.reciprocal_vectors().size(), OpenMPExecutor{2});
-    static_assert(std::same_as<
-                  typename std::remove_cvref_t<decltype(workspace.factors()[0].real)>::value_type,
-                  Real>);
+    const auto                     cell = cell_for_precision<Real>();
+    const Kernel                   kernel(Real{0.75});
+    const Gradient                 gradient(Real{0.75});
+    const StrainDerivativeKernel   strain(kernel);
+    std::vector<FieldKernel<Real>> kernels{kernel, gradient, strain};
+    PreparedPlan plan(cell, EwaldCutoffs<Real>{Real{1}, Real{2.25}}, kernels, OpenMPExecutor{2});
+    auto         workspace = plan.make_workspace(OpenMPExecutor{2});
     TensorField<Real, 3> positions(2), sources(2), field(2);
     positions(0, 0) = Real{-0.25};
     positions(1, 1) = Real{1.25};
@@ -300,12 +301,16 @@ TEMPLATE_TEST_CASE("Shared reciprocal phases retain the kernel precision",
     sources(1, 2)   = Real{-0.25};
     TensorField<Real, 3, 3>    spatial(2);
     TensorField<Real, 3, 3, 3> response(2);
-    reciprocal_space_sum_into(plan,
-                              positions,
-                              sources,
-                              std::tuple{field.view(), spatial.view(), response.view()},
-                              workspace,
-                              OpenMPExecutor(2));
+    std::array                 outputs{FieldOutput<Real>{field.view(), {}},
+                                       FieldOutput<Real>{spatial.view(), {}},
+                                       FieldOutput<Real>{response.view(), {}}};
+    plan.evaluate_into(positions.view(),
+                       sources.view(),
+                       outputs,
+                       workspace,
+                       AllPairsNeighborList(2),
+                       OpenMPExecutor(2),
+                       EwaldStage::reciprocal_space);
     const auto compare = [](const auto& actual, const auto& expected)
     {
         using Field = std::remove_cvref_t<decltype(actual)>;

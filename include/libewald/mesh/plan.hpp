@@ -107,6 +107,37 @@ inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
     }
 }
 
+/** Visit active reciprocal modes once during preparation. Both statically typed
+ * and runtime channel plans use the same cutoff and interpolation correction. */
+template <class Real, class Interpolation, class Visitor>
+std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>& cell,
+                                     GridShape                 grid,
+                                     Real                      cutoff,
+                                     const Interpolation&      interpolation,
+                                     Visitor                   visitor)
+{
+    validate_grid_covers_cutoff(cell, grid, cutoff);
+    std::vector<Real> corrections(grid.point_count(), Real{0});
+    for (std::size_t x = 0; x < grid.x; ++x)
+        for (std::size_t y = 0; y < grid.y; ++y)
+            for (std::size_t z = 0; z < grid.z; ++z)
+            {
+                const auto f = grid_frequency(grid, x, y, z);
+                if (f.x == 0 && f.y == 0 && f.z == 0) continue;
+                const auto k = integer_combination(cell.reciprocal_lattice(), f.x, f.y, f.z);
+                if (vector_norm(k) > cutoff) continue;
+                const auto window     = interpolation.fourier_window(f, grid);
+                const Real correction = Real{1} / (window * window);
+                if (!std::isfinite(window) || !std::isfinite(correction) || correction <= Real{0})
+                    throw std::invalid_argument(
+                        "Mesh interpolation window is not invertible at an active mode");
+                const auto point   = grid_offset(grid, x, y, z);
+                corrections[point] = correction;
+                visitor(point, k);
+            }
+    return corrections;
+}
+
 }  // namespace detail
 
 namespace detail
@@ -173,31 +204,19 @@ class MeshPlanData
         auto translations = real_space_lattice_translations(cell, parameters_.real_space_cutoff);
         std::tuple<std::vector<typename Kernels::reciprocal_space_operator_type>...> operators;
         std::apply([&](auto&... op) { (op.resize(point_count_), ...); }, operators);
-        std::vector<scalar_type> corrections(point_count_, scalar_type{0});
-        for (std::size_t x = 0; x < parameters_.grid.x; ++x)
-            for (std::size_t y = 0; y < parameters_.grid.y; ++y)
-                for (std::size_t z = 0; z < parameters_.grid.z; ++z)
+        auto corrections = prepare_mesh_modes(
+            cell,
+            parameters_.grid,
+            parameters_.reciprocal_space_cutoff,
+            interpolation_,
+            [&](std::size_t point, const auto& k)
+            {
+                [&]<std::size_t... I>(std::index_sequence<I...>)
                 {
-                    const auto frequency = grid_frequency(parameters_.grid, x, y, z);
-                    if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0) continue;
-                    const auto k = integer_combination(
-                        cell.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
-                    if (vector_norm(k) > parameters_.reciprocal_space_cutoff) continue;
-                    const auto window = interpolation_.fourier_window(frequency, parameters_.grid);
-                    const auto correction = scalar_type{1} / (window * window);
-                    if (!std::isfinite(window) || !std::isfinite(correction) ||
-                        correction <= scalar_type{0})
-                        throw std::invalid_argument(
-                            "Mesh interpolation window is not invertible at an active mode");
-                    const auto point = grid_offset(parameters_.grid, x, y, z);
-                    [&]<std::size_t... I>(std::index_sequence<I...>)
-                    {
-                        ((std::get<I>(operators)[point] =
-                              std::get<I>(kernels_).reciprocal_space(k)),
-                         ...);
-                    }(std::index_sequence_for<Kernels...>{});
-                    corrections[point] = correction;
-                }
+                    ((std::get<I>(operators)[point] = std::get<I>(kernels_).reciprocal_space(k)),
+                     ...);
+                }(std::index_sequence_for<Kernels...>{});
+            });
         executor.synchronize();
         // Commit only after every allocation/upload succeeds.
         auto new_translations = Storage::upload(std::move(translations), executor);
@@ -284,43 +303,36 @@ class MeshPlanData
     Operators                               operators_;
 };
 
-/** Common workspace for both plan interfaces. Mesh storage is independent of
- * the worker count. FFT scratch is caller-owned on both CPU and CUDA. */
-template <class Plan>
-class MeshWorkspace
+/** FFT buffers and scratch shared by compile-time and runtime plans. */
+template <class Backend, class Executor>
+class FftWorkspace
 {
-    using Executor = typename Plan::executor_type;
-    using Storage  = ExecutionStorage<Executor>;
+    using Storage = ExecutionStorage<Executor>;
 
    public:
-    using buffer_type = typename Plan::backend_type::buffer_type;
-    MeshWorkspace(const Plan& plan, const Executor& executor)
-        : shape_(plan.parameters().grid),
-          source_(
-              plan.fft_backend().make_buffer(plan.forward_plan().required_buffer_size(), executor)),
-          result_(plan.fft_backend().make_buffer(plan.backward_plan().required_buffer_size(),
-                                                 executor)),
+    using buffer_type = typename Backend::buffer_type;
+    FftWorkspace(const Backend&                     backend,
+                 const typename Backend::plan_type& forward,
+                 const typename Backend::plan_type& backward,
+                 const Executor&                    executor)
+        : source_(backend.make_buffer(forward.required_buffer_size(), executor)),
+          result_(backend.make_buffer(backward.required_buffer_size(), executor)),
           scratch_(Storage::template allocate<std::byte>(
-              std::max(plan.forward_plan().workspace_size(), plan.backward_plan().workspace_size()),
-              executor))
+              std::max(forward.workspace_size(), backward.workspace_size()), executor))
     {
-        plan.validate(executor);
     }
-    [[nodiscard]] bool supports(const Plan& plan, const Executor&) const noexcept
+    void validate(const Executor& executor) const
     {
-        return shape_ == plan.parameters().grid &&
-               source_.size() == plan.forward_plan().required_buffer_size() &&
-               result_.size() == plan.backward_plan().required_buffer_size() &&
-               scratch_.size() >= std::max(plan.forward_plan().workspace_size(),
-                                           plan.backward_plan().workspace_size());
-    }
-    void validate(const Plan& plan, const Executor& executor) const
-    {
-        if (!supports(plan, executor))
-            throw std::invalid_argument("Particle-mesh workspace does not match the plan/executor");
         source_.validate(executor);
         result_.validate(executor);
         Storage::validate(scratch_, executor);
+    }
+    [[nodiscard]] bool supports(const typename Backend::plan_type& forward,
+                                const typename Backend::plan_type& backward) const noexcept
+    {
+        return source_.size() == forward.required_buffer_size() &&
+               result_.size() == backward.required_buffer_size() &&
+               scratch_.size() >= std::max(forward.workspace_size(), backward.workspace_size());
     }
     [[nodiscard]] buffer_type&         source_grid() noexcept { return source_; }
     [[nodiscard]] buffer_type&         result_grid() noexcept { return result_; }
@@ -330,9 +342,38 @@ class MeshWorkspace
     }
 
    private:
-    GridShape                                    shape_;
     buffer_type                                  source_, result_;
     typename Storage::template Buffer<std::byte> scratch_;
+};
+
+/** Common workspace for single and multiple statically typed channels. */
+template <class Plan>
+class MeshWorkspace : public FftWorkspace<typename Plan::backend_type, typename Plan::executor_type>
+{
+    using Executor = typename Plan::executor_type;
+    using Base     = FftWorkspace<typename Plan::backend_type, Executor>;
+
+   public:
+    MeshWorkspace(const Plan& plan, const Executor& executor)
+        : Base(plan.fft_backend(), plan.forward_plan(), plan.backward_plan(), executor),
+          shape_(plan.parameters().grid)
+    {
+        plan.validate(executor);
+    }
+    [[nodiscard]] bool supports(const Plan& plan, const Executor&) const noexcept
+    {
+        return shape_ == plan.parameters().grid &&
+               Base::supports(plan.forward_plan(), plan.backward_plan());
+    }
+    void validate(const Plan& plan, const Executor& executor) const
+    {
+        if (!supports(plan, executor))
+            throw std::invalid_argument("Particle-mesh workspace does not match the plan/executor");
+        Base::validate(executor);
+    }
+
+   private:
+    GridShape shape_;
 };
 }  // namespace detail
 

@@ -1,0 +1,113 @@
+C interface
+===========
+
+Include ``<libewald/c_api.h>`` and link ``libewald::c_api``. The shared library
+is ``libewald_c``. A pure C CMake project can link ``libewald::c_api`` without
+enabling the C++ language. It uses the same prepared evaluator as C++; there is no
+second summation implementation.
+
+The complete executable example is ``examples/prepared_fields.c``. It evaluates
+a custom two-component Yukawa field, its spatial derivative, and its cell
+deformation derivative with one ordered kernel list. Its C++ factories live
+in ``examples/custom_kernel_c.cpp``.
+
+Preparation and evaluation
+--------------------------
+
+1. Create an explicit executor with ``ew_executor_create``. OpenMP takes a
+   thread count (zero selects the runtime default), device ``-1``, and a null
+   stream. CUDA takes zero CPU threads, a device ordinal, and a borrowed stream.
+2. Create kernels and their host zero-mode contexts. Built-in factories provide
+   Coulomb potential, Yukawa potential, and multipole fields of source order
+   0–2 with spatial derivative order 0–1, in float or double precision.
+3. Pass the ordered kernel array to ``ew_plan_create`` with cutoffs, precision,
+   and direct or PME parameters. Prepare a workspace with
+   ``ew_workspace_create``.
+4. Pair each output buffer with its context in an ``ew_output`` array. Call
+   ``ew_evaluate`` with ``EW_COMPLETE`` or an individual contribution and
+   ``EW_OVERWRITE`` or ``EW_ADD``.
+5. Synchronize before consuming CUDA results or releasing resources. Destroy
+   workspaces, plans, kernels, contexts, and executors with their corresponding
+   destroy functions. Destroying a handle does not wait for outstanding work.
+
+The plan retains the kernel implementations. A workspace retains its prepared
+storage but belongs to exactly one preparation state. After
+``ew_plan_update_cell``, update contexts and neighbors and create a new
+workspace. Cutoffs, kernel parameters, precision, and field count remain fixed.
+
+Buffers and validation
+----------------------
+
+``ew_tensor_view`` describes a borrowed buffer. Shape includes the particle
+axis; **strides are bytes**, including the particle stride. Negative strides
+are supported. The logical origin must be aligned for the scalar type. Metadata
+arrays only need to survive the call; numerical storage must survive CUDA
+completion. Output components must have distinct addresses, and outputs must
+not overlap inputs or each other. These aliasing requirements are caller
+preconditions.
+
+Each descriptor explicitly identifies host or CUDA device memory. The API
+checks the declarations against the executor and performs no implicit transfers.
+The caller must describe actual pointer ownership correctly. Context objects
+and descriptor metadata always live on the host. Contexts are needed only for
+complete and zero-mode evaluation.
+
+Real-space evaluation requires an explicit all-pairs or full directed CSR
+neighbor descriptor. CSR candidates contain source particle indices, including
+self indices when periodic self images can contribute. Custom lists use the
+same representation; no rebuild happens inside evaluation. Device indices are
+not downloaded or validated element by element.
+
+Successful repeated evaluations allocate no descriptor or numerical storage.
+A workspace must not be used concurrently. Validation checks all output
+bindings before submitting numerical work. A failure during computation can
+leave partial results; errors do not roll back queued work. CUDA errors may be
+reported at ``ew_executor_synchronize``.
+
+Exceptions from host preparation and stage dispatch are translated to status
+codes. Numerical kernel methods must not throw from parallel loops. Check the
+return value and read ``ew_last_error()`` after failure; the error string is local to the calling
+thread and remains valid until a subsequent error changes it.
+
+Custom compiled kernels
+-----------------------
+
+Write an ordinary C++ kernel satisfying :doc:`kernels`, then export a C factory:
+
+.. code-block:: cpp
+
+   #include <libewald/c_api/export.hpp>
+
+   extern "C" ew_status make_my_kernel(double alpha, ew_kernel** out) {
+       return libewald::c_api::export_kernel<libewald::OpenMPExecutor>(
+           out, "my-kernel.context.f64.v1",
+           [=] { return MyKernel(alpha); });
+   }
+
+Export its context with ``libewald::c_api::export_context`` and the same schema
+name. The factory lambda runs inside the exception boundary. For custom
+updates, ``ew_context_data`` checks the schema name and object size before
+returning the borrowed context pointer to the originating module. Context
+schema names must distinguish precision, layout, and version.
+
+The extension ABI in ``<libewald/c_api/kernel_abi.h>`` contains only C records,
+opaque pointers, and function pointers. The helper generates callbacks for
+preparation and **whole numerical stages**. Dispatch occurs once per requested
+field/stage; particle-pair and Fourier-mode loops retain the concrete kernel
+and contraction types. Memory is destroyed by callbacks in its originating
+module. No C++ vtable, STL object, exception, or RTTI identity crosses the ABI.
+
+Link C++ factory modules with both ``libewald::c_api`` and ``libewald::ewald``
+so they receive the core compiler settings. For CUDA factories, use
+``libewald::cuda`` instead of ``libewald::ewald``, compile with nvcc and select
+``CudaExecutor``. Kernels must meet
+the same device-callability requirements as direct C++ use. Keep the module
+loaded until all kernel, plan, context, and workspace handles derived from it
+have been destroyed. This is a compiled extension mechanism, not a way to run
+arbitrary host C callbacks inside GPU kernels.
+
+Sharing requires the same source shape and scalar precision, cell, cutoff,
+interpolation, and positions. Output shapes and kernel types may differ. The
+stage ABI fixes structure-factor and mesh layouts; custom exporters must honor
+those conventions. ``export_kernel`` handles that automatically. ABI version
+and descriptor size are checked when adopting an implementation.

@@ -33,18 +33,17 @@ To compute a vector field and its response together with a shared source FFT:
    #include <libewald/strain.hpp>
 
    const auto derivative = libewald::StrainDerivativeKernel{kernel};
-   libewald::ParticleMeshFieldPlan plan(
-       cell, mesh_parameters, fft_backend, interpolation,
-       kernel, derivative);
-   libewald::ParticleMeshFieldWorkspace workspace(plan, executor.concurrency());
+   std::vector<libewald::FieldKernel<>> kernels{kernel, derivative};
+   libewald::PreparedPlan plan(
+       cell, mesh_parameters, kernels, fft_backend,
+       libewald::DynamicBSplineInterpolation<>{4}, executor);
+   auto workspace = plan.make_workspace(executor);
    libewald::TensorField<double, 3> field(particle_count);
    libewald::TensorField<double, 3, 3, 3> response(particle_count);
-
-   libewald::evaluate_into(
-       plan, positions, sources,
-       std::tuple{field.view(), response.view()},
-       std::tuple{context, context},
-       workspace, neighbors, executor);
+   const libewald::FieldView<const double> p{positions.view()}, s{sources.view()};
+   std::array outputs{libewald::FieldOutput<double>{field.view(), context},
+                      libewald::FieldOutput<double>{response.view(), context}};
+   plan.evaluate_into(p, s, outputs, workspace, neighbors, executor);
 
 Source assignment and the forward FFT are performed once. The existing
 batched inverse plan transforms all independent output components. The
@@ -72,9 +71,9 @@ Python
    plan.evaluate(positions, dipoles, response, zero_mode_context=context)
 
 The same adapter works with ``PreparedEwald``. Strided buffers and reusable
-neighbor lists work as for ordinary fields. Python currently exposes
-single-channel prepared plans; combining field and response into one shared
-FFT evaluation is available through the C++ multi-channel plan.
+neighbor lists work as for ordinary fields. To share transforms, pass
+``[kernel, derivative]`` to the prepared constructor, and use
+``plan.evaluate(positions, dipoles, [field, response], [context, context])``.
 
 From field response to energy response
 --------------------------------------
@@ -141,10 +140,9 @@ Consequently, the example computes
 
 It checks all nine components of each energy contribution against centered
 energy differences at fixed fractional positions, and compares PME with
-direct Ewald at the same cutoffs. The C++ PME calculation shares a source FFT
+direct Ewald at the same cutoffs. Both examples share a source FFT
 between the potential, electric field, and their strain responses for charges;
-a separate dipole plan shares its field and response FFTs. Python uses separate
-prepared plans for these channels.
+a separate dipole plan shares its field and response FFTs.
 
 Run the examples with:
 

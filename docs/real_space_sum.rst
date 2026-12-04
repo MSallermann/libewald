@@ -1,37 +1,55 @@
 Real-space summation
 ====================
 
-``libewald::real_space_sum`` evaluates the short-range contribution directly
-for every particle. Positions are Cartesian coordinates, and each position has
-one source tensor of the type declared by the kernel.
+For repeated calculations, ``RealSpacePlan`` provides the same prepared
+interface for CPU and CUDA. The executor selects storage and execution:
 
 .. code-block:: cpp
 
-   #include <libewald/kernels/coulomb_potential.hpp>
-   #include <libewald/neighbor_list.hpp>
-   #include <libewald/summation/real_space.hpp>
+   #include <libewald/real_space.hpp>
 
-   libewald::CoulombPotentialKernel<> kernel(0.7);
-   libewald::TensorField<double, 3> positions(2);
-   libewald::TensorField<double> charges(2);
+   using Real = double;
+   using Executor = libewald::OpenMPExecutor;
+   Executor executor(4);
+   libewald::RealSpacePlan plan(cell, kernel, cutoff, executor);
+   libewald::VerletNeighborList<Real, Executor> neighbors;
+   neighbors.rebuild(cell, positions, cutoff, skin, executor);
 
-   positions(1, 0) = 1.0;
-   charges(0) = 1.0;
-   charges(1) = -1.0;
-   libewald::AllPairsNeighborList all_pairs(positions.size());
+   if (neighbors.needs_rebuild(cell, positions, cutoff, executor))
+       neighbors.rebuild(cell, positions, cutoff, skin, executor);
+   plan.evaluate_into(positions.view(), sources.view(), results.view(), neighbors.view(), executor);
 
-   auto potential = libewald::real_space_sum(
-       cell, kernel, positions, charges, 6.0, all_pairs);
+Evaluation overwrites caller-owned results and performs no allocations. Use
+``CudaExecutor`` and device field views with the same plan and neighbor-list
+interfaces for GPU execution; see :doc:`cuda` for explicit transfers and stream
+lifetimes. ``NeighborListView`` accepts externally managed full directed CSR
+rows, and ``AllPairsNeighborList`` provides an unfiltered reference through the
+same ``evaluate_into`` method.
 
-For each target, the function visits every source and every periodic image
-inside the cutoff. It uses the target-minus-source displacement convention.
-The central self interaction is excluded, while nonzero periodic images of the
-same particle are included.
+The complete CPU/GPU direct-Ewald and CPU PME evaluators use the same per-target
+real-space accumulator. Periodic image handling and contractions therefore
+have one implementation across these paths.
 
-Both owning ``TensorField`` objects and strided ``TensorFieldView`` objects are
-accepted. The returned results form an owning ``TensorField``.
+Mathematical definition
+-----------------------
+
+Positions are Cartesian coordinates, and each position has one source tensor
+of the type declared by the kernel. For each target, the plan visits candidate
+sources and periodic images inside the cutoff, using the target-minus-source
+displacement convention:
+
+.. math::
+
+   y_i^{\mathrm{real}} = \sum_j \sum_{\mathbf n}'
+   T_\mathrm{sr}(\mathbf r_i - \mathbf r_j + A\mathbf n) s_j.
+
+The prime excludes the central self interaction. Nonzero periodic images of
+the same particle remain in the sum.
+
+Pass strided ``TensorFieldView`` objects, or obtain views from owning fields
+with ``view()``. Evaluation writes into the supplied output view.
 
 ``AllPairsNeighborList`` gives the direct pair implementation. Its cost is
-quadratic in the particle count for a fixed number of lattice images. Repeated
-evaluations can pass a ``VerletNeighborList`` or another provider to restrict
-the candidate source pairs; see :doc:`neighbor_list`.
+quadratic in the particle count for a fixed number of lattice images. A
+``VerletNeighborList`` or another provider restricts the candidate source pairs;
+see :doc:`neighbor_list`.

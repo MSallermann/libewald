@@ -30,8 +30,8 @@ Complete particle-mesh sum
            .real_space_cutoff = 6.0,
        },
        libewald::FftwBackend<>{executor.concurrency()},
-       libewald::CubicBSplineMeshInterpolation<>{}};
-   libewald::ParticleMeshWorkspace workspace{plan, executor.concurrency()};
+       libewald::CubicBSplineMeshInterpolation<>{}, executor};
+   libewald::ParticleMeshWorkspace workspace{plan, executor};
    libewald::TensorField<double> potential(positions.size());
    libewald::AllPairsNeighborList neighbors(positions.size());
    libewald::CoulombPotentialKernel<>::zero_mode_context_type context;
@@ -48,42 +48,19 @@ geometry-dependent caches while retaining FFT plans and buffers. See
 Shared field and derivative transforms
 --------------------------------------
 
-When a field and its spatial derivatives use the same source distribution, the
-forward source transform can be shared. ``ParticleMeshFieldPlan`` provides this
-path for several reciprocal kernels:
+``PreparedPlan`` accepts a runtime-sized list of kernels with a common source
+shape and precision. Each output is paired with its zero-mode context. See
+:doc:`workflow` for the complete call site.
 
-.. code-block:: cpp
+The plan assigns sources once, executes one forward transform, applies each
+field's reciprocal operator to the shared coefficients, and executes one batched
+inverse transform containing all result components. The complete evaluation
+then adds each field's real-space, self, and zero-mode contributions. Request
+only the reciprocal contribution with ``EwaldStage::reciprocal_space``.
 
-   using Field = libewald::MultipoleKernel<0, 0>;
-   using Gradient = libewald::MultipoleKernel<0, 1>;
-   libewald::ParticleMeshFieldPlan plan{
-       cell,
-       parameters,
-       libewald::FftwBackend<>{},
-       libewald::TrilinearMeshInterpolation<>{},
-       Field{0.7},
-       Gradient{0.7},
-   };
-   libewald::ParticleMeshFieldWorkspace workspace{plan, executor.concurrency()};
-
-   libewald::TensorField<double, 3> field{positions.size()};
-   libewald::TensorField<double, 3, 3> gradient{positions.size()};
-   auto results = std::tuple{field.view(), gradient.view()};
-   libewald::evaluate_into(
-       plan, positions, charges, results, std::tuple{context, context},
-       workspace, neighbors, executor);
-
-The plan assigns the sources once, executes one forward transform, applies each
-channel's reciprocal operator to the shared Fourier coefficients, and executes
-one batched inverse transform containing all result component grids. The
-complete ``evaluate_into`` entry point additionally applies the
-real-space, self, and zero-mode terms independently for each channel.
-
-Cell-deformation derivatives use another ordinary channel:
-``StrainDerivativeKernel{kernel}``. Put it alongside the base kernel in the
-same ``ParticleMeshFieldPlan`` and call ``evaluate_into``. Both channels share
-the source FFT, and all output components use the existing batched inverse
-transform. See :doc:`strain` for the full call site.
+Cell-deformation derivatives use ``StrainDerivativeKernel{kernel}`` in the same
+list; see :doc:`strain`. The field count is runtime-selected at preparation.
+Kernels and output shapes may differ, and dispatch stays outside numerical loops.
 
 Using the FFTW adapter
 ----------------------
@@ -97,6 +74,7 @@ particle-mesh plan:
    #include <libewald/kernels/coulomb_potential.hpp>
    #include <libewald/mesh/reciprocal.hpp>
 
+   libewald::OpenMPExecutor executor{8};
    libewald::ParticleMeshPlan plan{
        cell,
        libewald::CoulombPotentialKernel<>{0.7},
@@ -106,10 +84,9 @@ particle-mesh plan:
            .real_space_cutoff = 2.0,
        },
        libewald::FftwBackend<>{8},
+       libewald::TrilinearMeshInterpolation<>{}, executor,
    };
-
-   libewald::OpenMPExecutor executor{8};
-   libewald::ParticleMeshWorkspace workspace{plan, executor.concurrency()};
+   libewald::ParticleMeshWorkspace workspace{plan, executor};
    libewald::TensorField<double> potential{positions.size()};
    libewald::particle_mesh_reciprocal_sum_into(
        plan, positions, charges, potential.view(), workspace, executor);
@@ -120,7 +97,7 @@ the plan also precomputes the interpolation correction. Constructing the
 workspace allocates the aggregate source and result grids plus one private
 source grid per worker. Reusing both objects makes the evaluation itself
 allocation-free for libewald-owned field storage. If the cell changes while the grid stays fixed, call
-``plan.update_cell(new_cell)``; this rebuilds reciprocal operators and real-space translations while
+``plan.update_cell(new_cell, executor)``; this rebuilds reciprocal operators and real-space translations while
 preserving the FFT plans and workspace buffers.
 
 The grid must be large enough to represent every integer reciprocal-lattice
@@ -131,16 +108,48 @@ direct reciprocal evaluator, which permits mode-for-mode comparisons.
 Backend interface
 -----------------
 
-The particle-mesh templates depend on ``libewald::HostFftBackend``, not on
-FFTW. A host backend supplies a complex buffer type and a reusable batched 3D
-transform plan. ``libewald::FftwBackend<>`` is the first adapter. Other CPU FFT
-libraries can implement the same contract without changing the particle-mesh
-algorithm.
+``FftBackendFor<Backend, Executor>`` checks the adapter's buffer, transform and
+execution interfaces. ``FftwBackend<Real>`` supports host executors;
+``CufftBackend<Real>`` supports ``CudaExecutor``. Both directions are
+unnormalized, use component-major grids, and support float and double.
 
-GPU support also requires device implementations of source assignment,
-spectral operator application, and result interpolation. It will therefore be
-a separate particle-mesh execution path that can use a cuFFT adapter, rather
-than a transform-only substitution in the current host loop.
+An owning FFT buffer exposes a small ``ComplexView`` with real and imaginary
+accessors. Numerical tasks capture views, never owning buffers. A plan reports
+its buffer size and required scratch bytes before evaluation. The workspace
+owns scratch, and ``execute(buffer, scratch, executor)`` submits a transform
+using that memory and the supplied execution context.
+
+CPU and CUDA run the same assignment stencil, reciprocal contractions, window
+correction, and gather. Host execution scatters into one private source mesh
+per worker and merges those meshes. CUDA uses floating-point atomic additions
+into one source mesh. The execution layer chooses this policy; analytical
+kernels and interpolation policies contain no backend branches. Atomic addition
+order may vary, so GPU results need not be bitwise reproducible.
+
+For CUDA, use device field views and the following preparation:
+
+.. code-block:: cpp
+
+   libewald::CudaExecutor executor(0, stream);
+   libewald::ParticleMeshPlan plan(
+       cell, kernel, parameters, libewald::CufftBackend<Real>{},
+       libewald::BSplineMeshInterpolation<4, Real>{}, executor);
+   libewald::ParticleMeshWorkspace workspace(plan, executor);
+   libewald::evaluate_into(
+       plan, positions, sources, output, context, workspace, neighbors, executor);
+
+``PreparedPlan`` uses the same executor and cuFFT adapter for shared
+field, spatial-derivative and strain-derivative calculations. It takes the
+executor between interpolation and the kernel arguments. Both plan interfaces
+use ``update_cell(new_cell, executor)``. Cell updates retain FFT plans and grid
+buffers; rebuild neighbor lists and update boundary context separately.
+
+CUDA evaluation queues work without allocating or synchronizing. Keep plans,
+workspaces, field buffers and neighbor rows alive until completion. Each
+concurrent evaluation needs its own workspace and outputs; cuFFT submissions
+serialize handle configuration briefly, then execute asynchronously with each
+workspace's independent transform scratch. See :doc:`cuda` and
+``examples/cuda_particle_mesh.cu`` for explicit uploads and downloads.
 
 Assignment accuracy
 -------------------
@@ -163,3 +172,31 @@ the assignment function on a finite mesh. Those errors decrease as the mesh is
 refined. ``libewald::BSplineMeshInterpolation<Order>`` supplies higher-order
 cardinal B-spline assignment independently of the FFT backend and analytical
 Ewald kernel. Its default order is the cubic, four-point-per-axis assignment.
+
+Prepared object operations
+--------------------------
+
+Single-field and multi-field plans share the same preparation interface:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Operation
+     - Purpose
+   * - ``plan.update_cell(cell, executor)``
+     - Rebuild geometry and reciprocal operators, retaining transforms and grid shape.
+   * - ``plan.cell()``, ``plan.parameters()``
+     - Inspect the prepared cell and cutoffs/grid configuration.
+   * - ``Workspace workspace(plan, executor)``
+     - Allocate mesh buffers, assignment scratch and FFT work areas once.
+   * - ``workspace.supports(plan, executor)``
+     - Check grid, component counts, worker capacity and scratch capacity.
+       Evaluation additionally validates device compatibility before submitting work.
+   * - ``executor.synchronize()``
+     - Wait before reading downloaded results or destroying resources used by queued work.
+
+A workspace can be reused after a cell update because the grid shape and
+component counts are unchanged. Construct a new plan and workspace when changing
+the grid shape or channel set. Preparation and cell updates must not overlap
+with evaluations using the same plan.

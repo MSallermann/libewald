@@ -117,6 +117,11 @@ class NeighborListView
         return detail::NeighborRange{indices_, offsets_[target], offsets_[target + 1]};
     }
 
+    /// @brief Borrow CSR row offsets in executor-accessible memory.
+    const std::size_t* offsets() const noexcept { return offsets_; }
+    /// @brief Borrow CSR source indices in executor-accessible memory.
+    const std::size_t* indices() const noexcept { return indices_; }
+
    private:
     const std::size_t* offsets_;
     const std::size_t* indices_;

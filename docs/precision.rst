@@ -20,14 +20,14 @@ A prepared single-precision dipole calculation looks like this:
    Kernel kernel(Real{0.75});
    libewald::EwaldCutoffs<Real> cutoffs{
        .real_space = Real{3}, .reciprocal_space = Real{2}};
-   libewald::EwaldPlan plan(cell, kernel, cutoffs);
+   libewald::OpenMPExecutor executor(threads);
+   libewald::EwaldPlan plan(cell, kernel, cutoffs, executor);
 
    libewald::TensorField<Real, 3> positions(n), dipoles(n), field(n);
    // Fill positions and dipoles before evaluating.
-   libewald::OpenMPExecutor executor(threads);
    libewald::VerletNeighborList<Real> neighbors;
    neighbors.rebuild(cell, positions, cutoffs.real_space, Real{0.5}, executor);
-   libewald::EwaldWorkspace<Kernel> workspace(n, executor.concurrency());
+   libewald::EwaldWorkspace<Kernel> workspace(plan.reciprocal_vectors().size(), executor);
    libewald::MultipoleZeroModeContext<Real> context;
    context.volume = cell.volume();  // Conducting boundary is the default.
    libewald::evaluate_into(
@@ -44,8 +44,8 @@ For PME, use the same precision in the FFT backend and interpolation policy:
        .real_space_cutoff = cutoffs.real_space};
    libewald::ParticleMeshPlan mesh_plan(
        cell, kernel, parameters, libewald::FftwBackend<Real>{threads},
-       libewald::BSplineMeshInterpolation<4, Real>{});
-   libewald::ParticleMeshWorkspace mesh_workspace(mesh_plan, executor.concurrency());
+       libewald::BSplineMeshInterpolation<4, Real>{}, executor);
+   libewald::ParticleMeshWorkspace mesh_workspace(mesh_plan, executor);
    libewald::evaluate_into(
        mesh_plan, positions, dipoles, field.view(), context,
        mesh_workspace, neighbors, executor);
@@ -83,7 +83,5 @@ Integer-bound overflow checks retain widened host arithmetic, and convergence
 error diagnostics retain double or wider accumulation. These do not change
 the precision of the Ewald evaluation itself.
 
-Python bindings currently instantiate the double-precision API and continue
-to require double-valued buffers. This change prepares the C++ numerical path
-for additional backends; execution and storage are still on the CPU. Device
-memory, GPU execution, and a device FFT adapter are separate work.
+Python bindings currently use double-precision CPU buffers. In C++, use
+``CufftBackend<Real>`` with ``CudaExecutor`` for device meshes and transforms.

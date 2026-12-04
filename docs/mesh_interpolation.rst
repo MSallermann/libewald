@@ -68,8 +68,8 @@ work as :math:`\mathtt{Order}^3`.
 Selecting a policy
 ------------------
 
-The interpolation policy is the final ``ParticleMeshPlan`` constructor
-argument. Trilinear interpolation is the default:
+The interpolation policy precedes the executor in the ``ParticleMeshPlan``
+constructor. Select trilinear interpolation explicitly:
 
 .. code-block:: cpp
 
@@ -78,7 +78,7 @@ argument. Trilinear interpolation is the default:
        kernel,
        parameters,
        libewald::FftwBackend<>{},
-       libewald::TrilinearMeshInterpolation<>{},
+       libewald::TrilinearMeshInterpolation<>{}, executor,
    };
 
 A higher-order policy can replace it without changing the FFT adapter or
@@ -94,5 +94,5 @@ For example, select cubic B-spline interpolation with:
        kernel,
        parameters,
        libewald::FftwBackend<>{},
-       libewald::CubicBSplineMeshInterpolation<>{},
+       libewald::CubicBSplineMeshInterpolation<>{}, executor,
    };

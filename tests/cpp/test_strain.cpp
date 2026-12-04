@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <libewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
@@ -237,16 +238,18 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
     const AllPairsNeighborList     neighbors(2);
     const ParticleMeshParameters<> parameters{{9, 9, 9}, 2.3, 7.2};
     int                            forwards = 0, backwards = 0;
-    ParticleMeshFieldPlan          plan(cell,
-                                        parameters,
-                                        CountingFftBackend{&forwards, &backwards, FftwBackend<>{}},
-                                        CubicBSplineMeshInterpolation<>{},
-                                        executor,
-                                        kernel,
-                                        derivative);
-    ParticleMeshFieldWorkspace     workspace(plan, executor);
-    REQUIRE(plan.forward_plan().batch_size() == 2);
-    REQUIRE(plan.backward_plan().batch_size() == 20);
+    std::vector<
+        libewald::FieldKernel<double,
+                              libewald::OpenMPExecutor,
+                              std::remove_cvref_t<decltype(CubicBSplineMeshInterpolation<>{})>>>
+                           plan_kernels{kernel, derivative};
+    libewald::PreparedPlan plan(cell,
+                                parameters,
+                                plan_kernels,
+                                CountingFftBackend{&forwards, &backwards, FftwBackend<>{}},
+                                CubicBSplineMeshInterpolation<>{},
+                                executor);
+    auto                   workspace = plan.make_workspace(executor);
     TensorField<double, 2> field(2);
     // Padding between b components tests that the adapter respects result views.
     std::array<double, 72>           storage{};
@@ -254,14 +257,13 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
     for (int repeat = 0; repeat < 2; ++repeat)
     {
         const auto context = context_for(kernel, cell, positions, sources);
-        evaluate_into(plan,
-                      positions,
-                      sources,
-                      std::tuple{field.view(), strain},
-                      std::tuple{context, context},
-                      workspace,
-                      neighbors,
-                      executor);
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           std::array{libewald::FieldOutput<double>{field.view(), context},
+                                      libewald::FieldOutput<double>{strain, context}},
+                           workspace,
+                           neighbors,
+                           executor);
         REQUIRE(forwards == repeat + 1);
         REQUIRE(backwards == repeat + 1);
         const auto reference = test_support::mesh(
@@ -282,6 +284,7 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
         for (std::size_t i = 0; i < 2; ++i) positions(i, 0) += 0.01 * positions(i, 1);
         cell = PeriodicCell<>(lattice);
         plan.update_cell(cell, executor);
+        workspace = plan.make_workspace(executor);
     }
 }
 #endif

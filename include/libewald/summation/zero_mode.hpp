@@ -21,7 +21,7 @@ namespace detail
 template <class Kernel>
 concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type>;
 
-template <class Result, class Results, class Executor>
+template <class Result, class Results, class Executor, bool Add = false>
 struct ZeroModeBroadcast
 {
     typename ExecutionStorage<Executor>::template Capture<Result> value;
@@ -32,7 +32,12 @@ struct ZeroModeBroadcast
         const auto offsets       = logical_offsets<0, Result::rank>(result);
         const auto value_offsets = logical_offsets<0, Result::rank>(value);
         for (std::size_t c = 0; c < Result::size; ++c)
-            result.data()[offsets[c]] = value.data()[value_offsets[c]];
+        {
+            if constexpr (Add)
+                result.data()[offsets[c]] += value.data()[value_offsets[c]];
+            else
+                result.data()[offsets[c]] = value.data()[value_offsets[c]];
+        }
     }
 };
 }  // namespace detail

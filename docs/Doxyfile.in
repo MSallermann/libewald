@@ -29,9 +29,9 @@ WARN_NO_PARAMDOC       = NO
 WARN_AS_ERROR          = FAIL_ON_WARNINGS
 
 INPUT                  = "@PROJECT_SOURCE_DIR@/include"
-FILE_PATTERNS          = *.hpp
+FILE_PATTERNS          = *.hpp *.h
 RECURSIVE              = YES
-EXCLUDE_SYMBOLS        = libewald::detail
+EXCLUDE_SYMBOLS        = libewald::detail libewald::c_api::detail
 
 # Strip execution-space annotations and include CUDA-only public members.
 MACRO_EXPANSION        = YES

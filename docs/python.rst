@@ -22,13 +22,14 @@ Direct evaluation
    evaluator = libewald.PreparedEwald(
        cell, libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0),
        real_space_cutoff=5.0, reciprocal_space_cutoff=6.0,
-       particle_capacity=len(positions), threads=4)
+       threads=4)
    field = np.empty((len(positions), 3))
    evaluator.evaluate(positions, dipoles, field, zero_mode_context=context)
 
-Repeat ``evaluate`` with updated inputs; it overwrites ``field``. The direct
-particle capacity is fixed at construction. Construct a new evaluator if that
-capacity or the kernel parameters must change.
+Repeat ``evaluate`` with updated inputs; it overwrites ``field``. Direct evaluation
+stores reciprocal modes, so particle count may change without rebuilding the
+evaluator. Construct a new evaluator if kernel parameters
+change; ``update_cell`` prepares any additional mode storage required by a new cell.
 
 PME evaluation
 --------------
@@ -130,8 +131,9 @@ Neighbor lists and changing cells
                       zero_mode_context=context, neighbor_list=neighbors)
 
 Without a supplied list, the evaluation uses all particle pairs. Use
-``neighbors.needs_rebuild(cell, positions, cutoff=5.0)`` to decide when to
-rebuild. After changing the cell, call ``evaluator.update_cell(new_cell)``,
+``neighbors.needs_rebuild(cell, positions, cutoff=5.0, threads=4)`` to decide when to
+rebuild. Both operations select their thread count independently; the default
+``threads=0`` uses the OpenMP runtime default. After changing the cell, call ``evaluator.update_cell(new_cell)``,
 rebuild neighbors, and update the zero-mode context. PME updates retain FFT
 plans and buffers, but reject a cell whose reciprocal cutoff no longer fits
 the fixed grid.
@@ -148,7 +150,7 @@ See :doc:`strain` for an example and the fixed-source convention.
 
 Python currently exposes single-channel prepared plans. Separate evaluations
 of the field and strain response repeat the source FFT; C++ can combine them
-in ``ParticleMeshFieldPlan``. Both Python evaluations reuse their own buffers
+in ``PreparedPlan``. Both Python evaluations reuse their own buffers
 and FFT plans.
 
 Forces, source gradients, and torques are computed directly from the fields;

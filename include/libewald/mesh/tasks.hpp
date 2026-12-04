@@ -28,7 +28,12 @@ struct ScatterParticles
     }
 };
 
-template <class Interpolation, class Positions, class Results, class Mesh, class Executor>
+template <class Interpolation,
+          class Positions,
+          class Results,
+          class Mesh,
+          class Executor,
+          bool Add = false>
 struct GatherParticles
 {
     using Real = typename Interpolation::scalar_type;
@@ -41,7 +46,7 @@ struct GatherParticles
     Mesh                                                                 mesh;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
-        gather_particle(
+        gather_particle<Add>(
             interpolation, cell, shape, points, positions[particle], mesh, results[particle]);
     }
 };

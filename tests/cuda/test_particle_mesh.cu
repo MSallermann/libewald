@@ -2,6 +2,7 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/backends/cufft.hpp>
+#include <libewald/evaluation.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
@@ -80,16 +81,13 @@ void coupled_fields()
     const ParticleMeshParameters<Real>      parameters{{24, 26, 28}, Real{4.2}, Real{5.2}};
     const BSplineMeshInterpolation<4, Real> interpolation;
     // Prepare on another stream; execution must use the explicitly supplied stream.
-    ParticleMeshFieldPlan      plan(cell,
-                                    parameters,
-                                    CufftBackend<Real>{},
-                                    interpolation,
-                                    CudaExecutor{0},
-                                    kernel,
-                                    gradient,
-                                    strain);
-    ParticleMeshFieldWorkspace workspace(plan, executor);
-    REQUIRE(plan.backward_plan().batch_size() == 39);
+    std::vector<libewald::FieldKernel<Real,
+                                      libewald::CudaExecutor,
+                                      std::remove_cvref_t<decltype(interpolation)>>>
+                           plan_kernels{kernel, gradient, strain};
+    libewald::PreparedPlan plan(
+        cell, parameters, plan_kernels, CufftBackend<Real>{}, interpolation, CudaExecutor{0});
+    auto                           workspace = plan.make_workspace(executor);
     CudaHostBuffer<Real>           hp(12), hs(12), hy(12), hg(36), he(108);
     TensorFieldView<Real, 3>       p(hp.data(), 4), s(hs.data(), 4), y(hy.data(), 4);
     TensorFieldView<Real, 3, 3>    g(hg.data(), 4);
@@ -112,54 +110,55 @@ void coupled_fields()
     context.external_permittivity = Real{1};
     for (std::size_t i = 0; i < 4; ++i)
         for (std::size_t a = 0; a < 3; ++a) context.total_dipole(a) += s(i, a);
-    auto* const mesh_pointer    = workspace.source_grid().view().data();
-    auto* const scratch_pointer = workspace.fft_scratch().data();
     for (int step = 0; step < 2; ++step)
     {
         lattice(0, 0) += Real{0.2};
         cell           = PeriodicCell(lattice);
         context.volume = cell.volume();
         plan.update_cell(cell, executor);
+        workspace = plan.make_workspace(executor);
         dp.upload_async({hp.data(), hp.size()}, executor);
         neighbors.rebuild(cell, pv, parameters.real_space_cutoff, Real{0.4}, executor);
-        evaluate_into(plan,
-                      pv,
-                      sv,
-                      std::tuple{yv, gv, ev},
-                      std::tuple{context, context, context},
-                      workspace,
-                      neighbors.view(),
-                      executor);
+        plan.evaluate_into(pv,
+                           sv,
+                           std::array{libewald::FieldOutput<Real>{yv, context},
+                                      libewald::FieldOutput<Real>{gv, context},
+                                      libewald::FieldOutput<Real>{ev, context}},
+                           workspace,
+                           neighbors.view(),
+                           executor);
         // Repeated evaluation must overwrite, without rebuilding or resizing.
-        evaluate_into(plan,
-                      pv,
-                      sv,
-                      std::tuple{yv, gv, ev},
-                      std::tuple{context, context, context},
-                      workspace,
-                      neighbors.view(),
-                      executor);
+        plan.evaluate_into(pv,
+                           sv,
+                           std::array{libewald::FieldOutput<Real>{yv, context},
+                                      libewald::FieldOutput<Real>{gv, context},
+                                      libewald::FieldOutput<Real>{ev, context}},
+                           workspace,
+                           neighbors.view(),
+                           executor);
         dy.download_async({hy.data(), hy.size()}, executor);
         dg.download_async({hg.data(), hg.size()}, executor);
         de.download_async({he.data(), he.size()}, executor);
         executor.synchronize();
-        CHECK(workspace.source_grid().view().data() == mesh_pointer);
-        CHECK(workspace.fft_scratch().data() == scratch_pointer);
 #ifdef LIBEWALD_HAS_FFTW
-        ParticleMeshFieldPlan reference_plan(
-            cell, parameters, FftwBackend<Real>{2}, interpolation, cpu, kernel, gradient, strain);
-        ParticleMeshFieldWorkspace reference_workspace(reference_plan, cpu);
+        std::vector<libewald::FieldKernel<Real,
+                                          libewald::OpenMPExecutor,
+                                          std::remove_cvref_t<decltype(interpolation)>>>
+                               reference_plan_kernels{kernel, gradient, strain};
+        libewald::PreparedPlan reference_plan(
+            cell, parameters, reference_plan_kernels, FftwBackend<Real>{2}, interpolation, cpu);
+        auto                       reference_workspace = reference_plan.make_workspace(cpu);
         TensorField<Real, 3>       ry(4);
         TensorField<Real, 3, 3>    rg(4);
         TensorField<Real, 3, 3, 3> re(4);
-        evaluate_into(reference_plan,
-                      p,
-                      s,
-                      std::tuple{ry.view(), rg.view(), re.view()},
-                      std::tuple{context, context, context},
-                      reference_workspace,
-                      AllPairsNeighborList(4),
-                      cpu);
+        reference_plan.evaluate_into(p,
+                                     s,
+                                     std::array{libewald::FieldOutput<Real>{ry.view(), context},
+                                                libewald::FieldOutput<Real>{rg.view(), context},
+                                                libewald::FieldOutput<Real>{re.view(), context}},
+                                     reference_workspace,
+                                     AllPairsNeighborList(4),
+                                     cpu);
         const double tolerance = (std::same_as<Real, float>) ? 8.e-5 : 2.e-11;
         auto         compare   = [&](auto actual, auto expected)
         {

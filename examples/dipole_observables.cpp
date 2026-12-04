@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <libewald/evaluation.hpp>
 #include <libewald/ewald.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
@@ -569,51 +570,53 @@ int main()
     // the fields with all nine responses. Sources of different ranks use separate plans.
     const libewald::ParticleMeshParameters<> mesh_parameters{
         {24, 24, 24}, cutoffs.reciprocal_space, cutoffs.real_space};
-    libewald::ParticleMeshFieldPlan      charge_mesh_plan(cell,
-                                                          mesh_parameters,
-                                                          libewald::FftwBackend<>(1),
-                                                          libewald::BSplineMeshInterpolation<6>{},
-                                                          executor,
-                                                          potential_plan.kernel(),
-                                                          charge_field_plan.kernel(),
-                                                          potential_strain,
-                                                          charge_strain);
-    libewald::ParticleMeshFieldPlan      dipole_mesh_plan(cell,
-                                                          mesh_parameters,
-                                                          libewald::FftwBackend<>(1),
-                                                          libewald::BSplineMeshInterpolation<6>{},
-                                                          executor,
-                                                          dipole_field_plan.kernel(),
-                                                          dipole_strain);
-    libewald::ParticleMeshFieldWorkspace charge_mesh_workspace(charge_mesh_plan, executor);
-    libewald::ParticleMeshFieldWorkspace dipole_mesh_workspace(dipole_mesh_plan, executor);
-    const auto                           mesh_evaluate =
+    std::vector<libewald::FieldKernel<>> charge_mesh_plan_kernels{
+        potential_plan.kernel(), charge_field_plan.kernel(), potential_strain, charge_strain};
+    libewald::PreparedPlan charge_mesh_plan(cell,
+                                            mesh_parameters,
+                                            charge_mesh_plan_kernels,
+                                            libewald::FftwBackend<>(1),
+                                            libewald::DynamicBSplineInterpolation<>(6),
+                                            executor);
+    std::vector<libewald::FieldKernel<>> dipole_mesh_plan_kernels{dipole_field_plan.kernel(),
+                                                                  dipole_strain};
+    libewald::PreparedPlan dipole_mesh_plan(cell,
+                                            mesh_parameters,
+                                            dipole_mesh_plan_kernels,
+                                            libewald::FftwBackend<>(1),
+                                            libewald::DynamicBSplineInterpolation<>(6),
+                                            executor);
+    auto                   charge_mesh_workspace = charge_mesh_plan.make_workspace(executor);
+    auto                   dipole_mesh_workspace = dipole_mesh_plan.make_workspace(executor);
+    const auto             mesh_evaluate =
         [&](const auto& current_cell, const auto& points, double permittivity)
     {
         charge_mesh_plan.update_cell(current_cell, executor);
+        charge_mesh_workspace = charge_mesh_plan.make_workspace(executor);
         dipole_mesh_plan.update_cell(current_cell, executor);
+        dipole_mesh_workspace = dipole_mesh_plan.make_workspace(executor);
         const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
         const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
         const libewald::CoulombPotentialKernel<>::zero_mode_context_type potential_context{};
-        libewald::evaluate_into(charge_mesh_plan,
-                                points,
-                                charges,
-                                std::tuple{fields.potential.view(),
-                                           fields.charge_field.view(),
-                                           fields.potential_strain.view(),
-                                           fields.charge_strain.view()},
-                                std::tuple{potential_context, qc, potential_context, qc},
-                                charge_mesh_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(dipole_mesh_plan,
-                                points,
-                                dipoles,
-                                std::tuple{fields.dipole_field.view(), fields.dipole_strain.view()},
-                                std::tuple{mc, mc},
-                                dipole_mesh_workspace,
-                                neighbors,
-                                executor);
+        charge_mesh_plan.evaluate_into(
+            points.view(),
+            charges.view(),
+            std::array{
+                libewald::FieldOutput<double>{fields.potential.view(), potential_context},
+                libewald::FieldOutput<double>{fields.charge_field.view(), qc},
+                libewald::FieldOutput<double>{fields.potential_strain.view(), potential_context},
+                libewald::FieldOutput<double>{fields.charge_strain.view(), qc}},
+            charge_mesh_workspace,
+            neighbors,
+            executor);
+        dipole_mesh_plan.evaluate_into(
+            points.view(),
+            dipoles.view(),
+            std::array{libewald::FieldOutput<double>{fields.dipole_field.view(), mc},
+                       libewald::FieldOutput<double>{fields.dipole_strain.view(), mc}},
+            dipole_mesh_workspace,
+            neighbors,
+            executor);
         return contract_fields(fields, charges, dipoles, qc);
     };
     const auto mesh = validate_virials("PME", cell, positions, charges, dipoles, mesh_evaluate);

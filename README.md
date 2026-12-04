@@ -1,6 +1,6 @@
 # libewald
 
-C++20 library with Python bindings for Ewald summation of long-range,
+C++20 library with C and Python interfaces for Ewald summation of long-range,
 tensor-valued functions using analytical kernels.
 
 The C++ API supports `float` and `double`; see [scalar precision](docs/precision.rst).
@@ -13,6 +13,8 @@ Ewald evaluation using cuFFT, with explicit device buffers and streams.
 Start with the [prepared evaluation guide](docs/workflow.rst) and the
 [charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
 lists the information custom kernels provide and which calculations it enables.
+The [C interface](docs/c_api.rst) supports the same prepared workflow and
+compiled custom kernels; see [the C example](examples/prepared_fields.c).
 
 ## Build and test
 

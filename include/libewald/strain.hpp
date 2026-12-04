@@ -84,7 +84,7 @@ struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
  * copy of the kernel and applies its contraction to each strain operator.
  *
  * Use EwaldPlan or ParticleMeshPlan and evaluate_into as for any other kernel.
- * A ParticleMeshFieldPlan containing both kernel and StrainDerivativeKernel{kernel}
+ * A PreparedPlan containing both kernel and StrainDerivativeKernel{kernel}
  * shares source assignment and forward FFTs and batches the inverse transforms.
  * Workspaces are prepared once; evaluation adds no dynamic allocation.
  *

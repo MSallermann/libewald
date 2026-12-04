@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(libewald VERSION 0.1.0 LANGUAGES CXX)
+project(libewald VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
     "${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}")
@@ -74,6 +74,24 @@ if(LIBEWALD_ENABLE_OPENMP)
                 "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${flag}>")
         endforeach()
     endif()
+endif()
+
+# The C ABI uses the same prepared evaluator as C++ callers.
+add_library(ewald_c SHARED src/c_api/api.cpp src/c_api/cpu.cpp)
+add_library(libewald::c_api ALIAS ewald_c)
+set_target_properties(ewald_c PROPERTIES
+    EXPORT_NAME c_api
+    POSITION_INDEPENDENT_CODE ON
+    VERSION ${PROJECT_VERSION}
+    SOVERSION 0)
+target_link_libraries(ewald_c PRIVATE libewald::ewald)
+target_include_directories(ewald_c PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(LIBEWALD_ENABLE_CUDA)
+    target_sources(ewald_c PRIVATE src/c_api/cuda.cu)
+    target_compile_definitions(ewald_c PRIVATE LIBEWALD_C_API_CUDA=1)
+    target_link_libraries(ewald_c PRIVATE libewald::cuda)
 endif()
 
 if(LIBEWALD_BUILD_DOCS)
@@ -155,11 +173,22 @@ if(LIBEWALD_BUILD_EXAMPLES)
     target_link_libraries(example_coupled_yukawa PRIVATE libewald::ewald)
 endif()
 
+if(LIBEWALD_BUILD_EXAMPLES OR BUILD_TESTING)
+    # A separate shared module exercises the extension ABI and owns its kernel state.
+    add_library(example_custom_kernel SHARED examples/custom_kernel_c.cpp)
+    target_link_libraries(example_custom_kernel PRIVATE libewald::c_api libewald::ewald)
+    add_executable(example_prepared_fields examples/prepared_fields.c)
+    target_link_libraries(example_prepared_fields PRIVATE example_custom_kernel libewald::c_api)
+    if(LIBEWALD_ENABLE_FFTW)
+        target_compile_definitions(example_prepared_fields PRIVATE LIBEWALD_HAS_FFTW=1)
+    endif()
+endif()
+
 if(NOT SKBUILD)
     if(LIBEWALD_ENABLE_CUDA)
         install(TARGETS ewald_cuda EXPORT libewaldTargets)
     endif()
-    install(TARGETS ewald EXPORT libewaldTargets
+    install(TARGETS ewald ewald_c EXPORT libewaldTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -186,11 +215,22 @@ if(BUILD_TESTING)
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(Catch2)
     endif()
+    add_executable(test_evaluation_allocations tests/cpp/test_evaluation_allocations.cpp)
+    target_link_libraries(test_evaluation_allocations PRIVATE libewald::c_api libewald::ewald)
+    add_test(NAME libewald_evaluation_allocations COMMAND test_evaluation_allocations)
+    add_executable(test_c_api tests/c/test_api.c)
+    target_link_libraries(test_c_api PRIVATE libewald::c_api)
+    add_test(NAME libewald_c_api COMMAND test_c_api)
+    add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
+    if(LIBEWALD_ENABLE_FFTW)
+        target_compile_definitions(test_c_api PRIVATE LIBEWALD_HAS_FFTW=1)
+    endif()
     add_executable(test_ewald
         tests/cpp/test_coulomb_kernel.cpp
         tests/cpp/test_coulomb_field_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp
         tests/cpp/test_direct.cpp
+        tests/cpp/test_evaluation.cpp
         tests/cpp/test_execution.cpp
         tests/cpp/test_field_convergence.cpp
         tests/cpp/test_fft.cpp
@@ -227,6 +267,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
     add_test(NAME libewald_cpp COMMAND test_ewald)
     if(LIBEWALD_ENABLE_CUDA)
+        add_executable(test_cuda_c_api tests/cuda/test_c_api.cu)
+        target_link_libraries(test_cuda_c_api PRIVATE libewald::c_api libewald::cuda)
+        add_test(NAME libewald_cuda_c_api COMMAND test_cuda_c_api)
+        set_tests_properties(libewald_cuda_c_api PROPERTIES SKIP_RETURN_CODE 77)
         add_executable(test_cuda tests/cuda/test_real_space.cu)
         target_link_libraries(test_cuda PRIVATE libewald::cuda Catch2::Catch2)
         add_test(NAME libewald_cuda COMMAND test_cuda)

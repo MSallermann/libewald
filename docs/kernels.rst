@@ -32,7 +32,7 @@ The base interface does not imply support for energy, forces, or a cell virial.
      - Derivative fields and subsequent translational-force contraction
      - Force calculations that need those derivatives
    * - Several kernels with identical coordinate and source types
-     - Shared source assignment/FFT through ``ParticleMeshFieldPlan``
+     - Shared source assignment/FFT through ``PreparedPlan``
      - Multi-channel PME evaluation; the kernels need not be derivatives
    * - Four analytical field-strain hooks listed below
      - Cell-deformation derivatives through ordinary direct and PME plans
@@ -148,7 +148,7 @@ last when using ``multipole_force``. In the Fourier convention used here,
 :math:`\partial_a` acts as :math:`i k_a`; this often gives an imaginary
 reciprocal operator even when the real-space operator is real.
 
-A ``ParticleMeshFieldPlan`` accepts these kernels as independent channels and
+A ``PreparedPlan`` accepts these kernels as an ordered list and
 shares the source transform. Custom damping in real space must be supplied in
 the derivative kernel too; libewald does not substitute a built-in derivative.
 
