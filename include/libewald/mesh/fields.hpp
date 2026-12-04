@@ -316,7 +316,7 @@ template <HostFftBackend    FftBackend,
           detail::ReciprocalSpaceSummationKernel... Kernels,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
-          ExecutionPolicy             Executor>
+          HostExecutionPolicy         Executor>
     requires(sizeof...(Kernels) > 1 &&
              detail::field_matches_tensor<
                  PositionField,
@@ -356,40 +356,40 @@ void particle_mesh_reciprocal_field_sum_into(
     auto& result_grid = workspace.result_grid();
     result_grid.clear();
 
-    executor.for_each(worker_count,
-                      [&](std::size_t worker, std::size_t executor_worker)
-                      {
-                          static_cast<void>(executor_worker);
-                          auto& private_grid = workspace.source_grid(worker);
-                          private_grid.clear();
-                          const std::size_t first_particle = particle_count * worker / worker_count;
-                          const std::size_t last_particle =
-                              particle_count * (worker + 1) / worker_count;
-                          if (first_particle != last_particle)
-                          {
-                              scatter_to_mesh_range(plan.interpolation(),
-                                                    plan.cell(),
-                                                    plan.parameters().grid,
-                                                    positions,
-                                                    sources,
-                                                    first_particle,
-                                                    last_particle,
-                                                    private_grid);
-                          }
-                      });
-    executor.for_each(source_grid.size(),
-                      [&](std::size_t index, std::size_t worker)
-                      {
-                          static_cast<void>(worker);
-                          scalar_type value = 0.0;
-                          for (std::size_t private_worker = 0; private_worker < worker_count;
-                               ++private_worker)
-                          {
-                              value += workspace.source_grid(private_worker).real(index);
-                          }
-                          source_grid.real(index)      = value;
-                          source_grid.imaginary(index) = 0.0;
-                      });
+    executor.for_each_worker(
+        worker_count,
+        [&](std::size_t worker, std::size_t executor_worker)
+        {
+            static_cast<void>(executor_worker);
+            auto& private_grid = workspace.source_grid(worker);
+            private_grid.clear();
+            const std::size_t first_particle = particle_count * worker / worker_count;
+            const std::size_t last_particle  = particle_count * (worker + 1) / worker_count;
+            if (first_particle != last_particle)
+            {
+                scatter_to_mesh_range(plan.interpolation(),
+                                      plan.cell(),
+                                      plan.parameters().grid,
+                                      positions,
+                                      sources,
+                                      first_particle,
+                                      last_particle,
+                                      private_grid);
+            }
+        });
+    executor.for_each_worker(source_grid.size(),
+                             [&](std::size_t index, std::size_t worker)
+                             {
+                                 static_cast<void>(worker);
+                                 scalar_type value = 0.0;
+                                 for (std::size_t private_worker = 0; private_worker < worker_count;
+                                      ++private_worker)
+                                 {
+                                     value += workspace.source_grid(private_worker).real(index);
+                                 }
+                                 source_grid.real(index)      = value;
+                                 source_grid.imaginary(index) = 0.0;
+                             });
     if (particle_count == 0)
     {
         return;
@@ -398,7 +398,7 @@ void particle_mesh_reciprocal_field_sum_into(
     plan.forward_plan().execute(source_grid);
     const std::size_t point_count    = plan.point_count();
     const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
-    executor.for_each(
+    executor.for_each_worker(
         point_count,
         [&](std::size_t point, std::size_t worker)
         {
@@ -461,7 +461,7 @@ void particle_mesh_reciprocal_field_sum_into(
                  constexpr std::size_t grid_offset =
                      ParticleMeshFieldPlan<FftBackend, Interpolation, Kernels...>::
                          template result_component_offset<Index>();
-                 executor.for_each(
+                 executor.for_each_worker(
                      particle_count,
                      [&](std::size_t particle, std::size_t executor_worker)
                      {
@@ -556,7 +556,7 @@ template <HostFftBackend    FftBackend,
           detail::TensorFieldArgument SourceField,
           class ZeroModeContexts,
           RealSpaceNeighborList NeighborList,
-          ExecutionPolicy       Executor>
+          HostExecutionPolicy   Executor>
     requires(sizeof...(Kernels) > 1 &&
              detail::field_matches_tensor<
                  PositionField,

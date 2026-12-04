@@ -66,13 +66,14 @@ TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]
     positions(1, 0) = 1.0;
 
     libewald::VerletNeighborList<> neighbors;
-    neighbors.rebuild(cell, positions, 1.1, 0.5, libewald::OpenMPExecutor{2});
+    const libewald::OpenMPExecutor executor{2};
+    neighbors.rebuild(cell, positions, 1.1, 0.5, executor);
     REQUIRE(neighbors.particle_count() == positions.size());
     REQUIRE(neighbors.neighbors(0).size() == 2);
-    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, 1.1));
+    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, 1.1, executor));
 
     positions(1, 0) = 1.2;
-    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, 1.1));
+    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, 1.1, executor));
 
     libewald::TensorField<double> charges(2);
     charges(0) = 2.0;
@@ -85,8 +86,8 @@ TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
 
     positions(1, 0) = 1.3;
-    REQUIRE(neighbors.needs_rebuild(cell, positions, 1.1));
-    REQUIRE(neighbors.needs_rebuild(cubic_cell(11.0), positions, 1.1));
+    REQUIRE(neighbors.needs_rebuild(cell, positions, 1.1, executor));
+    REQUIRE(neighbors.needs_rebuild(cubic_cell(11.0), positions, 1.1, executor));
 }
 
 TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[neighbor_list]")
@@ -151,4 +152,13 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
 
     REQUIRE(filtered(0) == Catch::Approx(direct(0)));
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
+}
+
+#include "../common/neighbor_workflow.hpp"
+
+TEST_CASE("Prepared real-space workflow uses the selected host executor", "[neighbor_list]")
+{
+    neighbor_tests::check_workflow<float>(libewald::OpenMPExecutor{2});
+    neighbor_tests::check_workflow<double>(libewald::OpenMPExecutor{2});
+    neighbor_tests::check_workflow<double>(libewald::SerialExecutor{});
 }

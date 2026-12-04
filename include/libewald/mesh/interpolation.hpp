@@ -575,7 +575,7 @@ template <MeshInterpolation Interpolation,
           detail::TensorFieldArgument PositionField,
           MeshBuffer Buffer,
           detail::TensorFieldArgument ResultField,
-          ExecutionPolicy Executor>
+          HostExecutionPolicy Executor>
     requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
              std::same_as<typename std::remove_cvref_t<ResultField>::value_type, typename Interpolation::scalar_type> &&
              std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
@@ -605,7 +605,7 @@ void gather_from_mesh(const Interpolation& interpolation,
     }
 
     const auto result_offsets = detail::logical_offsets<0, result_field_type::rank>(results[0]);
-    executor.for_each(
+    executor.for_each_worker(
         positions.size(),
         [&](std::size_t particle, std::size_t worker)
         {

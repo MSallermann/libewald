@@ -33,6 +33,11 @@ FILE_PATTERNS          = *.hpp
 RECURSIVE              = YES
 EXCLUDE_SYMBOLS        = libewald::detail
 
+# Strip execution-space annotations and include CUDA-only public members.
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED            = LIBEWALD_HOST_DEVICE= DOXYGEN
+
 SOURCE_BROWSER         = YES
 INLINE_SOURCES         = NO
 REFERENCED_BY_RELATION = YES

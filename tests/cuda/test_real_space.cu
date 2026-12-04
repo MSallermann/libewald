@@ -1,16 +1,25 @@
+#include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <iostream>
-#include <libewald/cuda/real_space.hpp>
+#include <libewald/backends/cuda.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
+#include <libewald/real_space.hpp>
 #include <libewald/strain.hpp>
+#include <thread>
 #include <vector>
 
 namespace
 {
+struct DefaultInitializedValue
+{
+    int number = 7;
+};
+
 // An internal two-component Yukawa interaction, deliberately unrelated to
 // Cartesian multipoles. A packed radial operator exercises custom contraction.
 template <class Real>
@@ -94,22 +103,25 @@ void compare_real_space(Kernel kernel)
         cudaStream_t value;
         ~StreamOwner() { cudaStreamDestroy(value); }
     } owner{stream};
-    libewald::CudaExecutor             executor(stream);
+    libewald::CudaExecutor             executor(0, stream);
     const libewald::PeriodicCell<Real> initial_cell(lattice);
-    libewald::CudaRealSpacePlan        plan(initial_cell, kernel, cutoff, executor);
+    // Preparation and evaluation may use distinct streams: every operation
+    // receives its execution context explicitly, and preparation has completed.
+    libewald::RealSpacePlan plan(initial_cell, kernel, cutoff, libewald::CudaExecutor{0});
 
     for (const std::size_t count : {std::size_t{0}, std::size_t{1}, std::size_t{7}})
     {
         CAPTURE(count);
         libewald::TensorField<Real, 3>               positions(count);
         libewald::detail::field_for_tensor_t<Source> sources(count);
-        std::vector<Real>                            packed_positions(count * 3);
-        std::vector<Real>                            packed_sources(count * Source::size);
+        libewald::CudaHostBuffer<Real>               packed_positions(count * 3);
+        libewald::CudaHostBuffer<Real>               packed_sources(count * Source::size);
         // Two guard elements ensure the strided output does not overwrite padding.
-        std::vector<Real>          packed_results(count * Result::size + 2, Real{-99});
-        libewald::CudaBuffer<Real> device_positions(packed_positions.size());
-        libewald::CudaBuffer<Real> device_sources(packed_sources.size());
-        libewald::CudaBuffer<Real> device_results(packed_results.size());
+        libewald::CudaHostBuffer<Real> packed_results(count * Result::size + 2);
+        std::fill_n(packed_results.data(), packed_results.size(), Real{-99});
+        libewald::CudaBuffer<Real> device_positions(packed_positions.size(), executor);
+        libewald::CudaBuffer<Real> device_sources(packed_sources.size(), executor);
+        libewald::CudaBuffer<Real> device_results(packed_results.size(), executor);
         auto                       hp = strided_view<Coordinate>(packed_positions.data(), count);
         auto                       hs = strided_view<Source>(packed_sources.data(), count);
         auto                       dp = strided_view<Coordinate>(device_positions.data(), count);
@@ -122,7 +134,7 @@ void compare_real_space(Kernel kernel)
             auto changed = lattice;
             changed(0, 0) += static_cast<Real>(step) * Real{0.2};
             libewald::PeriodicCell cell(changed);
-            plan.update_cell(cell);
+            plan.update_cell(cell, executor);
             for (std::size_t particle = 0; particle < count; ++particle)
             {
                 Coordinate fractional;
@@ -139,19 +151,24 @@ void compare_real_space(Kernel kernel)
                     hs[particle].data()[offsets[component]] = sources[particle].data()[component] =
                         Real{0.2} * static_cast<Real>(particle + component + 1 + step);
             }
-            device_positions.upload(packed_positions, executor);
-            device_sources.upload(packed_sources, executor);
-            device_results.upload(packed_results, executor);
+            device_positions.upload_async({packed_positions.data(), packed_positions.size()},
+                                          executor);
+            device_sources.upload_async({packed_sources.data(), packed_sources.size()}, executor);
+            device_results.upload_async({packed_results.data(), packed_results.size()}, executor);
             const auto reference = libewald::real_space_sum(
                 cell, kernel, positions, sources, cutoff, libewald::AllPairsNeighborList(count));
+            libewald::VerletNeighborList<Real, libewald::CudaExecutor> neighbors;
+            neighbors.rebuild(cell, dp, cutoff, Real{0.4}, executor);
+            REQUIRE_FALSE(neighbors.needs_rebuild(cell, dp, cutoff, executor));
             // Repeated evaluation must overwrite, not accumulate, and retain the same buffers.
             const auto* address = device_results.data();
-            plan.evaluate_into(dp, ds, dr);
-            plan.evaluate_into(dp, ds, dr);
-            device_results.download(packed_results, executor);
+            plan.evaluate_into(dp, ds, dr, libewald::AllPairsNeighborList(count), executor);
+            plan.evaluate_into(dp, ds, dr, neighbors.view(), executor);
+            device_results.download_async({packed_results.data(), packed_results.size()}, executor);
+            executor.synchronize();
             CHECK(device_results.data() == address);
-            CHECK(packed_results.front() == Real{-99});
-            CHECK(packed_results.back() == Real{-99});
+            CHECK(packed_results.data()[0] == Real{-99});
+            CHECK(packed_results.data()[packed_results.size() - 1] == Real{-99});
             const auto output = strided_view<Result>(packed_results.data() + 1, count);
             for (std::size_t particle = 0; particle < count; ++particle)
             {
@@ -172,7 +189,9 @@ void compare_real_space(Kernel kernel)
             auto smaller = dr;
             using View   = decltype(dr);
             smaller      = View(dr.data(), count - 1, dr.strides());
-            CHECK_THROWS_AS(plan.evaluate_into(dp, ds, smaller), std::invalid_argument);
+            CHECK_THROWS_AS(plan.evaluate_into(
+                                dp, ds, smaller, libewald::AllPairsNeighborList(count), executor),
+                            std::invalid_argument);
         }
     }
 }
@@ -204,20 +223,126 @@ TEST_CASE("CUDA real-space results match CPU in double precision", "[cuda]")
 
 TEST_CASE("CUDA execution and device storage are reusable", "[cuda]")
 {
-    libewald::CudaExecutor    executor;
-    libewald::CudaBuffer<int> storage(1000);
+    libewald::CudaExecutor    executor(0);
+    libewald::CudaBuffer<int> storage(1000, executor);
     auto*                     pointer = storage.data();
     executor.for_each(storage.size(), [pointer] __device__(std::size_t i) { pointer[i] = int(i); });
-    std::vector<int> result(storage.size());
-    storage.download(result, executor);
-    for (std::size_t i = 0; i < result.size(); ++i) CHECK(result[i] == int(i));
+    libewald::CudaHostBuffer<int> result(storage.size());
+    storage.download_async({result.data(), result.size()}, executor);
+    executor.synchronize();
+    for (std::size_t i = 0; i < result.size(); ++i) CHECK(result.data()[i] == int(i));
     auto moved = std::move(storage);
     CHECK(storage.size() == 0);
     CHECK(storage.data() == nullptr);
     CHECK(moved.data() == pointer);
-    CHECK_THROWS_AS(moved.upload(std::span<const int>{}, executor), std::invalid_argument);
-    CHECK_THROWS_AS(libewald::CudaBuffer<double>(std::numeric_limits<std::size_t>::max()),
+    CHECK_THROWS_AS(moved.upload_async(std::span<const int>{}, executor), std::invalid_argument);
+    CHECK_THROWS_AS(libewald::CudaBuffer<double>(std::numeric_limits<std::size_t>::max(), executor),
                     std::length_error);
+}
+
+TEST_CASE("CUDA transfers enqueue without waiting and preserve value initialization", "[cuda]")
+{
+    // Both host and device buffers must use T{}, including nonzero default members.
+    using Value         = DefaultInitializedValue;
+    cudaStream_t stream = nullptr;
+    libewald::detail::check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    struct StreamOwner
+    {
+        cudaStream_t value;
+        ~StreamOwner() { cudaStreamDestroy(value); }
+    } owner{stream};
+    const libewald::CudaExecutor    executor(0, stream);
+    libewald::CudaBuffer<Value>     device(8, executor);
+    libewald::CudaHostBuffer<Value> input(8), output(8);
+    device.download_async({output.data(), output.size()}, executor);
+    executor.synchronize();
+    for (std::size_t i = 0; i < output.size(); ++i)
+    {
+        CHECK(output.data()[i].number == 7);
+        CHECK(input.data()[i].number == 7);
+        input.data()[i].number = static_cast<int>(i + 20);
+    }
+    std::vector<Value> pageable(8);
+    CHECK_THROWS_AS(device.upload_async(pageable, executor), std::invalid_argument);
+    CHECK_THROWS_AS(device.download_async(pageable, executor), std::invalid_argument);
+
+    struct Gate
+    {
+        std::atomic<bool> release{false};
+        bool              timed_out = false;
+    } gate;
+    // Hold the stream behind a host callback. A hidden synchronization inside a
+    // transfer would wait for the timeout; the async API lets us release it here.
+    libewald::detail::check_cuda(cudaLaunchHostFunc(
+        stream,
+        [](void* data)
+        {
+            auto&      gate     = *static_cast<Gate*>(data);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!gate.release.load())
+            {
+                if (std::chrono::steady_clock::now() >= deadline)
+                {
+                    gate.timed_out = true;
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        },
+        &gate));
+    try
+    {
+        device.upload_async({input.data(), input.size()}, executor);
+        device.download_async({output.data(), output.size()}, executor);
+    }
+    catch (...)
+    {
+        gate.release = true;
+        executor.synchronize();
+        throw;
+    }
+    gate.release = true;
+    executor.synchronize();
+    CHECK_FALSE(gate.timed_out);
+    for (std::size_t i = 0; i < output.size(); ++i)
+        CHECK(output.data()[i].number == static_cast<int>(i + 20));
+}
+
+TEST_CASE("CUDA operations select their device and restore the caller's device", "[cuda]")
+{
+    int count = 0;
+    libewald::detail::check_cuda(cudaGetDeviceCount(&count));
+    const int                               ambient = count > 1 ? 1 : 0;
+    const libewald::detail::CudaDeviceScope ambient_scope(ambient);
+    const auto                              check_current = [ambient]
+    {
+        int current = -1;
+        libewald::detail::check_cuda(cudaGetDevice(&current));
+        CHECK(current == ambient);
+    };
+    const libewald::CudaExecutor executor(0);
+    check_current();
+    libewald::CudaHostBuffer<int> host(1);
+    {
+        libewald::CudaBuffer<int> device(1, executor);
+        check_current();
+        CHECK(device.device() == 0);
+        auto* pointer = device.data();
+        executor.for_each(1, [pointer] __device__(std::size_t) { *pointer = 42; });
+        check_current();
+        device.download_async({host.data(), host.size()}, executor);
+        check_current();
+        executor.synchronize();
+        check_current();
+        CHECK(host.data()[0] == 42);
+        if (count > 1)
+        {
+            const libewald::CudaExecutor other(1);
+            CHECK_THROWS_AS(device.download_async({host.data(), host.size()}, other),
+                            std::invalid_argument);
+        }
+    }
+    check_current();  // Destruction must select the allocation device as well.
 }
 
 int main(int argc, char** argv)
@@ -237,4 +362,20 @@ int main(int argc, char** argv)
         return 1;
     }
     return Catch::Session().run(argc, argv);
+}
+
+#include "../common/neighbor_workflow.hpp"
+
+TEST_CASE("Prepared CUDA workflow accepts Verlet and caller-owned neighbor lists",
+          "[cuda][neighbor_list]")
+{
+    cudaStream_t stream = nullptr;
+    libewald::detail::check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    struct StreamOwner
+    {
+        cudaStream_t stream;
+        ~StreamOwner() { cudaStreamDestroy(stream); }
+    } owner{stream};
+    neighbor_tests::check_workflow<float>(libewald::CudaExecutor{0, stream});
+    neighbor_tests::check_workflow<double>(libewald::CudaExecutor{0, stream});
 }

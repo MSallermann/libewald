@@ -299,6 +299,16 @@ struct IsTensorFieldArgument<TensorFieldView<T, Extents...>> : std::true_type
 template <class T>
 concept TensorFieldArgument = IsTensorFieldArgument<std::remove_cvref_t<T>>::value;
 
+// Borrow owners, while retaining the layout and constness of existing views.
+template <TensorFieldArgument Field>
+auto borrow_field(const Field& field)
+{
+    if constexpr (requires { field.view(); })
+        return field.view();
+    else
+        return field;
+}
+
 /// @brief Check that a field's component type and shape match a tensor type.
 template <TensorFieldArgument Field, class TensorType>
 consteval bool field_matches_tensor()

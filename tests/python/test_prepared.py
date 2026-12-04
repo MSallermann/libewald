@@ -34,7 +34,7 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
 
     assert neighbors.particle_count == positions.shape[0]
     assert neighbors.skin == pytest.approx(0.5)
-    assert not neighbors.needs_rebuild(cell, positions, cutoff=2.0)
+    assert not neighbors.needs_rebuild(cell, positions, cutoff=2.0, threads=1)
 
     reference_plan = libewald.PreparedEwald(
         cell,
@@ -58,7 +58,7 @@ def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
 
     moved = positions.copy()
     moved[0, 0] += 0.3
-    assert neighbors.needs_rebuild(cell, moved, cutoff=2.0)
+    assert neighbors.needs_rebuild(cell, moved, cutoff=2.0, threads=2)
 
 
 def test_prepared_ewald_reuses_caller_owned_output():

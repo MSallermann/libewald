@@ -430,7 +430,7 @@ class ReciprocalFieldWorkspace
 template <detail::ReciprocalSpaceSummationKernel... Kernels,
           detail::TensorFieldArgument PositionField,
           detail::TensorFieldArgument SourceField,
-          ExecutionPolicy             Executor>
+          HostExecutionPolicy         Executor>
     requires(sizeof...(Kernels) > 1 &&
              detail::field_matches_tensor<
                  PositionField,
@@ -483,7 +483,7 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
     }(std::index_sequence_for<Kernels...>{});
 
     // Clear every channel's worker-local accumulation fields.
-    executor.for_each(
+    executor.for_each_worker(
         worker_count * particle_count,
         [&](std::size_t index, std::size_t worker)
         {
@@ -508,7 +508,7 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
         });
 
     const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
-    executor.for_each(
+    executor.for_each_worker(
         plan.reciprocal_vectors().size(),
         [&](std::size_t wavevector_index, std::size_t worker)
         {
@@ -563,7 +563,7 @@ void reciprocal_space_sum_into(const ReciprocalFieldPlan<Kernels...>& plan,
             }(std::index_sequence_for<Kernels...>{});
         });
 
-    executor.for_each(
+    executor.for_each_worker(
         particle_count,
         [&](std::size_t particle, std::size_t worker)
         {

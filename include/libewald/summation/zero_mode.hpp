@@ -48,7 +48,7 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
  * only nonzero reciprocal lattice vectors. This mechanical separation does not
  * imply that the zero mode is omitted from the complete Ewald sum.
  */
-template <detail::ZeroModeKernel Kernel, ExecutionPolicy Executor>
+template <detail::ZeroModeKernel Kernel, HostExecutionPolicy Executor>
 void zero_mode_into(const Kernel&                                                 kernel,
                     const typename Kernel::zero_mode_context_type&                context,
                     detail::field_view_for_tensor_t<typename Kernel::result_type> results,
@@ -64,7 +64,7 @@ void zero_mode_into(const Kernel&                                               
     const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
     const auto value_offsets  = detail::logical_offsets<0, result_type::rank>(value);
 
-    executor.for_each(
+    executor.for_each_worker(
         results.size(),
         [&](std::size_t particle, std::size_t worker)
         {

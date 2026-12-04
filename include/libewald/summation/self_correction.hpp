@@ -51,7 +51,7 @@ concept SelfCorrectionKernel =
  */
 template <detail::SelfCorrectionKernel Kernel,
           detail::TensorFieldArgument  SourceField,
-          ExecutionPolicy              Executor>
+          HostExecutionPolicy          Executor>
     requires(detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void self_correction_into(const Kernel&                                                 kernel,
                           const SourceField&                                            sources,
@@ -71,7 +71,7 @@ void self_correction_into(const Kernel&                                         
     const auto self_operator  = kernel.self();
     const auto result_offsets = detail::logical_offsets<0, result_type::rank>(results[0]);
 
-    executor.for_each(
+    executor.for_each_worker(
         sources.size(),
         [&](std::size_t particle, std::size_t worker)
         {

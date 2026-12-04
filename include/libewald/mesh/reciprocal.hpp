@@ -26,7 +26,7 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
           MeshInterpolation                      Interpolation,
           detail::TensorFieldArgument            PositionField,
           detail::TensorFieldArgument            SourceField,
-          ExecutionPolicy                        Executor>
+          HostExecutionPolicy                        Executor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void particle_mesh_reciprocal_sum_into(
@@ -59,7 +59,7 @@ void particle_mesh_reciprocal_sum_into(
     const auto shape       = plan.parameters().grid;
     const auto point_count = plan.point_count();
 
-    executor.for_each(
+    executor.for_each_worker(
         worker_count,
         [&](std::size_t worker, std::size_t executor_worker)
         {
@@ -80,19 +80,19 @@ void particle_mesh_reciprocal_sum_into(
                                       private_grid);
             }
         });
-    executor.for_each(source_grid.size(),
-                      [&](std::size_t index, std::size_t worker)
-                      {
-                          static_cast<void>(worker);
-                          scalar_type real_value = 0.0;
-                          for (std::size_t private_worker = 0; private_worker < worker_count;
-                               ++private_worker)
-                          {
-                              real_value += workspace.source_grid(private_worker).real(index);
-                          }
-                          source_grid.real(index)      = real_value;
-                          source_grid.imaginary(index) = 0.0;
-                      });
+    executor.for_each_worker(
+        source_grid.size(),
+        [&](std::size_t index, std::size_t worker)
+        {
+            static_cast<void>(worker);
+            scalar_type real_value = 0.0;
+            for (std::size_t private_worker = 0; private_worker < worker_count; ++private_worker)
+            {
+                real_value += workspace.source_grid(private_worker).real(index);
+            }
+            source_grid.real(index)      = real_value;
+            source_grid.imaginary(index) = 0.0;
+        });
     if (positions.empty())
     {
         return;
@@ -100,7 +100,7 @@ void particle_mesh_reciprocal_sum_into(
 
     plan.forward_plan().execute(source_grid);
     const scalar_type inverse_volume = scalar_type{1} / plan.cell().volume();
-    executor.for_each(
+    executor.for_each_worker(
         point_count,
         [&](std::size_t point, std::size_t worker)
         {

@@ -20,26 +20,39 @@ libewald::PeriodicCell<> cubic_cell(double side_length)
 
 }  // namespace
 
+TEST_CASE("Common executor loops accept single-index callbacks", "[execution]")
+{
+    const auto check = [](const libewald::ExecutionPolicy auto& executor)
+    {
+        std::vector<std::size_t> values(97);
+        executor.for_each(values.size(), [&](std::size_t index) { values[index] = index + 1; });
+        executor.synchronize();
+        for (std::size_t i = 0; i < values.size(); ++i) CHECK(values[i] == i + 1);
+    };
+    check(libewald::SerialExecutor{});
+    check(libewald::OpenMPExecutor{2});
+}
+
 TEST_CASE("Executors visit every loop index exactly once", "[execution]")
 {
     constexpr std::size_t count = 97;
     std::vector<int>      serial_visits(count);
-    libewald::SerialExecutor{}.for_each(count,
-                                        [&](std::size_t index, std::size_t worker)
-                                        {
-                                            REQUIRE(worker == 0);
-                                            ++serial_visits[index];
-                                        });
+    libewald::SerialExecutor{}.for_each_worker(count,
+                                               [&](std::size_t index, std::size_t worker)
+                                               {
+                                                   REQUIRE(worker == 0);
+                                                   ++serial_visits[index];
+                                               });
 
     std::vector<int>               parallel_visits(count);
     std::vector<std::size_t>       workers(count);
     const libewald::OpenMPExecutor parallel(2);
-    parallel.for_each(count,
-                      [&](std::size_t index, std::size_t worker)
-                      {
-                          workers[index] = worker;
-                          ++parallel_visits[index];
-                      });
+    parallel.for_each_worker(count,
+                             [&](std::size_t index, std::size_t worker)
+                             {
+                                 workers[index] = worker;
+                                 ++parallel_visits[index];
+                             });
 
     for (std::size_t index = 0; index < count; ++index)
     {

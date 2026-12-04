@@ -777,15 +777,20 @@ The columns of ``lattice`` are the real-space lattice vectors.
             [](const libewald::VerletNeighborList<>& self,
                const libewald::PeriodicCell<>&       cell,
                const py::buffer&                     positions,
-               double                                cutoff)
+               double                                cutoff,
+               std::size_t                           threads)
             {
                 const auto position_buffer = checked_buffer(positions, "positions");
                 const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-                return self.needs_rebuild(cell, position_field, cutoff);
+                const libewald::OpenMPExecutor executor(threads);
+                py::gil_scoped_release         release;
+                return self.needs_rebuild(cell, position_field, cutoff, executor);
             },
             py::arg("cell"),
             py::arg("positions"),
-            py::arg("cutoff"))
+            py::arg("cutoff"),
+            py::arg("threads") = 0,
+            R"doc(Check validity using the requested OpenMP thread count (zero uses the runtime default).)doc")
         .def_property_readonly("particle_count", &libewald::VerletNeighborList<>::particle_count)
         .def_property_readonly("skin", &libewald::VerletNeighborList<>::skin);
 

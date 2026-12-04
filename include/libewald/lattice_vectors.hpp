@@ -65,9 +65,10 @@ inline std::int64_t checked_floor(Real value)
 
 /// @brief Return the Euclidean norm of a three-dimensional vector.
 template <std::floating_point Real>
-inline Real vector_norm(const Tensor<Real, 3>& vector) noexcept
+LIBEWALD_HOST_DEVICE inline Real vector_norm(const Tensor<Real, 3>& vector) noexcept
 {
-    return std::hypot(vector(0), vector(1), vector(2));
+    // The two-argument overload is also available in device code.
+    return std::hypot(std::hypot(vector(0), vector(1)), vector(2));
 }
 
 /// @brief Form a Cartesian vector from integer coefficients and matrix columns.
@@ -98,6 +99,25 @@ LIBEWALD_HOST_DEVICE inline Tensor<Real, 3> centered_displacement(
         fractional(axis) -= std::floor(fractional(axis) + Real{0.5});
     }
     return cell.fractional_to_cartesian(fractional);
+}
+// The callback returns true to stop searching (used by neighbor construction).
+// Both prepared CPU and GPU paths use this exact periodic-image/cutoff logic.
+template <std::floating_point Real, class Callback>
+LIBEWALD_HOST_DEVICE bool visit_cached_images(const PeriodicCell<Real>& cell,
+                                              const Tensor<Real, 3>&    displacement,
+                                              const Tensor<Real, 3>*    translations,
+                                              std::size_t               count,
+                                              Real                      cutoff,
+                                              const Callback&           callback)
+{
+    const auto centered = centered_displacement(cell, displacement);
+    for (std::size_t image = 0; image < count; ++image)
+    {
+        auto vector = centered;
+        for (std::size_t axis = 0; axis < 3; ++axis) vector(axis) += translations[image](axis);
+        if (vector_norm(vector) <= cutoff && callback(vector)) return true;
+    }
+    return false;
 }
 }  // namespace detail
 
@@ -226,19 +246,16 @@ inline void for_each_cached_real_space_vector(const PeriodicCell<Real>&         
                                               const Callback&                     callback)
 {
     detail::validate_cutoff(cutoff);
-    const auto centered = detail::centered_displacement(cell, displacement);
-    for (const auto& translation : translations)
-    {
-        auto vector = centered;
-        for (std::size_t component = 0; component < 3; ++component)
-        {
-            vector(component) += translation(component);
-        }
-        if (detail::vector_norm(vector) <= cutoff)
-        {
-            callback(vector);
-        }
-    }
+    detail::visit_cached_images(cell,
+                                displacement,
+                                translations.data(),
+                                translations.size(),
+                                cutoff,
+                                [&](const auto& vector)
+                                {
+                                    callback(vector);
+                                    return false;
+                                });
 }
 
 /**

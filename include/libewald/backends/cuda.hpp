@@ -5,10 +5,15 @@
  */
 
 #include <cuda_runtime.h>
-
+#if defined(__CUDACC__)
+#include <cub/device/device_reduce.cuh>
+#include <cub/device/device_scan.cuh>
+#endif
 #include <algorithm>
 #include <cstddef>
+#include <libewald/detail/execution_storage.hpp>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -26,6 +31,52 @@ inline void check_cuda(cudaError_t status)
         throw std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(status));
 }
 
+/** @brief Select a device for one operation, restoring the caller's device on exit. */
+class CudaDeviceScope
+{
+   public:
+    explicit CudaDeviceScope(int device)
+    {
+        check_cuda(cudaGetDevice(&previous_));
+        changed_ = previous_ != device;
+        if (changed_) check_cuda(cudaSetDevice(device));
+    }
+    ~CudaDeviceScope()
+    {
+        if (changed_) cudaSetDevice(previous_);
+    }
+    CudaDeviceScope(const CudaDeviceScope&)            = delete;
+    CudaDeviceScope& operator=(const CudaDeviceScope&) = delete;
+
+   private:
+    int  previous_ = 0;
+    bool changed_  = false;
+};
+
+// Destruction cannot report errors. Explicit synchronization reports execution
+// failures before release; each allocation remembers its own device for cleanup.
+inline void free_cuda_allocation(void* pointer, int device) noexcept
+{
+    if (!pointer) return;
+    int previous = 0;
+    if (cudaGetDevice(&previous) != cudaSuccess) return;
+    if (previous != device && cudaSetDevice(device) != cudaSuccess) return;
+    cudaFree(pointer);
+    if (previous != device) cudaSetDevice(previous);
+}
+
+inline void require_pinned_host_memory(const void* pointer)
+{
+    cudaPointerAttributes attributes{};
+    const auto            status = cudaPointerGetAttributes(&attributes, pointer);
+    if (status == cudaErrorInvalidValue)
+        cudaGetLastError();
+    else
+        check_cuda(status);
+    if (status == cudaErrorInvalidValue || attributes.type != cudaMemoryTypeHost)
+        throw std::invalid_argument("Asynchronous CUDA transfers require pinned host memory");
+}
+
 #ifdef __CUDACC__
 template <class Callback>
 __global__ void cuda_for_each(std::size_t count, Callback callback)
@@ -40,25 +91,38 @@ __global__ void cuda_for_each(std::size_t count, Callback callback)
 }  // namespace detail
 
 /**
- * @brief Submit indexed device callbacks to a borrowed CUDA stream.
+ * @brief Submit indexed callbacks on an explicit CUDA device and borrowed stream.
  *
- * This is a device executor, not a host ExecutionPolicy: callbacks receive only
- * an index, run asynchronously, and cannot access ordinary host memory. No
- * stable CPU-style worker index or per-worker host workspace is provided.
- * The stream and all referenced storage must outlive queued work. Keep the
- * CUDA device current on the host thread for all operations on this executor.
+ * Implements ExecutionPolicy, with callback(index) and synchronize(). Operations
+ * select device() and restore the caller's current device. A borrowed stream must
+ * belong to this device and outlive submitted work; nullptr selects that device's
+ * default stream. Callbacks and referenced storage must be valid on the device.
  */
 class CudaExecutor
 {
    public:
-    /// @brief Borrow a stream; nullptr selects the CUDA default stream.
-    explicit CudaExecutor(cudaStream_t stream = nullptr) noexcept : stream_(stream) {}
+    /// @brief Select a device explicitly and borrow a stream belonging to it.
+    explicit CudaExecutor(int device, cudaStream_t stream = nullptr)
+        : device_(device), stream_(stream)
+    {
+        if (device < 0) throw std::invalid_argument("CUDA device index must be nonnegative");
+        const detail::CudaDeviceScope scope(device_);
+        unsigned                      flags = 0;
+        detail::check_cuda(cudaStreamGetFlags(stream_, &flags));
+    }
+
+    /// @brief Return the selected CUDA device ordinal.
+    [[nodiscard]] int device() const noexcept { return device_; }
 
     /// @brief Return the borrowed stream for transfers and external CUDA work.
     [[nodiscard]] cudaStream_t stream() const noexcept { return stream_; }
 
     /// @brief Wait for queued operations and report asynchronous execution errors.
-    void synchronize() const { detail::check_cuda(cudaStreamSynchronize(stream_)); }
+    void synchronize() const
+    {
+        const detail::CudaDeviceScope scope(device_);
+        detail::check_cuda(cudaStreamSynchronize(stream_));
+    }
 
 #if defined(__CUDACC__) || defined(DOXYGEN)
     /**
@@ -73,8 +137,9 @@ class CudaExecutor
     {
         static_assert(std::is_trivially_copyable_v<Callback>);
         if (count == 0) return;
-        constexpr unsigned threads = 128;
-        const auto         blocks =
+        const detail::CudaDeviceScope scope(device_);
+        constexpr unsigned            threads = 128;
+        const auto                    blocks =
             static_cast<unsigned>(std::min<std::size_t>(1 + (count - 1) / threads, 65535));
         detail::cuda_for_each<<<blocks, threads, 0, stream_>>>(count, callback);
         detail::check_cuda(cudaGetLastError());
@@ -82,19 +147,105 @@ class CudaExecutor
 #endif
 
    private:
+    int          device_;
     cudaStream_t stream_;
 };
 
+#if defined(__CUDACC__)
+static_assert(ExecutionPolicy<CudaExecutor>);
+static_assert(!HostExecutionPolicy<CudaExecutor>);
+#endif
+
 /**
- * @brief Move-only, uninitialized device allocation with explicit host transfers.
+ * @brief Portable pinned host storage for asynchronous CUDA transfers.
  * @tparam T Trivially copyable and trivially destructible element type.
  *
- * Allocate once, then construct TensorFieldView objects over data() to describe
- * tensor shapes and strides. data() must never be dereferenced on the host.
- * No implicit transfers, resizing, or element initialization take place.
- * Finish queued uses before destruction or move assignment; keep the allocation's
- * CUDA device current. External device allocations can be viewed directly without
- * using this owner.
+ * Elements are value-initialized. Keep this storage alive and do not read a
+ * download destination or change an upload source until its executor completes.
+ * External cudaHostAlloc/cudaHostRegister storage can also be passed as spans.
+ */
+template <class T>
+class CudaHostBuffer
+{
+    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
+    static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>);
+    static_assert(alignof(T) <= 256);
+
+   public:
+    /// @brief Stored element type.
+    using value_type = T;
+    /// @brief Allocate portable pinned host memory and value-initialize count elements.
+    explicit CudaHostBuffer(std::size_t count = 0) : size_(count)
+    {
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            throw std::length_error("CUDA host buffer byte count exceeds size_t");
+        if (count == 0) return;
+        void* allocation = nullptr;
+        detail::check_cuda(cudaHostAlloc(&allocation, count * sizeof(T), cudaHostAllocPortable));
+        data_ = static_cast<T*>(allocation);
+        try
+        {
+            std::uninitialized_value_construct_n(data_, count);
+        }
+        catch (...)
+        {
+            cudaFreeHost(data_);
+            throw;
+        }
+    }
+    /// @brief Release pinned storage after queued transfers have completed.
+    ~CudaHostBuffer()
+    {
+        if (data_) cudaFreeHost(data_);
+    }
+    CudaHostBuffer(const CudaHostBuffer&)            = delete;
+    CudaHostBuffer& operator=(const CudaHostBuffer&) = delete;
+    /// @brief Transfer ownership without moving elements.
+    CudaHostBuffer(CudaHostBuffer&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0))
+    {
+    }
+    /// @brief Release current storage and take ownership; finish queued uses first.
+    CudaHostBuffer& operator=(CudaHostBuffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            if (data_) cudaFreeHost(data_);
+            data_ = std::exchange(other.data_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+        }
+        return *this;
+    }
+    /// @brief Return the underlying pointer for views or explicit transfers.
+    [[nodiscard]] T* data() noexcept { return data_; }
+    /// @brief Return a read-only pointer in this buffer's memory space.
+    [[nodiscard]] const T* data() const noexcept { return data_; }
+    /// @brief Return the allocated element count.
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+
+   private:
+    T*          data_ = nullptr;
+    std::size_t size_ = 0;
+};
+
+namespace detail
+{
+template <class T>
+struct InitializeDeviceElements
+{
+    T*                        data;
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const { data[index] = T{}; }
+};
+}  // namespace detail
+
+/**
+ * @brief Move-only, value-initialized allocation on an explicitly selected device.
+ * @tparam T Trivially copyable/destructible type with a device-callable T{}.
+ *
+ * Allocation is a synchronous preparation step; all elements have their T{}
+ * value when construction returns, matching CPU buffers. Transfers enqueue
+ * work without waiting and require pinned host spans. Finish queued uses before
+ * destruction or move assignment. Cleanup selects the allocation's device.
  */
 template <class T>
 class CudaBuffer
@@ -104,88 +255,234 @@ class CudaBuffer
     static_assert(alignof(T) <= 256, "CUDA allocation guarantees at least 256-byte alignment");
 
    public:
-    /// Stored element type.
+    /// @brief Stored element type.
     using value_type = T;
-
-    /// @brief Allocate count elements without initializing them; zero allocates nothing.
-    explicit CudaBuffer(std::size_t count = 0) : size_(count)
+    /// @brief Empty, unbound allocation, suitable for deferred preparation.
+    CudaBuffer() = default;
+#if defined(__CUDACC__) || defined(DOXYGEN)
+    /// @brief Allocate and value-initialize count elements on executor.device(), then wait.
+    CudaBuffer(std::size_t count, const CudaExecutor& executor)
+        : size_(count), device_(executor.device())
     {
         if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
             throw std::length_error("CUDA buffer byte count exceeds size_t");
-        if (count != 0)
+        if (count == 0) return;
+        const detail::CudaDeviceScope scope(device_);
+        void*                         allocation = nullptr;
+        detail::check_cuda(cudaMalloc(&allocation, count * sizeof(T)));
+        data_ = static_cast<T*>(allocation);
+        try
         {
-            void* allocation = nullptr;
-            detail::check_cuda(cudaMalloc(&allocation, count * sizeof(T)));
-            data_ = static_cast<T*>(allocation);
+            executor.for_each(count, detail::InitializeDeviceElements<T>{data_});
+            executor.synchronize();
+        }
+        catch (...)
+        {
+            detail::free_cuda_allocation(data_, device_);
+            throw;
         }
     }
-
-    /// @brief Release storage after the caller has finished all queued uses.
-    ~CudaBuffer()
-    {
-        if (data_) cudaFree(data_);
-    }
+#endif
+    /// @brief Free storage on its owning device after queued uses have completed.
+    ~CudaBuffer() { detail::free_cuda_allocation(data_, device_); }
     CudaBuffer(const CudaBuffer&)            = delete;
     CudaBuffer& operator=(const CudaBuffer&) = delete;
-
-    /// @brief Transfer ownership without moving device elements.
+    /// @brief Transfer ownership and device identity without moving elements.
     CudaBuffer(CudaBuffer&& other) noexcept
-        : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0))
+        : data_(std::exchange(other.data_, nullptr)),
+          size_(std::exchange(other.size_, 0)),
+          device_(std::exchange(other.device_, -1))
     {
     }
-
-    /// @brief Release this allocation and take ownership of another.
+    /// @brief Release current storage and take ownership; finish queued uses first.
     CudaBuffer& operator=(CudaBuffer&& other) noexcept
     {
         if (this != &other)
         {
-            if (data_) cudaFree(data_);
-            data_ = std::exchange(other.data_, nullptr);
-            size_ = std::exchange(other.size_, 0);
+            detail::free_cuda_allocation(data_, device_);
+            data_   = std::exchange(other.data_, nullptr);
+            size_   = std::exchange(other.size_, 0);
+            device_ = std::exchange(other.device_, -1);
         }
         return *this;
     }
-
-    /// @brief Return the device pointer, for views or external device operations.
+    /// @brief Return the underlying pointer for views or explicit transfers.
     [[nodiscard]] T* data() noexcept { return data_; }
-    /// @brief Return a read-only device pointer.
+    /// @brief Return a read-only pointer in this buffer's memory space.
     [[nodiscard]] const T* data() const noexcept { return data_; }
     /// @brief Return the allocated element count.
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    /// @brief Allocation device, or -1 for an unbound empty buffer.
+    [[nodiscard]] int device() const noexcept { return device_; }
 
-    /** @brief Copy the entire host span to device storage on executor's stream and wait.
-     * @param host Host elements; count must equal size(). Pageable memory is supported.
-     * @param executor Stream that orders this transfer and earlier device work.
+    /** @brief Enqueue a pinned host-to-device copy; does not wait.
+     * @param host Pinned source span of size(). Keep alive and unchanged until completion.
+     * @param executor Execution context on the allocation's device.
      */
-    void upload(std::span<const T> host, const CudaExecutor& executor)
+    void upload_async(std::span<const T> host, const CudaExecutor& executor)
     {
-        check_size(host.size());
-        if (size_ != 0)
-            detail::check_cuda(cudaMemcpyAsync(
-                data_, host.data(), size_ * sizeof(T), cudaMemcpyHostToDevice, executor.stream()));
-        executor.synchronize();
+        check_transfer(host.size(), executor);
+        if (size_ == 0) return;
+        const detail::CudaDeviceScope scope(device_);
+        detail::require_pinned_host_memory(host.data());
+        detail::check_cuda(cudaMemcpyAsync(
+            data_, host.data(), size_ * sizeof(T), cudaMemcpyHostToDevice, executor.stream()));
     }
-
-    /** @brief Copy all elements to a host span on executor's stream and wait.
-     * @param host Destination; count must equal size().
-     * @param executor Stream that orders the transfer after the producing calculation.
+    /** @brief Enqueue a device-to-pinned-host copy; does not wait.
+     * @param host Pinned destination span of size(). Read only after synchronization.
+     * @param executor Execution context on the allocation's device.
      */
-    void download(std::span<T> host, const CudaExecutor& executor) const
+    void download_async(std::span<T> host, const CudaExecutor& executor) const
     {
-        check_size(host.size());
-        if (size_ != 0)
-            detail::check_cuda(cudaMemcpyAsync(
-                host.data(), data_, size_ * sizeof(T), cudaMemcpyDeviceToHost, executor.stream()));
-        executor.synchronize();
+        check_transfer(host.size(), executor);
+        if (size_ == 0) return;
+        const detail::CudaDeviceScope scope(device_);
+        detail::require_pinned_host_memory(host.data());
+        detail::check_cuda(cudaMemcpyAsync(
+            host.data(), data_, size_ * sizeof(T), cudaMemcpyDeviceToHost, executor.stream()));
     }
 
    private:
-    void check_size(std::size_t count) const
+    void check_transfer(std::size_t count, const CudaExecutor& executor) const
     {
         if (count != size_) throw std::invalid_argument("CUDA transfer size must match allocation");
+        if (device_ != -1 && device_ != executor.device())
+            throw std::invalid_argument("CUDA buffer and executor devices differ");
+    }
+    T*          data_   = nullptr;
+    std::size_t size_   = 0;
+    int         device_ = -1;
+};
+#if defined(__CUDACC__)
+namespace detail
+{
+// CUDA supplies only storage, loop dispatch and collectives. The real-space
+// evaluator and Verlet searches themselves are the same templates as on CPU.
+template <>
+struct ExecutionStorage<CudaExecutor>
+{
+    template <class T>
+    using Buffer = CudaBuffer<T>;
+    template <class T>
+    using HostBuffer = CudaHostBuffer<T>;
+    template <class T>
+    using Capture = T;
+
+    template <class T>
+    static Buffer<T> allocate(std::size_t count, const CudaExecutor& executor)
+    {
+        return Buffer<T>(count, executor);
     }
 
-    T*          data_ = nullptr;
-    std::size_t size_ = 0;
+    template <class T>
+    static void validate(const Buffer<T>& buffer, const CudaExecutor& executor)
+    {
+        if (buffer.device() != -1 && buffer.device() != executor.device())
+            throw std::invalid_argument("CUDA storage and executor devices differ");
+    }
+
+    // Preparation owns temporary staging memory, so it must finish the transfer
+    // before releasing it. Steady-state caller transfers use the async API.
+    template <class T>
+    static Buffer<T> upload(const std::vector<T>& values, const CudaExecutor& executor)
+    {
+        Buffer<T>         result(values.size(), executor);
+        CudaHostBuffer<T> staging(values.size());
+        std::copy(values.begin(), values.end(), staging.data());
+        result.upload_async({staging.data(), staging.size()}, executor);
+        executor.synchronize();
+        return result;
+    }
+
+    static void synchronize(const CudaExecutor& executor) { executor.synchronize(); }
+
+    template <class Task>
+    static void for_each(std::size_t count, Task task, const CudaExecutor& executor)
+    {
+        executor.for_each(count, task);
+    }
+
+    static std::size_t scan(const Buffer<std::size_t>& counts,
+                            Buffer<std::size_t>&       offsets,
+                            const CudaExecutor&        executor)
+    {
+        const CudaDeviceScope scope(executor.device());
+        // Inclusive counts land at offsets[1..N], with the initial offset zero.
+        check_cuda(cudaMemsetAsync(offsets.data(), 0, sizeof(std::size_t), executor.stream()));
+        if (counts.size() != 0)
+        {
+            std::size_t bytes = 0;
+            check_cuda(cub::DeviceScan::InclusiveSum(nullptr,
+                                                     bytes,
+                                                     counts.data(),
+                                                     offsets.data() + 1,
+                                                     static_cast<int>(counts.size()),
+                                                     executor.stream()));
+            Buffer<std::byte> scratch(bytes, executor);
+            check_cuda(cub::DeviceScan::InclusiveSum(scratch.data(),
+                                                     bytes,
+                                                     counts.data(),
+                                                     offsets.data() + 1,
+                                                     static_cast<int>(counts.size()),
+                                                     executor.stream()));
+            executor.synchronize();
+        }
+        std::size_t total = 0;
+        // Only this scalar crosses to the host, to size the CSR allocation.
+        check_cuda(cudaMemcpyAsync(&total,
+                                   offsets.data() + counts.size(),
+                                   sizeof(total),
+                                   cudaMemcpyDeviceToHost,
+                                   executor.stream()));
+        executor.synchronize();
+        return total;
+    }
+
+    struct MovementCheck
+    {
+        Buffer<unsigned>  flags;
+        Buffer<unsigned>  result;
+        Buffer<std::byte> scratch;
+        MovementCheck(std::size_t count, const CudaExecutor& executor)
+            : flags(count, executor), result(count == 0 ? 0 : 1, executor)
+        {
+            if (count != 0)
+            {
+                const CudaDeviceScope scope(executor.device());
+                std::size_t           bytes = 0;
+                check_cuda(cub::DeviceReduce::Max(nullptr,
+                                                  bytes,
+                                                  flags.data(),
+                                                  result.data(),
+                                                  static_cast<int>(count),
+                                                  executor.stream()));
+                scratch = Buffer<std::byte>(bytes, executor);
+            }
+        }
+    };
+
+    static bool any_flag(MovementCheck& check, const CudaExecutor& executor)
+    {
+        if (check.flags.size() == 0) return false;
+        const CudaDeviceScope scope(executor.device());
+        auto                  bytes = check.scratch.size();
+        check_cuda(cub::DeviceReduce::Max(check.scratch.data(),
+                                          bytes,
+                                          check.flags.data(),
+                                          check.result.data(),
+                                          static_cast<int>(check.flags.size()),
+                                          executor.stream()));
+        unsigned result = 0;
+        // A host boolean is explicitly synchronous; only this scalar is copied.
+        check_cuda(cudaMemcpyAsync(&result,
+                                   check.result.data(),
+                                   sizeof(result),
+                                   cudaMemcpyDeviceToHost,
+                                   executor.stream()));
+        executor.synchronize();
+        return result != 0;
+    }
 };
+}  // namespace detail
+#endif
 }  // namespace libewald

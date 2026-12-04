@@ -54,7 +54,7 @@ template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument   PositionField,
           detail::TensorFieldArgument   SourceField,
           RealSpaceNeighborList         NeighborList,
-          ExecutionPolicy               Executor>
+          HostExecutionPolicy               Executor>
     requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
 void evaluate_into(

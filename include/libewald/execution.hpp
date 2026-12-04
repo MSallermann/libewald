@@ -8,6 +8,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <libewald/device.hpp>
 #include <limits>
 #include <stdexcept>
 
@@ -24,8 +25,14 @@ namespace libewald
 {
 namespace detail
 {
-/// @brief Probe callback used to check the executor interface.
+/// @brief Common single-index callback probe, callable on either processor.
 struct ExecutionProbe
+{
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t) const noexcept {}
+};
+
+/// @brief Probe callback used to check the executor interface.
+struct WorkerExecutionProbe
 {
     void operator()(std::size_t index, std::size_t worker) const noexcept
     {
@@ -36,16 +43,31 @@ struct ExecutionProbe
 }  // namespace detail
 
 /**
- * @brief Compile-time interface for indexed loop executors.
+ * @brief Common CPU/CUDA interface for indexed loop execution.
  *
- * The callback receives the loop index and a stable worker index in
- * ``[0, concurrency())``. Callbacks must not throw from a parallel region.
+ * for_each(count, callback) invokes callback(index) once for each index.
+ * synchronize() waits for completion; synchronous executors implement a no-op.
+ * Callbacks must be callable in the executor's execution space and must not throw.
  */
 template <class Executor>
 concept ExecutionPolicy = requires(const Executor& executor, std::size_t count) {
-    { executor.concurrency() } noexcept -> std::same_as<std::size_t>;
-    executor.for_each(count, detail::ExecutionProbe{});
+    { executor.for_each(count, detail::ExecutionProbe{}) } -> std::same_as<void>;
+    { executor.synchronize() } -> std::same_as<void>;
 };
+
+/**
+ * @brief Additional synchronous host execution capability for per-worker scratch.
+ *
+ * for_each_worker invokes callback(index, worker), with a stable worker index
+ * in [0, concurrency()). This capability is used by CPU direct/PME algorithms;
+ * it is not required by the shared real-space or neighbor-list implementation.
+ */
+template <class Executor>
+concept HostExecutionPolicy =
+    ExecutionPolicy<Executor> && requires(const Executor& executor, std::size_t count) {
+        { executor.concurrency() } noexcept -> std::same_as<std::size_t>;
+        { executor.for_each_worker(count, detail::WorkerExecutionProbe{}) } -> std::same_as<void>;
+    };
 
 /** @brief Execute indexed callbacks sequentially. */
 class SerialExecutor
@@ -54,11 +76,21 @@ class SerialExecutor
     /// @brief Return the single available worker.
     [[nodiscard]] constexpr std::size_t concurrency() const noexcept { return 1; }
 
+    /// @brief No-op: serial work completes before for_each() returns.
+    void synchronize() const noexcept {}
+
+    /// @brief Invoke callback(index) once per index; completes before returning.
+    template <class Callback>
+    void for_each(std::size_t count, const Callback& callback) const
+    {
+        for_each_worker(count, [&](std::size_t index, std::size_t) { callback(index); });
+    }
+
     /**
      * @brief Invoke ``callback(index, 0)`` for every index below ``count``.
      */
     template <class Callback>
-    void for_each(std::size_t count, const Callback& callback) const
+    void for_each_worker(std::size_t count, const Callback& callback) const
     {
         for (std::size_t index = 0; index < count; ++index)
         {
@@ -76,6 +108,16 @@ class SerialExecutor
 class OpenMPExecutor
 {
    public:
+    /// @brief No-op: the parallel loop completes before for_each() returns.
+    void synchronize() const noexcept {}
+
+    /// @brief Invoke callback(index) once per index; completes before returning.
+    template <class Callback>
+    void for_each(std::size_t count, const Callback& callback) const
+    {
+        for_each_worker(count, [&](std::size_t index, std::size_t) { callback(index); });
+    }
+
     /**
      * @brief Construct an OpenMP executor.
      * @param thread_count Requested number of threads, or zero for the runtime maximum.
@@ -107,7 +149,7 @@ class OpenMPExecutor
      * @brief Invoke a callback for every index using static OpenMP scheduling.
      */
     template <class Callback>
-    void for_each(std::size_t count, const Callback& callback) const
+    void for_each_worker(std::size_t count, const Callback& callback) const
     {
 #ifdef _OPENMP
         const int thread_count = static_cast<int>(concurrency());
@@ -119,7 +161,7 @@ class OpenMPExecutor
             callback(index, worker);
         }
 #else
-        SerialExecutor{}.for_each(count, callback);
+        SerialExecutor{}.for_each_worker(count, callback);
 #endif
     }
 
@@ -127,7 +169,7 @@ class OpenMPExecutor
     std::size_t thread_count_;
 };
 
-static_assert(ExecutionPolicy<SerialExecutor>);
-static_assert(ExecutionPolicy<OpenMPExecutor>);
+static_assert(HostExecutionPolicy<SerialExecutor>);
+static_assert(HostExecutionPolicy<OpenMPExecutor>);
 
 }  // namespace libewald

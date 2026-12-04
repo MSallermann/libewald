@@ -70,7 +70,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
     const OpenMPExecutor     executor(2);
     VerletNeighborList<Real> neighbors;
     neighbors.rebuild(cell, positions, Real{3.25}, Real{0.5}, executor);
-    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, Real{3.25}));
+    REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, Real{3.25}, executor));
     const Strain                                             strain(kernel);
     detail::field_for_tensor_t<typename Kernel::result_type> field(3), single(3);
     detail::field_for_tensor_t<typename Strain::result_type> response(3);
