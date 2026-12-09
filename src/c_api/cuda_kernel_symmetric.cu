@@ -14,9 +14,11 @@ ew_status cuda_symmetric_kernel(double         alpha,
                ? bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
                                            float,
                                            libewald::CudaExecutor,
-                                           4>(alpha, order, derivative, flags, out)
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out)
                : bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
                                            double,
                                            libewald::CudaExecutor,
-                                           4>(alpha, order, derivative, flags, out);
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out);
 }

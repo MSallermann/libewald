@@ -11,6 +11,11 @@ option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 option(LIBEWALD_ENABLE_CUDA "Enable CUDA direct and particle-mesh Ewald evaluation" OFF)
+set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
+    "Maximum source rank compiled into the C and Python built-in multipole factories")
+if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER must be a nonnegative integer")
+endif()
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -92,6 +97,8 @@ set_target_properties(ewald_c PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION 0)
 target_link_libraries(ewald_c PRIVATE libewald::ewald)
+target_compile_definitions(ewald_c PRIVATE
+    LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER})
 target_include_directories(ewald_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)

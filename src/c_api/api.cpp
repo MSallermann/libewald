@@ -101,9 +101,8 @@ ew_status kernel(unsigned       kind,
                     "Raw derivative convention applies only to multipoles");
             positive(alpha, p);
             if (kind == bridge::yukawa_kind) positive(kappa, p);
-            const unsigned maximum_order = kind == bridge::cartesian_multipole_kind ? 2U : 4U;
             require(kind == bridge::coulomb_kind || kind == bridge::yukawa_kind ||
-                        (order <= maximum_order && derivative <= 1),
+                        (order <= bridge::maximum_builtin_multipole_order && derivative <= 1),
                     "Unsupported multipole order");
             if (b == EW_OPENMP)
                 bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, flags, out));

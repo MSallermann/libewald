@@ -342,9 +342,11 @@ and contraction stages:
   packing an arbitrary Cartesian tensor projects it onto its symmetric-traceless
   part.
 
-Both templates accept every compile-time source rank.  The C and Python
-built-in factories precompile ranks 0 through 4; applications that need a
-higher rank can instantiate the C++ template directly.  Include
+Both templates accept every compile-time source rank. The C and Python
+built-in factories precompile ranks through the configured maximum, which is
+4 by default and can be changed with
+``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER``. Applications that need a higher rank
+can instantiate the C++ template directly. Include
 ``<libewald/kernels/multipole_conversion.hpp>`` for the conversion utilities.
 The compressed operators are evaluated directly; using these kernels does not
 expand every source into a ``3**M`` tensor inside the summation loops.

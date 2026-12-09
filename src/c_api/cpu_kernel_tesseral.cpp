@@ -14,9 +14,11 @@ ew_status cpu_tesseral_kernel(double         alpha,
                ? bridge::multipole_builtin<libewald::TesseralMultipoleKernel,
                                            float,
                                            libewald::OpenMPExecutor,
-                                           4>(alpha, order, derivative, flags, out)
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out)
                : bridge::multipole_builtin<libewald::TesseralMultipoleKernel,
                                            double,
                                            libewald::OpenMPExecutor,
-                                           4>(alpha, order, derivative, flags, out);
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out);
 }

@@ -14,9 +14,11 @@ ew_status cuda_cartesian_kernel(double         alpha,
                ? bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
                                            float,
                                            libewald::CudaExecutor,
-                                           2>(alpha, order, derivative, flags, out)
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out)
                : bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
                                            double,
                                            libewald::CudaExecutor,
-                                           2>(alpha, order, derivative, flags, out);
+                                           bridge::maximum_builtin_multipole_order>(
+                     alpha, order, derivative, flags, out);
 }
