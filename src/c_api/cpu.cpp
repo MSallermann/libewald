@@ -1,4 +1,4 @@
-#include "kernels.hpp"
+#include "kernel_ids.hpp"
 #include "neighbors.hpp"
 #include "plan.hpp"
 #ifdef LIBEWALD_HAS_FFTW

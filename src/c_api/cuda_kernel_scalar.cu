@@ -1,5 +1,8 @@
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/yukawa.hpp>
+
 #include "handles.hpp"
-#include "kernels.hpp"
+#include "kernel_dispatch.hpp"
 
 namespace bridge = libewald::detail::c_api;
 

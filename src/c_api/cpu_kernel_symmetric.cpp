@@ -1,5 +1,7 @@
+#include <libewald/kernels/symmetric_multipole.hpp>
+
 #include "handles.hpp"
-#include "kernels.hpp"
+#include "multipole_dispatch.hpp"
 
 namespace bridge = libewald::detail::c_api;
 

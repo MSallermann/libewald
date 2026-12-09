@@ -1,7 +1,7 @@
 #include <libewald/backends/cuda.hpp>
 #include <libewald/backends/cufft.hpp>
 
-#include "kernels.hpp"
+#include "kernel_ids.hpp"
 #include "neighbors.hpp"
 #include "plan.hpp"
 using namespace libewald;

@@ -78,6 +78,12 @@ inline void require_pinned_host_memory(const void* pointer)
 }
 
 #ifdef __CUDACC__
+// CUDA limits the total formal parameter area of a global function to 32764
+// bytes.  Leave a small alignment margin for the scalar launch arguments when
+// deciding whether a callback can be passed inline.
+inline constexpr std::size_t cuda_kernel_parameter_limit = 32764;
+inline constexpr std::size_t cuda_inline_callback_limit  = 32704;
+
 template <class Callback>
 __global__ void cuda_for_each(std::size_t count, Callback callback)
 {
@@ -86,6 +92,16 @@ __global__ void cuda_for_each(std::size_t count, Callback callback)
          index < count;
          index += step)
         callback(index);
+}
+
+template <class Callback>
+__global__ void cuda_for_each_indirect(std::size_t count, const Callback* callback)
+{
+    const std::size_t step = static_cast<std::size_t>(blockDim.x) * gridDim.x;
+    for (std::size_t index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         index < count;
+         index += step)
+        (*callback)(index);
 }
 
 template <SumReductionTask Task>
@@ -112,6 +128,30 @@ __global__ void cuda_reduce_sum(std::size_t rows, std::size_t terms, Task task)
         if (lane == 0) task.store(row, value);
     }
 }
+
+template <SumReductionTask Task>
+__global__ void cuda_reduce_sum_indirect(std::size_t rows, std::size_t terms, const Task* task)
+{
+    using Value                 = typename Task::value_type;
+    constexpr unsigned width    = 32;
+    const unsigned     lane     = threadIdx.x % width;
+    const std::size_t  row_step = static_cast<std::size_t>(gridDim.x) * (blockDim.x / width);
+    // One whole warp owns a row, so all lanes reach every shuffle together.
+    for (std::size_t row =
+             static_cast<std::size_t>(blockIdx.x) * (blockDim.x / width) + threadIdx.x / width;
+         row < rows;
+         row += row_step)
+    {
+        Value value{};
+        for (std::size_t term = lane; term < terms; term += width)
+            task->accumulate(row, term, value);
+        for (unsigned offset = width / 2; offset != 0; offset /= 2)
+            for (std::size_t component = 0; component < Value::size; ++component)
+                value.data()[component] +=
+                    __shfl_down_sync(0xffffffff, value.data()[component], offset);
+        if (lane == 0) task->store(row, value);
+    }
+}
 #endif
 }  // namespace detail
 
@@ -126,7 +166,9 @@ __global__ void cuda_reduce_sum(std::size_t rows, std::size_t terms, Task task)
  * Construction caches cudaDevAttrMaxGridDimX. Launches use the number of blocks
  * needed to cover the work, capped at that device limit; grid-stride loops cover
  * any remaining work. This is a hardware bound, not an occupancy tuning policy.
- * Evaluation does not query device attributes or allocate launch scratch.
+ * Ordinary callbacks are passed directly in the kernel launch. Oversized
+ * callbacks are copied to stream-ordered device scratch and passed indirectly;
+ * this avoids CUDA's 32 KiB kernel-parameter limit without synchronizing.
  */
 class CudaExecutor
 {
@@ -173,8 +215,15 @@ class CudaExecutor
         const detail::CudaDeviceScope scope(device_);
         constexpr unsigned            threads = 128;
         const auto                    blocks  = block_count(rows, threads / 32);
-        detail::cuda_reduce_sum<<<blocks, threads, 0, stream_>>>(rows, terms, task);
-        detail::check_cuda(cudaGetLastError());
+        if constexpr (sizeof(Task) <= detail::cuda_inline_callback_limit)
+        {
+            detail::cuda_reduce_sum<<<blocks, threads, 0, stream_>>>(rows, terms, task);
+            detail::check_cuda(cudaGetLastError());
+        }
+        else
+        {
+            reduce_sum_indirect(rows, terms, task, blocks, threads);
+        }
     }
 
     /**
@@ -192,12 +241,75 @@ class CudaExecutor
         const detail::CudaDeviceScope scope(device_);
         constexpr unsigned            threads = 128;
         const auto                    blocks  = block_count(count, threads);
-        detail::cuda_for_each<<<blocks, threads, 0, stream_>>>(count, callback);
-        detail::check_cuda(cudaGetLastError());
+        if constexpr (sizeof(Callback) <= detail::cuda_inline_callback_limit)
+        {
+            detail::cuda_for_each<<<blocks, threads, 0, stream_>>>(count, callback);
+            detail::check_cuda(cudaGetLastError());
+        }
+        else
+        {
+            for_each_indirect(count, callback, blocks, threads);
+        }
     }
 #endif
 
    private:
+#if defined(__CUDACC__) || defined(DOXYGEN)
+    template <class Callback>
+    void for_each_indirect(std::size_t     count,
+                           const Callback& callback,
+                           unsigned        blocks,
+                           unsigned        threads) const
+    {
+        static_assert(std::is_trivially_copyable_v<Callback>);
+        Callback* device_callback = nullptr;
+        try
+        {
+            void* allocation = nullptr;
+            detail::check_cuda(cudaMallocAsync(&allocation, sizeof(Callback), stream_));
+            device_callback = static_cast<Callback*>(allocation);
+            detail::check_cuda(cudaMemcpyAsync(
+                device_callback, &callback, sizeof(Callback), cudaMemcpyHostToDevice, stream_));
+            detail::cuda_for_each_indirect<<<blocks, threads, 0, stream_>>>(count, device_callback);
+            detail::check_cuda(cudaGetLastError());
+            detail::check_cuda(cudaFreeAsync(device_callback, stream_));
+        }
+        catch (...)
+        {
+            if (device_callback) cudaFreeAsync(device_callback, stream_);
+            throw;
+        }
+    }
+
+    template <SumReductionTask Task>
+    void reduce_sum_indirect(std::size_t rows,
+                             std::size_t terms,
+                             const Task& task,
+                             unsigned    blocks,
+                             unsigned    threads) const
+    {
+        static_assert(std::is_trivially_copyable_v<Task>);
+        Task* device_task = nullptr;
+        try
+        {
+            void* allocation = nullptr;
+            detail::check_cuda(cudaMallocAsync(&allocation, sizeof(Task), stream_));
+            device_task = static_cast<Task*>(allocation);
+            detail::check_cuda(
+                cudaMemcpyAsync(device_task, &task, sizeof(Task), cudaMemcpyHostToDevice, stream_));
+            detail::cuda_reduce_sum_indirect<<<blocks, threads, 0, stream_>>>(
+                rows, terms, device_task);
+            detail::check_cuda(cudaGetLastError());
+            detail::check_cuda(cudaFreeAsync(device_task, stream_));
+        }
+        catch (...)
+        {
+            if (device_task) cudaFreeAsync(device_task, stream_);
+            throw;
+        }
+    }
+#endif
+
     // Callers handle zero work before launching. This ceiling division avoids
     // overflow even when count is close to the size_t limit.
     [[nodiscard]] unsigned block_count(std::size_t count,

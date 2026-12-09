@@ -5,7 +5,7 @@
 #include <limits>
 
 #include "handles.hpp"
-#include "kernels.hpp"
+#include "kernel_ids.hpp"
 
 namespace bridge = libewald::detail::c_api;
 namespace
@@ -20,16 +20,6 @@ void precision(ew_scalar_type p)
     require(p == EW_FLOAT32 || p == EW_FLOAT64, "Invalid scalar type");
 }
 void backend(ew_backend b) { require(b == EW_OPENMP || b == EW_CUDA, "Invalid backend"); }
-template <class R>
-const char* multipole_schema()
-{
-    return (std::same_as<R, float>) ? "libewald.multipole.f32.v1" : "libewald.multipole.f64.v1";
-}
-template <class R>
-const char* yukawa_schema()
-{
-    return (std::same_as<R, float>) ? "libewald.yukawa.f32.v1" : "libewald.yukawa.f64.v1";
-}
 template <class R>
 R positive(double x)
 {
@@ -325,12 +315,12 @@ extern "C"
                 if (p == EW_FLOAT32)
                     bridge::check(libewald::c_api::export_context(
                         out,
-                        multipole_schema<float>(),
+                        bridge::multipole_schema<float>(),
                         [&] { return multipole_context<float>(d, v, eps); }));
                 else
                     bridge::check(libewald::c_api::export_context(
                         out,
-                        multipole_schema<double>(),
+                        bridge::multipole_schema<double>(),
                         [&] { return multipole_context<double>(d, v, eps); }));
             });
     }
@@ -340,12 +330,13 @@ extern "C"
             [&]
             {
                 require(c, "Null context");
-                if (c->schema == multipole_schema<float>())
+                if (c->schema == bridge::multipole_schema<float>())
                     context_object<libewald::MultipoleZeroModeContext<float>>(c) =
                         multipole_context<float>(d, v, eps);
                 else
                 {
-                    require(c->schema == multipole_schema<double>(), "Wrong context schema");
+                    require(c->schema == bridge::multipole_schema<double>(),
+                            "Wrong context schema");
                     context_object<libewald::MultipoleZeroModeContext<double>>(c) =
                         multipole_context<double>(d, v, eps);
                 }
@@ -361,12 +352,12 @@ extern "C"
                 if (p == EW_FLOAT32)
                     bridge::check(libewald::c_api::export_context(
                         out,
-                        yukawa_schema<float>(),
+                        bridge::yukawa_schema<float>(),
                         [&] { return yukawa_context<float>(total, v); }));
                 else
                     bridge::check(libewald::c_api::export_context(
                         out,
-                        yukawa_schema<double>(),
+                        bridge::yukawa_schema<double>(),
                         [&] { return yukawa_context<double>(total, v); }));
             });
     }
@@ -376,12 +367,12 @@ extern "C"
             [&]
             {
                 require(c, "Null context");
-                if (c->schema == yukawa_schema<float>())
+                if (c->schema == bridge::yukawa_schema<float>())
                     context_object<libewald::YukawaChargeKernel<float>::zero_mode_context_type>(c) =
                         yukawa_context<float>(total, v);
                 else
                 {
-                    require(c->schema == yukawa_schema<double>(), "Wrong context schema");
+                    require(c->schema == bridge::yukawa_schema<double>(), "Wrong context schema");
                     context_object<libewald::YukawaChargeKernel<double>::zero_mode_context_type>(
                         c) = yukawa_context<double>(total, v);
                 }
