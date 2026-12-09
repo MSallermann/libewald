@@ -11,7 +11,7 @@ option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 option(LIBEWALD_ENABLE_CUDA "Enable CUDA direct and particle-mesh Ewald evaluation" OFF)
-set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
+set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 2 CACHE STRING
     "Maximum source rank compiled into the C and Python built-in multipole factories")
 if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER must be a nonnegative integer")
@@ -180,6 +180,11 @@ if(LIBEWALD_BUILD_BENCHMARKS)
         endif()
         add_executable(benchmark_backends benchmark/benchmark_backends.cu)
         target_link_libraries(benchmark_backends PRIVATE libewald::cuda)
+        add_executable(benchmark_multipole_representations
+            benchmark/benchmark_multipole_representations.cu)
+        target_link_libraries(benchmark_multipole_representations PRIVATE libewald::cuda)
+        target_compile_definitions(benchmark_multipole_representations
+            PRIVATE LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER})
     endif()
 endif()
 
@@ -253,6 +258,8 @@ if(BUILD_TESTING)
     target_link_libraries(test_c_api PRIVATE libewald::c_api)
     add_test(NAME libewald_c_api COMMAND test_c_api)
     add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
+    target_compile_definitions(test_c_api PRIVATE
+        LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER})
     if(LIBEWALD_ENABLE_FFTW)
         target_compile_definitions(test_c_api PRIVATE LIBEWALD_HAS_FFTW=1)
     endif()

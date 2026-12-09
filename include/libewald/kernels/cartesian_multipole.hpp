@@ -226,8 +226,8 @@ template <std::size_t Rank, std::floating_point Real>
  * its Kronecker delta is zero.
  */
 template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] Real count_complete_delta_pairings(const std::array<std::size_t, Rank>& indices,
-                                                 std::array<bool, Rank>&              used) noexcept
+[[nodiscard]] LIBEWALD_HOST_DEVICE Real count_complete_delta_pairings(
+    const std::array<std::size_t, Rank>& indices, std::array<bool, Rank>& used) noexcept
 {
     std::size_t first = 0;
     while (first < Rank && used[first])

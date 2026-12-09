@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER
+#define LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4
+#endif
 #define CHECK(x)                                                                          \
     do                                                                                    \
     {                                                                                     \
@@ -107,16 +110,24 @@ int main(void)
     CHECK(invalid == NULL);
     ew_kernel*     compressed = NULL;
     ew_kernel_info info;
+    const unsigned compressed_order = LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER;
     OK(ew_symmetric_multipole_kernel_create(
-        .8, 4, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+        .8, compressed_order, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
     OK(ew_kernel_get_info(compressed, &info));
-    CHECK(info.source_rank == 1 && info.source_shape[0] == 15);
+    if (compressed_order == 0)
+        CHECK(info.source_rank == 0);
+    else
+        CHECK(info.source_rank == 1 &&
+              info.source_shape[0] == (compressed_order + 1) * (compressed_order + 2) / 2);
     ew_kernel_destroy(compressed);
     compressed = NULL;
     OK(ew_tesseral_multipole_kernel_create(
-        .8, 4, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+        .8, compressed_order, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
     OK(ew_kernel_get_info(compressed, &info));
-    CHECK(info.source_rank == 1 && info.source_shape[0] == 9);
+    if (compressed_order == 0)
+        CHECK(info.source_rank == 0);
+    else
+        CHECK(info.source_rank == 1 && info.source_shape[0] == 2 * compressed_order + 1);
     ew_kernel_destroy(compressed);
     puts("C API stages, strides, ownership and validation passed");
     return 0;

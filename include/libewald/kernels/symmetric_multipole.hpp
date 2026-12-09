@@ -32,21 +32,20 @@ class SymmetricMultipoleKernel
 {
     static constexpr std::size_t field_rank    = DerivativeOrder + 1;
     static constexpr std::size_t operator_rank = MultipoleOrder + field_rank;
-    using Cartesian = CartesianMultipoleKernel<MultipoleOrder, DerivativeOrder, Convention, Real>;
     using PackedOperator = multipole::PackedSymmetricOperator<field_rank, MultipoleOrder, Real>;
 
    public:
     using scalar_type              = Real;
-    using coordinate_type          = typename Cartesian::coordinate_type;
+    using coordinate_type          = Tensor<Real, 3>;
     using source_type              = multipole::SymmetricSource<MultipoleOrder, Real>;
-    using result_type              = typename Cartesian::result_type;
+    using result_type              = detail::CartesianTensor<DerivativeOrder + 1, Real>;
     using real_space_operator_type = PackedOperator;
     using reciprocal_space_operator_type =
         std::conditional_t<operator_rank % 2 == 0,
                            PackedOperator,
                            SplitComplexOperator<PackedOperator, false, true>>;
     using self_operator_type                      = PackedOperator;
-    using zero_mode_context_type                  = typename Cartesian::zero_mode_context_type;
+    using zero_mode_context_type                  = MultipoleZeroModeContext<Real>;
     static constexpr std::size_t multipole_order  = MultipoleOrder;
     static constexpr std::size_t derivative_order = DerivativeOrder;
 
@@ -105,41 +104,88 @@ class SymmetricMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
-        const auto full = Cartesian(alpha_).reciprocal_space_strain(wavevector, row, column);
+        Real wavevector_squared = Real{0};
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            wavevector_squared += wavevector(axis) * wavevector(axis);
+        assert(wavevector_squared > 0);
+        const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
+                                      std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
+                                      wavevector_squared;
+        constexpr std::size_t phase = operator_rank % 4;
+        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? Real{1}
+                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
+        const Real            coefficient     = source_sign * derivative_sign * magnitude;
+        const Real            radial_log_derivative =
+            -Real{1} / (Real{2} * alpha_ * alpha_) - Real{2} / wavevector_squared;
         if constexpr (operator_rank % 2 == 0)
-            return multipole::pack_symmetric_operator<field_rank, MultipoleOrder>(full);
+            return multipole::packed_reciprocal_strain_operator<field_rank, MultipoleOrder>(
+                wavevector, row, column, coefficient, radial_log_derivative);
         else
         {
             reciprocal_space_operator_type result;
             result.imaginary =
-                multipole::pack_symmetric_operator<field_rank, MultipoleOrder>(full.imaginary);
+                multipole::packed_reciprocal_strain_operator<field_rank, MultipoleOrder>(
+                    wavevector, row, column, coefficient, radial_log_derivative);
             return result;
         }
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type self() const noexcept
     {
-        return multipole::pack_symmetric_operator<field_rank, MultipoleOrder>(
-            Cartesian(alpha_).self());
+        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
+                                  ? Real{1}
+                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        return multipole::packed_self_operator<field_rank, MultipoleOrder>(alpha_, sign);
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type
     self_strain(std::size_t row, std::size_t column) const noexcept
     {
-        return multipole::pack_symmetric_operator<field_rank, MultipoleOrder>(
-            Cartesian(alpha_).self_strain(row, column));
+        static_cast<void>(row);
+        static_cast<void>(column);
+        return {};
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     zero_mode(const zero_mode_context_type& context) const noexcept
     {
-        return Cartesian(alpha_).zero_mode(context);
+        if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
+        {
+            assert(context.volume > Real{0});
+            assert(context.external_permittivity >= Real{1});
+            const Real prefactor =
+                -Real{4} * std::numbers::pi_v<Real> /
+                ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
+            result_type result;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                result(axis) = prefactor * context.total_dipole(axis);
+            return result;
+        }
+        else
+        {
+            static_cast<void>(context);
+            return {};
+        }
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
         const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
     {
-        return Cartesian(alpha_).zero_mode_strain(context, row, column);
+        assert(row < 3 && column < 3);
+        result_type result;
+        if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
+        {
+            const auto field = zero_mode(context);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                result(axis) = row == column ? -field(axis) : Real{0};
+                if constexpr (MultipoleOrder == 0)
+                    if (axis == row) result(axis) += field(column);
+            }
+        }
+        return result;
     }
 
     template <class Operator, libewald::detail::TensorArgument Source>

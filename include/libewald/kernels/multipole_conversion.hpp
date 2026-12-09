@@ -12,6 +12,7 @@
  */
 
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -280,21 +281,52 @@ LIBEWALD_HOST_DEVICE constexpr double tesseral_norm_squared(std::size_t basis) n
 {
     const std::size_t m                = basis == 0 ? 0 : (basis + 1) / 2;
     double            central_binomial = factorial(2 * Rank);
-    for (std::size_t i = 0; i < Rank; ++i)
-        central_binomial /= static_cast<double>(2 * (i + 1) * (i + 1));
+    if constexpr (Rank > 0)
+        for (std::size_t i = 0; i < Rank; ++i)
+            central_binomial /= static_cast<double>(2 * (i + 1) * (i + 1));
     const double associated_factor = factorial(Rank + m) / factorial(Rank - m);
     return central_binomial * associated_factor * (m == 0 ? 1.0 : 0.5);
 }
 
 /// @brief Coefficient of a tesseral source component in one canonical Cartesian component.
 template <std::size_t Rank, std::floating_point Real>
-LIBEWALD_HOST_DEVICE Real tesseral_basis_coefficient(const std::array<std::size_t, Rank>& indices,
-                                                     std::size_t                          basis)
+LIBEWALD_HOST_DEVICE constexpr Real tesseral_basis_coefficient(
+    const std::array<std::size_t, Rank>& indices, std::size_t basis)
 {
     return static_cast<Real>(raw_tesseral_component<Rank>(indices, basis) /
                              constexpr_sqrt(tesseral_norm_squared<Rank>(basis)));
 }
 
+/**
+ * @brief Compile-time coefficients for the packed-to-tesseral transformation.
+ *
+ * Operator construction runs once per displacement or reciprocal mode. Keeping
+ * these coefficients in a static table removes factorial and normalization work
+ * from those hot paths while preserving the same device-callable representation.
+ */
+template <std::size_t Rank, std::floating_point Real>
+LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
+    -> std::array<Real, symmetric_component_count<Rank>*(Rank == 0 ? 1 : 2 * Rank + 1)>
+{
+    constexpr std::size_t basis_count = Rank == 0 ? 1 : 2 * Rank + 1;
+    std::array<Real, symmetric_component_count<Rank> * basis_count> result{};
+    for (std::size_t component = 0; component < symmetric_component_count<Rank>; ++component)
+    {
+        const auto indices = canonical_symmetric_indices<Rank>(component);
+        for (std::size_t basis = 0; basis < basis_count; ++basis)
+            result[component * basis_count + basis] =
+                tesseral_basis_coefficient<Rank, Real>(indices, basis);
+    }
+    return result;
+}
+
+/**
+ * @brief Build a packed real-space operator without materializing Cartesian sources.
+ *
+ * Each packed source component requests only its canonical Cartesian derivative
+ * and receives the corresponding permutation multiplicity. The full Cartesian
+ * source tensor and ``CartesianMultipoleKernel`` are never constructed.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alpha,
                                                       const Tensor<Real, 3>& displacement,
@@ -303,6 +335,13 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alp
 {
     using Result = PackedSymmetricOperator<FieldRank, SourceRank, Real>;
     Result result{};
+    Real   radius_squared = Real{0};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        radius_squared += displacement(axis) * displacement(axis);
+    assert(radius_squared > Real{0});
+    const auto radial_derivatives =
+        libewald::detail::short_range_radial_derivatives<FieldRank + SourceRank>(alpha,
+                                                                                 radius_squared);
     for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
          ++output)
     {
@@ -312,11 +351,14 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alp
             const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
             std::array<std::size_t, FieldRank + SourceRank> indices{};
             for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
-            for (std::size_t i = 0; i < SourceRank; ++i) indices[FieldRank + i] = source_indices[i];
+            if constexpr (SourceRank > 0)
+                for (std::size_t i = 0; i < SourceRank; ++i)
+                    indices[FieldRank + i] = source_indices[i];
+            std::array<bool, FieldRank + SourceRank> used{};
+            const Real derivative = libewald::detail::sum_radial_derivative_pairings(
+                indices, displacement, radial_derivatives, used, 0, Real{1});
             result.data()[output * symmetric_component_count<SourceRank> + packed] =
-                sign * static_cast<Real>(symmetric_multiplicity<SourceRank>(packed)) *
-                libewald::detail::short_range_cartesian_component<FieldRank + SourceRank>(
-                    alpha, displacement, indices);
+                sign * static_cast<Real>(symmetric_multiplicity<SourceRank>(packed)) * derivative;
         }
     }
     return result;
@@ -347,14 +389,15 @@ LIBEWALD_HOST_DEVICE auto packed_reciprocal_operator(const Tensor<Real, 3>& wave
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
-LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   alpha,
-                                                        const Tensor<Real, 3>& displacement,
-                                                        Real                   sign)
-    -> TesseralOperator<FieldRank, SourceRank, Real>
+LIBEWALD_HOST_DEVICE auto packed_reciprocal_strain_operator(const Tensor<Real, 3>& wavevector,
+                                                            std::size_t            row,
+                                                            std::size_t            column,
+                                                            Real                   coefficient,
+                                                            Real radial_log_derivative)
+    -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
 {
-    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
-    Result                result{};
-    constexpr std::size_t basis_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    using Result = PackedSymmetricOperator<FieldRank, SourceRank, Real>;
+    Result result{};
     for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
          ++output)
     {
@@ -362,19 +405,122 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   a
         for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
         {
             const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            std::array<std::size_t, FieldRank + SourceRank> indices{};
-            for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
-            for (std::size_t i = 0; i < SourceRank; ++i) indices[FieldRank + i] = source_indices[i];
-            const Real derivative =
-                sign * libewald::detail::short_range_cartesian_component<FieldRank + SourceRank>(
-                           alpha, displacement, indices);
-            for (std::size_t basis = 0; basis < basis_count; ++basis)
-                result.data()[output * basis_count + basis] +=
-                    derivative * static_cast<Real>(symmetric_multiplicity<SourceRank>(packed)) *
-                    tesseral_basis_coefficient<SourceRank, Real>(source_indices, basis);
+            Real       product        = coefficient;
+            for (const auto axis : output_indices)
+            {
+                product *= wavevector(axis);
+            }
+            for (const auto axis : source_indices)
+            {
+                product *= wavevector(axis);
+            }
+            const Real multiplicity = static_cast<Real>(symmetric_multiplicity<SourceRank>(packed));
+            product *= multiplicity;
+
+            Real derivative_product = Real{0};
+            for (std::size_t factor = 0; factor < FieldRank + SourceRank; ++factor)
+            {
+                std::size_t axis = 0;
+                if (factor < FieldRank)
+                    axis = output_indices[factor];
+                else
+                    axis = source_indices[factor - FieldRank];
+                if (axis != column) continue;
+
+                Real term = coefficient * multiplicity;
+                for (std::size_t other = 0; other < FieldRank + SourceRank; ++other)
+                {
+                    if (other == factor) continue;
+                    const std::size_t other_axis = other < FieldRank
+                                                       ? output_indices[other]
+                                                       : source_indices[other - FieldRank];
+                    term *= wavevector(other_axis);
+                }
+                derivative_product += term;
+            }
+            result.data()[output * symmetric_component_count<SourceRank> + packed] =
+                -(row == column ? product : Real{0}) -
+                wavevector(row) *
+                    (product * radial_log_derivative * wavevector(column) + derivative_product);
         }
     }
     return result;
+}
+
+template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
+LIBEWALD_HOST_DEVICE auto packed_self_operator(Real alpha, Real sign)
+    -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
+{
+    using Result = PackedSymmetricOperator<FieldRank, SourceRank, Real>;
+    Result                result{};
+    constexpr std::size_t total_rank = FieldRank + SourceRank;
+    if constexpr (total_rank % 2 == 0)
+    {
+        constexpr std::size_t pair_count  = total_rank / 2;
+        Real                  alpha_power = Real{1};
+        for (std::size_t power = 0; power < total_rank + 1; ++power) alpha_power *= alpha;
+        const Real coefficient = (pair_count % 2 == 0 ? Real{1} : -Real{1}) *
+                                 std::ldexp(Real{2}, static_cast<int>(pair_count)) * alpha_power *
+                                 std::numbers::inv_sqrtpi_v<Real> /
+                                 static_cast<Real>(total_rank + 1);
+
+        for (std::size_t output = 0;
+             output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
+             ++output)
+        {
+            const auto output_indices = libewald::detail::cartesian_indices<FieldRank>(output);
+            for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
+            {
+                const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
+                std::array<std::size_t, total_rank> indices{};
+                for (std::size_t index = 0; index < FieldRank; ++index)
+                    indices[index] = output_indices[index];
+                for (std::size_t index = 0; index < SourceRank; ++index)
+                    indices[FieldRank + index] = source_indices[index];
+                std::array<bool, total_rank> used{};
+                const Real                   pairings =
+                    libewald::detail::count_complete_delta_pairings<total_rank, Real>(indices,
+                                                                                      used);
+                result.data()[output * symmetric_component_count<SourceRank> + packed] =
+                    sign * coefficient * pairings *
+                    static_cast<Real>(symmetric_multiplicity<SourceRank>(packed));
+            }
+        }
+    }
+    return result;
+}
+
+/** @brief Transform a packed symmetric operator directly into tesseral components. */
+template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
+LIBEWALD_HOST_DEVICE auto tesseral_from_packed_operator(
+    const PackedSymmetricOperator<FieldRank, SourceRank, Real>& packed)
+    -> TesseralOperator<FieldRank, SourceRank, Real>
+{
+    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
+    Result                result{};
+    constexpr std::size_t basis_count  = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    constexpr auto        coefficients = tesseral_basis_coefficients<SourceRank, Real>();
+    for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
+         ++output)
+        for (std::size_t component = 0; component < symmetric_component_count<SourceRank>;
+             ++component)
+        {
+            for (std::size_t basis = 0; basis < basis_count; ++basis)
+                result.data()[output * basis_count + basis] +=
+                    packed.data()[output * symmetric_component_count<SourceRank> + component] *
+                    coefficients[component * basis_count + basis];
+        }
+    return result;
+}
+
+template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
+LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   alpha,
+                                                        const Tensor<Real, 3>& displacement,
+                                                        Real                   sign)
+    -> TesseralOperator<FieldRank, SourceRank, Real>
+{
+    return tesseral_from_packed_operator<FieldRank, SourceRank, Real>(
+        packed_short_range_operator<FieldRank, SourceRank>(alpha, displacement, sign));
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
@@ -382,26 +528,8 @@ LIBEWALD_HOST_DEVICE auto tesseral_reciprocal_operator(const Tensor<Real, 3>& wa
                                                        Real                   prefactor)
     -> TesseralOperator<FieldRank, SourceRank, Real>
 {
-    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
-    Result                result{};
-    constexpr std::size_t basis_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
-    for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
-         ++output)
-    {
-        const auto output_indices = libewald::detail::cartesian_indices<FieldRank>(output);
-        for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
-        {
-            const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            Real       value          = prefactor;
-            for (const auto axis : output_indices) value *= wavevector(axis);
-            for (const auto axis : source_indices) value *= wavevector(axis);
-            value *= static_cast<Real>(symmetric_multiplicity<SourceRank>(packed));
-            for (std::size_t basis = 0; basis < basis_count; ++basis)
-                result.data()[output * basis_count + basis] +=
-                    value * tesseral_basis_coefficient<SourceRank, Real>(source_indices, basis);
-        }
-    }
-    return result;
+    return tesseral_from_packed_operator<FieldRank, SourceRank, Real>(
+        packed_reciprocal_operator<FieldRank, SourceRank>(wavevector, prefactor));
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
@@ -437,31 +565,9 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_strain_operator(
     Real alpha, const Tensor<Real, 3>& displacement, std::size_t row, std::size_t column, Real sign)
     -> TesseralOperator<FieldRank, SourceRank, Real>
 {
-    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
-    Result                result{};
-    constexpr std::size_t basis_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
-    for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
-         ++output)
-    {
-        const auto output_indices = libewald::detail::cartesian_indices<FieldRank>(output);
-        for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
-        {
-            const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            std::array<std::size_t, FieldRank + SourceRank + 1> indices{};
-            for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
-            for (std::size_t i = 0; i < SourceRank; ++i) indices[FieldRank + i] = source_indices[i];
-            indices[FieldRank + SourceRank] = row;
-            const Real derivative =
-                sign * displacement(column) *
-                libewald::detail::short_range_cartesian_component<FieldRank + SourceRank + 1>(
-                    alpha, displacement, indices);
-            for (std::size_t basis = 0; basis < basis_count; ++basis)
-                result.data()[output * basis_count + basis] +=
-                    derivative * static_cast<Real>(symmetric_multiplicity<SourceRank>(packed)) *
-                    tesseral_basis_coefficient<SourceRank, Real>(source_indices, basis);
-        }
-    }
-    return result;
+    return tesseral_from_packed_operator<FieldRank, SourceRank, Real>(
+        packed_short_range_strain_operator<FieldRank, SourceRank>(
+            alpha, displacement, row, column, sign));
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, libewald::detail::TensorArgument Full>
@@ -641,8 +747,11 @@ using detail::contract_tesseral_operator;
 using detail::pack_symmetric_operator;
 using detail::pack_tesseral_operator;
 using detail::packed_reciprocal_operator;
+using detail::packed_reciprocal_strain_operator;
+using detail::packed_self_operator;
 using detail::packed_short_range_operator;
 using detail::packed_short_range_strain_operator;
+using detail::tesseral_from_packed_operator;
 using detail::tesseral_reciprocal_operator;
 using detail::tesseral_short_range_operator;
 using detail::tesseral_short_range_strain_operator;
