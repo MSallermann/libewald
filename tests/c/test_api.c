@@ -28,8 +28,10 @@ static void run(ew_method method)
     ew_plan*      plan = NULL;
     ew_workspace* w    = NULL;
     OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e));
-    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[0]));
-    OK(ew_multipole_kernel_create(.8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[1]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[0]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[1]));
     const double dipole[3] = {.7, .3, 0};
     OK(ew_multipole_context_create(EW_FLOAT64, dipole, 216, 1, &c));
     const ew_cell   cell = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
@@ -103,6 +105,19 @@ int main(void)
     CHECK(ew_yukawa_kernel_create(.7, -1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &invalid) ==
           EW_INVALID_ARGUMENT);
     CHECK(invalid == NULL);
+    ew_kernel*     compressed = NULL;
+    ew_kernel_info info;
+    OK(ew_symmetric_multipole_kernel_create(
+        .8, 4, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+    OK(ew_kernel_get_info(compressed, &info));
+    CHECK(info.source_rank == 1 && info.source_shape[0] == 15);
+    ew_kernel_destroy(compressed);
+    compressed = NULL;
+    OK(ew_tesseral_multipole_kernel_create(
+        .8, 4, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+    OK(ew_kernel_get_info(compressed, &info));
+    CHECK(info.source_rank == 1 && info.source_shape[0] == 9);
+    ew_kernel_destroy(compressed);
     puts("C API stages, strides, ownership and validation passed");
     return 0;
 }

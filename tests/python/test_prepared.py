@@ -116,6 +116,21 @@ def test_spline_orders(order):
     assert np.isfinite(out).all()
 
 
+@pytest.mark.parametrize(
+    ("representation", "expected_shape"),
+    [
+        ("symmetric", (15,)),
+        ("tesseral", (9,)),
+    ],
+)
+def test_compressed_multipole_factories_support_rank_four(representation, expected_shape):
+    kernel = ew.MultipoleKernel(
+        0.8, multipole_order=4, representation=representation
+    )
+    assert kernel.source_shape == expected_shape
+    assert kernel.result_shape == (3,)
+
+
 def test_arbitrary_buffers_and_strides():
     e = ew.Executor(threads=1)
     p = ew.PreparedPlan(np.eye(3) * 6, [ew.CoulombPotentialKernel(0.8)], 2.0, 2.5, e)

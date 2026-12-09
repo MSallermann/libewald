@@ -46,14 +46,16 @@ Built-in kernels
   requires neutrality and fixes the average potential to zero.
 * ``YukawaChargeKernel(alpha, kappa)``: scalar screened potential. Supply
   ``YukawaZeroModeContext(total_charge, volume)``.
-* ``MultipoleKernel(alpha, multipole_order=1, derivative_order=0)``:
-  source orders 0–2 and spatial derivative orders 0–1. Source shape is
-  ``(3,) * multipole_order``; result shape is ``(3,) * (derivative_order + 1)``.
-  Supply ``MultipoleZeroModeContext(total_dipole, volume,
-  external_permittivity=np.inf)``. For charge sources, ``total_dipole`` is
-  ``charges @ positions``; for dipoles it is ``dipoles.sum(axis=0)``.
-  A context is still required when a particular derivative has a zero boundary
-  contribution; a zero total dipole with the current volume is sufficient then.
+* ``MultipoleKernel(alpha, multipole_order=1, derivative_order=0,
+  representation="cartesian")``: select the full Cartesian, packed symmetric,
+  or real tesseral representation. Cartesian sources have shape
+  ``(3,) * multipole_order``; packed symmetric sources have
+  ``binomial(l + 2, 2)`` components; tesseral sources have ``2*l + 1``
+  components. The built-in Python factories support source orders 0 through 4.
+  All representations return Cartesian fields with shape
+  ``(3,) * (derivative_order + 1)``. Supply ``MultipoleZeroModeContext`` for
+  multipole fields; its total dipole is ``charges @ positions`` for charge
+  sources and ``dipoles.sum(axis=0)`` for dipoles.
 
 All factories accept ``dtype=np.float32`` or ``np.float64`` and
 ``backend="openmp"`` or ``"cuda"``. Context precision must match the kernel.

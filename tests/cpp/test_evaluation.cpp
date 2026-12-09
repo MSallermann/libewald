@@ -2,7 +2,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/evaluation.hpp>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/particle_mesh.hpp>
 #include <libewald/strain.hpp>
 #ifdef LIBEWALD_HAS_FFTW
@@ -38,11 +38,12 @@ TEMPLATE_TEST_CASE("Runtime field lists share work and expose additive stages",
     for (int i = 0; i < 3; ++i) a(i, i) = R{6};
     a(0, 1) = R{0.3};
     const PeriodicCell<R> cell(a);
-    using K = MultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, R>;
-    const K                                                                   kernel(R{.8});
-    const MultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, R> gradient(R{.8});
-    const StrainDerivativeKernel                                              strain(kernel);
-    std::vector<FieldKernel<R>> kernels{kernel, gradient};
+    using K = CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, R>;
+    const K kernel(R{.8});
+    const CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, R> gradient(
+        R{.8});
+    const StrainDerivativeKernel strain(kernel);
+    std::vector<FieldKernel<R>>  kernels{kernel, gradient};
     kernels.emplace_back(strain);  // Field count selected after the list was constructed.
     TensorField<R, 3>       p(2), s(2), field(2), reference(2), composed(2);
     TensorField<R, 3, 3>    g(2);

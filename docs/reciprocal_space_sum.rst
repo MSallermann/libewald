@@ -12,7 +12,7 @@ Use the same plan, views, and explicit executor for either backend:
 
    libewald::OpenMPExecutor executor{4}; // Or CudaExecutor executor(0).
    using Executor = decltype(executor);
-   using Kernel = libewald::MultipoleKernel<1, 0>;
+   using Kernel = libewald::CartesianMultipoleKernel<1, 0>;
    libewald::ReciprocalSpacePlan plan(cell, Kernel(0.7), 8.0, executor);
    libewald::EwaldWorkspace<Kernel, Executor> workspace(plan.mode_count(), executor);
 

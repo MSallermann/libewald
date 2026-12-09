@@ -9,7 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/particle_mesh.hpp>
 #include <libewald/strain.hpp>
 #include <thread>
@@ -63,8 +63,8 @@ void coupled_fields()
 {
     using namespace libewald;
     constexpr auto convention = MultipoleKernelConvention::physical_field;
-    using Kernel              = MultipoleKernel<1, 0, convention, Real>;
-    using Gradient            = MultipoleKernel<1, 1, convention, Real>;
+    using Kernel              = CartesianMultipoleKernel<1, 0, convention, Real>;
+    using Gradient            = CartesianMultipoleKernel<1, 1, convention, Real>;
     const Kernel                 kernel(Real{0.75});
     const Gradient               gradient(Real{0.75});
     const StrainDerivativeKernel strain(kernel);

@@ -29,8 +29,10 @@ void run(ew_method method)
     ew_kernel *ck[2]{}, *gk[2]{};
     for (unsigned d = 0; d < 2; ++d)
     {
-        OK(ew_multipole_kernel_create(.8, 1, d, precision, EW_OPENMP, EW_KERNEL_DEFAULT, &ck[d]));
-        OK(ew_multipole_kernel_create(.8, 1, d, precision, EW_CUDA, EW_KERNEL_DEFAULT, &gk[d]));
+        OK(ew_cartesian_multipole_kernel_create(
+            .8, 1, d, precision, EW_OPENMP, EW_KERNEL_DEFAULT, &ck[d]));
+        OK(ew_cartesian_multipole_kernel_create(
+            .8, 1, d, precision, EW_CUDA, EW_KERNEL_DEFAULT, &gk[d]));
     }
     ew_cell         cell{{6, 0, 0, 0, 6, 0, 0, 0, 6}};
     ew_plan_options opts{EW_ABI_VERSION, precision, method, 3, 2, {12, 12, 12}, 4, 2};

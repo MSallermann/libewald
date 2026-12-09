@@ -464,6 +464,27 @@ py::tuple shape(std::size_t rank, const std::size_t* extents)
     for (std::size_t i = 0; i < rank; ++i) result[i] = extents[i];
     return result;
 }
+using MultipoleFactory =
+    ew_status (*)(double, unsigned, unsigned, ew_scalar_type, ew_backend, unsigned, ew_kernel**);
+
+std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
+                                       double             alpha,
+                                       unsigned           order,
+                                       unsigned           derivative,
+                                       py::object         scalar,
+                                       const std::string& backend_name,
+                                       bool               strain,
+                                       const std::string& convention)
+{
+    if (convention != "physical_field" && convention != "raw_derivative")
+        throw py::value_error("unknown multipole convention");
+    const unsigned flags   = (strain ? EW_KERNEL_STRAIN : 0) |
+                             (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
+    ew_kernel*     pointer = nullptr;
+    check(factory(
+        alpha, order, derivative, precision(scalar), backend(backend_name), flags, &pointer));
+    return std::make_shared<Kernel>(pointer);
+}
 }  // namespace
 
 PYBIND11_MODULE(_core, m)
@@ -517,28 +538,33 @@ PYBIND11_MODULE(_core, m)
         [](double             alpha,
            unsigned           order,
            unsigned           derivative,
+           const std::string& representation,
            py::object         scalar,
-           const std::string& name,
+           const std::string& backend_name,
            bool               strain,
            const std::string& convention)
         {
-            if (convention != "physical_field" && convention != "raw_derivative")
-                throw py::value_error("unknown multipole convention");
-            const unsigned flags = (strain ? EW_KERNEL_STRAIN : 0) |
-                                   (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
-            ew_kernel*     pointer = nullptr;
-            check(ew_multipole_kernel_create(
-                alpha, order, derivative, precision(scalar), backend(name), flags, &pointer));
-            return std::make_shared<Kernel>(pointer);
+            MultipoleFactory factory = nullptr;
+            if (representation == "cartesian")
+                factory = ew_cartesian_multipole_kernel_create;
+            else if (representation == "symmetric")
+                factory = ew_symmetric_multipole_kernel_create;
+            else if (representation == "tesseral")
+                factory = ew_tesseral_multipole_kernel_create;
+            else
+                throw py::value_error("unknown multipole representation");
+            return make_multipole(
+                factory, alpha, order, derivative, scalar, backend_name, strain, convention);
         },
         py::arg("alpha"),
         py::arg("multipole_order")  = 1,
         py::arg("derivative_order") = 0,
         py::kw_only(),
-        py::arg("dtype")      = "float64",
-        py::arg("backend")    = "openmp",
-        py::arg("strain")     = false,
-        py::arg("convention") = "physical_field");
+        py::arg("representation") = "cartesian",
+        py::arg("dtype")          = "float64",
+        py::arg("backend")        = "openmp",
+        py::arg("strain")         = false,
+        py::arg("convention")     = "physical_field");
     m.def(
         "CoulombPotentialKernel",
         [](double alpha, py::object scalar, const std::string& name, bool strain)

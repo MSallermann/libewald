@@ -1,10 +1,11 @@
 #include <cstring>
 #include <libewald/c_api/export.hpp>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <limits>
 
 #include "handles.hpp"
+#include "kernels.hpp"
 
 namespace bridge = libewald::detail::c_api;
 namespace
@@ -93,11 +94,17 @@ ew_status kernel(unsigned       kind,
             backend(b);
             require((flags & ~(EW_KERNEL_STRAIN | EW_KERNEL_RAW_DERIVATIVE)) == 0,
                     "Unknown kernel flags");
-            require(kind == 0 || !(flags & EW_KERNEL_RAW_DERIVATIVE),
+            require((kind == bridge::cartesian_multipole_kind ||
+                     kind == bridge::symmetric_multipole_kind ||
+                     kind == bridge::tesseral_multipole_kind) ||
+                        !(flags & EW_KERNEL_RAW_DERIVATIVE),
                     "Raw derivative convention applies only to multipoles");
             positive(alpha, p);
-            if (kind == 2) positive(kappa, p);
-            require(kind != 0 || (order <= 2 && derivative <= 1), "Unsupported multipole order");
+            if (kind == bridge::yukawa_kind) positive(kappa, p);
+            const unsigned maximum_order = kind == bridge::cartesian_multipole_kind ? 2U : 4U;
+            require(kind == bridge::coulomb_kind || kind == bridge::yukawa_kind ||
+                        (order <= maximum_order && derivative <= 1),
+                    "Unsupported multipole order");
             if (b == EW_OPENMP)
                 bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
 #ifdef LIBEWALD_C_API_CUDA
@@ -239,25 +246,45 @@ extern "C"
                 *out = k->implementation.info;
             });
     }
-    ew_status ew_multipole_kernel_create(double         a,
-                                         unsigned       m,
-                                         unsigned       d,
-                                         ew_scalar_type p,
-                                         ew_backend     b,
-                                         unsigned       flags,
-                                         ew_kernel**    out)
+    ew_status ew_cartesian_multipole_kernel_create(double         a,
+                                                   unsigned       m,
+                                                   unsigned       d,
+                                                   ew_scalar_type p,
+                                                   ew_backend     b,
+                                                   unsigned       flags,
+                                                   ew_kernel**    out)
     {
-        return kernel(0, a, 0, m, d, p, b, flags, out);
+        return kernel(bridge::cartesian_multipole_kind, a, 0, m, d, p, b, flags, out);
+    }
+    ew_status ew_symmetric_multipole_kernel_create(double         a,
+                                                   unsigned       m,
+                                                   unsigned       d,
+                                                   ew_scalar_type p,
+                                                   ew_backend     b,
+                                                   unsigned       flags,
+                                                   ew_kernel**    out)
+    {
+        return kernel(bridge::symmetric_multipole_kind, a, 0, m, d, p, b, flags, out);
+    }
+    ew_status ew_tesseral_multipole_kernel_create(double         a,
+                                                  unsigned       m,
+                                                  unsigned       d,
+                                                  ew_scalar_type p,
+                                                  ew_backend     b,
+                                                  unsigned       flags,
+                                                  ew_kernel**    out)
+    {
+        return kernel(bridge::tesseral_multipole_kind, a, 0, m, d, p, b, flags, out);
     }
     ew_status ew_coulomb_kernel_create(
         double a, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
     {
-        return kernel(1, a, 0, 0, 0, p, b, flags, out);
+        return kernel(bridge::coulomb_kind, a, 0, 0, 0, p, b, flags, out);
     }
     ew_status ew_yukawa_kernel_create(
         double a, double k, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
     {
-        return kernel(2, a, k, 0, 0, p, b, flags, out);
+        return kernel(bridge::yukawa_kind, a, k, 0, 0, p, b, flags, out);
     }
     ew_status ew_context_adopt(
         const char* type, void* data, size_t size, ew_destroy_fn destroy, ew_context** out)

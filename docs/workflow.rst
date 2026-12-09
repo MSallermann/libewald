@@ -14,12 +14,12 @@ output with its boundary context in the same order:
 .. code-block:: cpp
 
    #include <libewald/evaluation.hpp>
-   #include <libewald/kernels/multipole.hpp>
+   #include <libewald/kernels/cartesian_multipole.hpp>
 
    libewald::OpenMPExecutor executor{4};
    std::vector<libewald::FieldKernel<>> kernels{
-       libewald::MultipoleKernel<1, 0>{0.8},
-       libewald::MultipoleKernel<1, 1>{0.8},
+       libewald::CartesianMultipoleKernel<1, 0>{0.8},
+       libewald::CartesianMultipoleKernel<1, 1>{0.8},
    };
    // Additional kernels can be appended before preparing the plan.
    libewald::PreparedPlan plan{

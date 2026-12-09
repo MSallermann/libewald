@@ -8,8 +8,8 @@
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
 #include <limits>
 #include <numbers>
@@ -391,19 +391,21 @@ int main()
         }
     charges(0) = 1.;
     charges(1) = -1.;
-    const libewald::CoulombPotentialKernel<> potential(.8);
-    const libewald::MultipoleKernel<0, 0>    charge(.8);
-    const libewald::MultipoleKernel<1, 0>    dipole(.8);
+    const libewald::CoulombPotentialKernel<>       potential(.8);
+    const libewald::CartesianMultipoleKernel<0, 0> charge(.8);
+    const libewald::CartesianMultipoleKernel<1, 0> dipole(.8);
     // Each list shares a source shape. Fields, spatial derivatives and cell
     // responses reuse structure factors / the source FFT within that list.
     const std::vector<libewald::FieldKernel<>> charge_kernels{
         potential,
         charge,
-        libewald::MultipoleKernel<0, 1>(.8),
+        libewald::CartesianMultipoleKernel<0, 1>(.8),
         libewald::StrainDerivativeKernel{potential},
         libewald::StrainDerivativeKernel{charge}};
     const std::vector<libewald::FieldKernel<>> dipole_kernels{
-        dipole, libewald::MultipoleKernel<1, 1>(.8), libewald::StrainDerivativeKernel{dipole}};
+        dipole,
+        libewald::CartesianMultipoleKernel<1, 1>(.8),
+        libewald::StrainDerivativeKernel{dipole}};
     const libewald::EwaldCutoffs<> cutoffs{2., 2.5};
     libewald::PreparedPlan         charge_plan(cell, cutoffs, charge_kernels, executor);
     libewald::PreparedPlan         dipole_plan(cell, cutoffs, dipole_kernels, executor);

@@ -1,0 +1,33 @@
+#include "handles.hpp"
+#include "kernels.hpp"
+
+namespace bridge = libewald::detail::c_api;
+
+ew_status cpu_scalar_kernel(unsigned       kind,
+                            double         alpha,
+                            double         kappa,
+                            ew_scalar_type precision,
+                            unsigned       flags,
+                            ew_kernel**    out)
+{
+    const auto make = [&]<class Real>() -> ew_status
+    {
+        if (kind == bridge::coulomb_kind)
+            return bridge::export_builtin<libewald::OpenMPExecutor>(
+                out,
+                "libewald.empty.v1",
+                flags,
+                [&] { return libewald::CoulombPotentialKernel<Real>(static_cast<Real>(alpha)); });
+        return bridge::export_builtin<libewald::OpenMPExecutor>(
+            out,
+            bridge::yukawa_schema<Real>(),
+            flags,
+            [&]
+            {
+                return libewald::YukawaChargeKernel<Real>(static_cast<Real>(alpha),
+                                                          static_cast<Real>(kappa));
+            });
+    };
+    return precision == EW_FLOAT32 ? make.template operator()<float>()
+                                   : make.template operator()<double>();
+}

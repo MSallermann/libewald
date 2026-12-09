@@ -27,10 +27,15 @@ ew_status cuda_kernel(unsigned       kind,
                       unsigned       flags,
                       ew_kernel**    out)
 {
-    return precision == EW_FLOAT32 ? bridge::builtin<float, CudaExecutor>(
-                                         kind, alpha, kappa, order, derivative, flags, out)
-                                   : bridge::builtin<double, CudaExecutor>(
-                                         kind, alpha, kappa, order, derivative, flags, out);
+    if (kind == bridge::cartesian_multipole_kind)
+        return cuda_cartesian_kernel(alpha, order, derivative, precision, flags, out);
+    if (kind == bridge::symmetric_multipole_kind)
+        return cuda_symmetric_kernel(alpha, order, derivative, precision, flags, out);
+    if (kind == bridge::tesseral_multipole_kind)
+        return cuda_tesseral_kernel(alpha, order, derivative, precision, flags, out);
+    if (kind == bridge::coulomb_kind || kind == bridge::yukawa_kind)
+        return cuda_scalar_kernel(kind, alpha, kappa, precision, flags, out);
+    return ew_report_error(EW_INVALID_ARGUMENT, "Unknown built-in kernel kind");
 }
 void validate_cuda(const ew_execution& e) { (void)bridge::executor<CudaExecutor>(e); }
 void synchronize_cuda(const ew_execution& e) { bridge::executor<CudaExecutor>(e).synchronize(); }

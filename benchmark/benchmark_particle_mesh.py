@@ -47,9 +47,15 @@ def parse_arguments() -> argparse.Namespace:
         default=[2, 4, 6],
         help="B-spline interpolation orders",
     )
-    parser.add_argument("--repeats", type=int, default=3, help="timed evaluations per case")
-    parser.add_argument("--warmups", type=int, default=1, help="untimed evaluations per case")
-    parser.add_argument("--seed", type=int, default=2026, help="random configuration seed")
+    parser.add_argument(
+        "--repeats", type=int, default=3, help="timed evaluations per case"
+    )
+    parser.add_argument(
+        "--warmups", type=int, default=1, help="untimed evaluations per case"
+    )
+    parser.add_argument(
+        "--seed", type=int, default=2026, help="random configuration seed"
+    )
     parser.add_argument(
         "--threads",
         type=int,
@@ -68,7 +74,9 @@ def parse_arguments() -> argparse.Namespace:
         default=0.4,
         help="minimum periodic particle separation",
     )
-    parser.add_argument("--alpha", type=float, default=0.7, help="Ewald splitting parameter")
+    parser.add_argument(
+        "--alpha", type=float, default=0.7, help="Ewald splitting parameter"
+    )
     parser.add_argument(
         "--real-cutoff", type=float, default=5.0, help="real-space truncation radius"
     )
@@ -98,7 +106,10 @@ def parse_arguments() -> argparse.Namespace:
 
     if any(count < 2 for count in args.particle_counts):
         parser.error("particle counts must be at least 2")
-    if any(not np.isfinite(multiplier) or multiplier < 1.0 for multiplier in args.mesh_multipliers):
+    if any(
+        not np.isfinite(multiplier) or multiplier < 1.0
+        for multiplier in args.mesh_multipliers
+    ):
         parser.error("mesh multipliers must be finite and at least 1")
     if any(order < 1 or order > 8 for order in args.spline_orders):
         parser.error("spline orders must be between 1 and 8")
@@ -169,13 +180,11 @@ def time_call(function, warmups: int, repeats: int) -> tuple[float, float]:
     return float(np.median(samples)), float(np.min(samples))
 
 
-def scaled_grid(minimum_grid, multiplier: float, libewald):
+def scaled_grid(minimum_grid, multiplier: float):
     """Scale each Nyquist-minimum mesh extent for one benchmark case."""
     import math
 
-    return libewald.GridShape(
-        *(max(2, math.ceil(multiplier * extent)) for extent in (minimum_grid.x, minimum_grid.y, minimum_grid.z))
-    )
+    return tuple(max(2, math.ceil(multiplier * extent)) for extent in minimum_grid)
 
 
 def write_plot(rows: list[dict[str, object]], output: Path) -> None:
@@ -242,11 +251,10 @@ def write_plot(rows: list[dict[str, object]], output: Path) -> None:
             linewidth=1.5,
         )
         for color, order in zip(colors, spline_orders):
-            for method, linestyle, label in (
-                ("particle_mesh", "-", "prepared"),
-            ):
+            for method, linestyle, label in (("particle_mesh", "-", "prepared"),):
                 selected = [
-                    mesh[(method, mesh_multiplier, order, count)] for count in particle_counts
+                    mesh[(method, mesh_multiplier, order, count)]
+                    for count in particle_counts
                 ]
                 runtime_axis.plot(
                     particle_counts,
@@ -303,6 +311,7 @@ def main() -> None:
     # FFTW expects a positive plan thread count; zero means one FFTW thread
     # while OpenMPExecutor(0) uses the runtime maximum.
     fft_threads = threads if threads else 1
+    executor = libewald.Executor(threads=threads)
 
     print(
         " method       particles  mesh  order   median [s]    minimum [s]  "
@@ -311,7 +320,7 @@ def main() -> None:
     )
     for count in args.particle_counts:
         cell_length = args.cell_length * (count / reference_count) ** (1.0 / 3.0)
-        cell = libewald.PeriodicCell(np.eye(3) * cell_length)
+        cell = np.asarray(np.eye(3) * cell_length)
         positions, charges = make_configuration(
             count, args.seed, cell_length, args.minimum_separation
         )
@@ -321,24 +330,24 @@ def main() -> None:
             positions,
             cutoff=args.real_cutoff,
             skin=args.neighbor_skin,
-            threads=threads,
+            executor=executor,
         )
 
-        prepared_direct = libewald.PreparedEwald(
-            cell,
-            kernel,
-            args.real_cutoff,
-            args.reciprocal_cutoff,
-            threads=threads,
+        prepared_direct = libewald.PreparedPlan(
+            cell, [kernel], args.real_cutoff, args.reciprocal_cutoff, executor
         )
+        prepared_direct_workspace = prepared_direct.make_workspace(executor)
         direct_output = np.empty(count, dtype=np.float64)
 
         def direct() -> None:
-            prepared_direct.evaluate(
+            prepared_direct.evaluate_into(
                 positions,
                 charges,
-                direct_output,
-                neighbor_list=neighbors,
+                [direct_output],
+                prepared_direct_workspace,
+                executor,
+                contexts=[None],
+                neighbors=neighbors,
             )
 
         direct_median, direct_minimum = time_call(direct, args.warmups, args.repeats)
@@ -362,27 +371,31 @@ def main() -> None:
 
         minimum_grid = libewald.minimum_particle_mesh_grid(cell, args.reciprocal_cutoff)
         for multiplier in args.mesh_multipliers:
-            grid = scaled_grid(minimum_grid, multiplier, libewald)
+            grid = scaled_grid(minimum_grid, multiplier)
             for order in args.spline_orders:
 
-                prepared = libewald.PreparedParticleMesh(
+                prepared = libewald.PreparedPlan(
                     cell,
-                    kernel,
+                    [kernel],
                     args.real_cutoff,
                     args.reciprocal_cutoff,
-                    grid,
+                    executor,
+                    grid=grid,
                     spline_order=order,
                     fft_threads=fft_threads,
-                    threads=threads,
                 )
+                prepared_workspace = prepared.make_workspace(executor)
                 prepared_output = np.empty(count, dtype=np.float64)
 
                 def particle_mesh() -> None:
-                    prepared.evaluate(
+                    prepared.evaluate_into(
                         positions,
                         charges,
-                        prepared_output,
-                        neighbor_list=neighbors,
+                        [prepared_output],
+                        prepared_workspace,
+                        executor,
+                        contexts=[None],
+                        neighbors=neighbors,
                     )
 
                 median, minimum = time_call(particle_mesh, args.warmups, args.repeats)
@@ -391,7 +404,7 @@ def main() -> None:
                     {
                         "method": "particle_mesh",
                         "particles": count,
-                        "mesh_size": grid.x,
+                        "mesh_size": grid[0],
                         "mesh_multiplier": multiplier,
                         "spline_order": order,
                         "median_seconds": median,
@@ -401,8 +414,7 @@ def main() -> None:
                     }
                 )
                 print(
-                    f" particle_mesh {count:9d} {grid.x:5d} {order:7d}"
-                    f"   {median:11.5e}  {minimum:11.5e}  {speedup:16.3f}",
+                    f" particle_mesh {count:9d} {grid[0]:5d} {order:7d}   {median:11.5e}  {minimum:11.5e}  {speedup:16.3f}",
                     flush=True,
                 )
 

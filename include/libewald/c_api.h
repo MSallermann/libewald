@@ -12,7 +12,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 2u
+#define EW_ABI_VERSION 3u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -166,14 +166,33 @@ extern "C"
     void ew_kernel_destroy(ew_kernel* kernel);
     /** @brief Borrow precision, backend and tensor-shape metadata. */
     ew_status ew_kernel_get_info(const ew_kernel* kernel, ew_kernel_info* result);
-    /** @brief Built-in Cartesian multipole field, with source order 0..2 and spatial order 0..1. */
-    ew_status ew_multipole_kernel_create(double         alpha,
-                                         unsigned       source_order,
-                                         unsigned       derivative_order,
-                                         ew_scalar_type precision,
-                                         ew_backend     backend,
-                                         unsigned       flags,
-                                         ew_kernel**    result);
+    /** @brief Built-in full Cartesian multipole field, with source order 0..2
+     * and spatial order 0..1. */
+    ew_status ew_cartesian_multipole_kernel_create(double         alpha,
+                                                   unsigned       source_order,
+                                                   unsigned       derivative_order,
+                                                   ew_scalar_type precision,
+                                                   ew_backend     backend,
+                                                   unsigned       flags,
+                                                   ew_kernel**    result);
+    /** @brief Built-in packed symmetric Cartesian multipole field, with source
+     * order 0..4 and spatial order 0..1. */
+    ew_status ew_symmetric_multipole_kernel_create(double         alpha,
+                                                   unsigned       source_order,
+                                                   unsigned       derivative_order,
+                                                   ew_scalar_type precision,
+                                                   ew_backend     backend,
+                                                   unsigned       flags,
+                                                   ew_kernel**    result);
+    /** @brief Built-in real tesseral multipole field with ``2*l+1`` source
+     * components, for source order 0..4 and spatial order 0..1. */
+    ew_status ew_tesseral_multipole_kernel_create(double         alpha,
+                                                  unsigned       source_order,
+                                                  unsigned       derivative_order,
+                                                  ew_scalar_type precision,
+                                                  ew_backend     backend,
+                                                  unsigned       flags,
+                                                  ew_kernel**    result);
     /** @brief Create a zero-average Coulomb potential kernel; inputs must be neutral. */
     ew_status ew_coulomb_kernel_create(double         alpha,
                                        ew_scalar_type precision,

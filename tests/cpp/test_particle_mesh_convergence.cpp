@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/convergence/particle_mesh.hpp>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <numbers>
 
 TEST_CASE("Particle-mesh convergence estimates use the dipole field", "[particle_mesh_convergence]")
@@ -14,8 +14,8 @@ TEST_CASE("Particle-mesh convergence estimates use the dipole field", "[particle
     {
         lattice(axis, axis) = 2.0 * std::numbers::pi;
     }
-    const libewald::PeriodicCell<>        cell(lattice);
-    const libewald::MultipoleKernel<1, 0> kernel(0.7);
+    const libewald::PeriodicCell<>                 cell(lattice);
+    const libewald::CartesianMultipoleKernel<1, 0> kernel(0.7);
 
     libewald::TensorField<double, 3> positions(2);
     positions(0, 0) = 0.19;

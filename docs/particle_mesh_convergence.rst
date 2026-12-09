@@ -24,7 +24,7 @@ For example, a dipole field mesh refinement can be evaluated as follows:
    };
 
    const auto estimate = libewald::estimate_particle_mesh_field_convergence(
-       settings, cell, libewald::MultipoleKernel<1, 0>{alpha}, positions, dipoles,
+       settings, cell, libewald::CartesianMultipoleKernel<1, 0>{alpha}, positions, dipoles,
        zero_mode_context, libewald::FftwBackend<>{});
 
    if (estimate.converged() && estimate.fine_error <= target_field_tolerance) {

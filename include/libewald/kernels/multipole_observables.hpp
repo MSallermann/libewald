@@ -6,7 +6,7 @@
  */
 
 #include <cstddef>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/tensor_contraction.hpp>
 #include <type_traits>
 #include <utility>

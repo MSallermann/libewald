@@ -57,7 +57,7 @@ are allocation, explicit upload, repeated evaluation, and explicit download:
 .. code-block:: cpp
 
    using Real = float;
-   using Kernel = libewald::MultipoleKernel<
+   using Kernel = libewald::CartesianMultipoleKernel<
        1, 0, libewald::MultipoleKernelConvention::physical_field, Real>;
 
    libewald::CudaExecutor executor(0); // Device 0, its default stream.

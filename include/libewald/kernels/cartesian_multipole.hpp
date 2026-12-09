@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file multipole.hpp
+ * @file cartesian_multipole.hpp
  * @brief Ewald kernels for Cartesian multipoles and their field derivatives.
  */
 
@@ -54,7 +54,7 @@ template <std::size_t Rank, std::floating_point Real = double>
 using CartesianTensor = decltype(cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
 
 template <std::size_t Rank>
-[[nodiscard]] LIBEWALD_HOST_DEVICE std::array<std::size_t, Rank> cartesian_indices(
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr std::array<std::size_t, Rank> cartesian_indices(
     std::size_t linear_index) noexcept
 {
     std::array<std::size_t, Rank> indices{};
@@ -180,24 +180,31 @@ sum_radial_derivative_pairings(const std::array<std::size_t, Rank>& indices,
 }
 
 template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
-    Real alpha, const Tensor<Real, 3>& displacement) noexcept
+[[nodiscard]] LIBEWALD_HOST_DEVICE Real
+short_range_cartesian_component(Real                                 alpha,
+                                const Tensor<Real, 3>&               displacement,
+                                const std::array<std::size_t, Rank>& indices) noexcept
 {
     Real radius_squared = Real{0};
     for (std::size_t axis = 0; axis < 3; ++axis)
-    {
         radius_squared += displacement(axis) * displacement(axis);
-    }
     assert(radius_squared > Real{0});
 
     const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
+    std::array<bool, Rank> used{};
+    return sum_radial_derivative_pairings(
+        indices, displacement, radial_derivatives, used, 0, Real{1});
+}
+
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
+    Real alpha, const Tensor<Real, 3>& displacement) noexcept
+{
     CartesianTensor<Rank, Real> result;
     for (std::size_t component = 0; component < result.size; ++component)
     {
-        const auto             indices = cartesian_indices<Rank>(component);
-        std::array<bool, Rank> used{};
-        result.data()[component] = sum_radial_derivative_pairings(
-            indices, displacement, radial_derivatives, used, 0, Real{1});
+        result.data()[component] = short_range_cartesian_component<Rank>(
+            alpha, displacement, cartesian_indices<Rank>(component));
     }
     return result;
 }
@@ -328,7 +335,7 @@ template <std::size_t               MultipoleOrder,
           std::size_t               DerivativeOrder = 0,
           MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field,
           std::floating_point       Real            = double>
-class MultipoleKernel
+class CartesianMultipoleKernel
 {
     static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder + 1;
     using operator_tensor_type                 = detail::CartesianTensor<operator_rank, Real>;
@@ -363,7 +370,10 @@ class MultipoleKernel
      * @brief Construct a Cartesian multipole kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      */
-    explicit MultipoleKernel(Real alpha) noexcept : alpha_(alpha) { assert(alpha > Real{0}); }
+    explicit CartesianMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
+    {
+        assert(alpha > Real{0});
+    }
 
     /// @brief Return the Gaussian splitting parameter.
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
@@ -649,9 +659,10 @@ class MultipoleKernel
     Real alpha_;
 };
 
-static_assert(EwaldKernel<MultipoleKernel<0>>);
-static_assert(EwaldKernel<MultipoleKernel<0, 1>>);
-static_assert(EwaldKernel<MultipoleKernel<1>>);
-static_assert(EwaldKernel<MultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>>);
+static_assert(EwaldKernel<CartesianMultipoleKernel<0>>);
+static_assert(EwaldKernel<CartesianMultipoleKernel<0, 1>>);
+static_assert(EwaldKernel<CartesianMultipoleKernel<1>>);
+static_assert(
+    EwaldKernel<CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>>);
 
 }  // namespace libewald

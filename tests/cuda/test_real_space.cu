@@ -6,8 +6,8 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
 #include <libewald/direct.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/real_space.hpp>
 #include <libewald/reciprocal_space.hpp>
@@ -322,12 +322,12 @@ void compare_kernels()
     compare_real_space(libewald::YukawaChargeKernel<Real>(Real{0.7}, Real{0.4}));
     compare_real_space(CoupledYukawa<Real>{});
     constexpr auto convention = libewald::MultipoleKernelConvention::physical_field;
-    compare_real_space(libewald::MultipoleKernel<0, 0, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::MultipoleKernel<1, 0, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::MultipoleKernel<1, 1, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::MultipoleKernel<2, 0, convention, Real>(Real{0.7}));
+    compare_real_space(libewald::CartesianMultipoleKernel<0, 0, convention, Real>(Real{0.7}));
+    compare_real_space(libewald::CartesianMultipoleKernel<1, 0, convention, Real>(Real{0.7}));
+    compare_real_space(libewald::CartesianMultipoleKernel<1, 1, convention, Real>(Real{0.7}));
+    compare_real_space(libewald::CartesianMultipoleKernel<2, 0, convention, Real>(Real{0.7}));
     compare_real_space(libewald::StrainDerivativeKernel{
-        libewald::MultipoleKernel<1, 0, convention, Real>(Real{0.7})});
+        libewald::CartesianMultipoleKernel<1, 0, convention, Real>(Real{0.7})});
 }
 }  // namespace
 

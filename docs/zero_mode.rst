@@ -37,11 +37,11 @@ it contains the total dipole, cell volume, and exterior relative permittivity:
 
 .. code-block:: cpp
 
-   #include <libewald/kernels/multipole.hpp>
+   #include <libewald/kernels/cartesian_multipole.hpp>
    #include <libewald/summation/zero_mode.hpp>
 
-   libewald::MultipoleKernel<1, 0> kernel(0.7);
-   libewald::MultipoleKernel<1, 0>::zero_mode_context_type context;
+   libewald::CartesianMultipoleKernel<1, 0> kernel(0.7);
+   libewald::CartesianMultipoleKernel<1, 0>::zero_mode_context_type context;
    context.total_dipole(0) = 1.0;
    context.volume = cell.volume();
    context.external_permittivity = 1.0;  // Vacuum boundary.

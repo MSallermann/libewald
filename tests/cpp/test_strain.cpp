@@ -1,8 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/evaluation.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/strain.hpp>
 
@@ -131,13 +131,19 @@ void check_builtins(const Evaluate& evaluate)
     }
     SECTION("Coulomb potential") { check_strain(CoulombPotentialKernel<>(0.7), evaluate); }
     SECTION("Yukawa potential") { check_strain(YukawaChargeKernel<>(0.7, 0.6), evaluate); }
-    SECTION("Charge field") { check_strain(MultipoleKernel<0, 0>(0.7), evaluate); }
-    SECTION("Charge field gradient") { check_strain(MultipoleKernel<0, 1>(0.7), evaluate); }
-    SECTION("Dipole field") { check_strain(MultipoleKernel<1, 0>(0.7), evaluate); }
-    SECTION("Dipole field gradient") { check_strain(MultipoleKernel<1, 1>(0.7), evaluate); }
+    SECTION("Charge field") { check_strain(CartesianMultipoleKernel<0, 0>(0.7), evaluate); }
+    SECTION("Charge field gradient")
+    {
+        check_strain(CartesianMultipoleKernel<0, 1>(0.7), evaluate);
+    }
+    SECTION("Dipole field") { check_strain(CartesianMultipoleKernel<1, 0>(0.7), evaluate); }
+    SECTION("Dipole field gradient")
+    {
+        check_strain(CartesianMultipoleKernel<1, 1>(0.7), evaluate);
+    }
     SECTION("Quadrupole field gradient")
     {
-        check_strain(MultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>(0.7),
+        check_strain(CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>(0.7),
                      evaluate);
     }
 }

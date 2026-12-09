@@ -4,8 +4,8 @@
 #include <libewald/backends/fftw.hpp>
 #include <libewald/direct.hpp>
 #include <libewald/execution.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/particle_mesh.hpp>

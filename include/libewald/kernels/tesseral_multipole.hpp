@@ -1,0 +1,163 @@
+#pragma once
+
+/**
+ * @file tesseral_multipole.hpp
+ * @brief Ewald kernels using real tesseral multipole moments.
+ */
+
+#include <cassert>
+#include <concepts>
+#include <cstddef>
+#include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/kernel.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
+#include <libewald/kernels/multipole_conversion.hpp>
+#include <numbers>
+#include <type_traits>
+
+namespace libewald
+{
+/**
+ * @brief Multipole kernel with real spherical-harmonic source components.
+ *
+ * A rank-``M`` source has ``2*M + 1`` components ordered as ``m=0`` followed
+ * by cosine/sine pairs ``(1c, 1s, 2c, 2s, ...)``.  The corresponding Cartesian
+ * tensor is symmetric and traceless.  Operators use the same compact source
+ * axis, so the real-space path evaluates only independent source components.
+ */
+template <std::size_t               MultipoleOrder,
+          std::size_t               DerivativeOrder = 0,
+          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field,
+          std::floating_point       Real            = double>
+class TesseralMultipoleKernel
+{
+    static constexpr std::size_t field_rank    = DerivativeOrder + 1;
+    static constexpr std::size_t operator_rank = MultipoleOrder + field_rank;
+    using Cartesian = CartesianMultipoleKernel<MultipoleOrder, DerivativeOrder, Convention, Real>;
+    using TesseralOperator = multipole::TesseralOperator<field_rank, MultipoleOrder, Real>;
+
+   public:
+    using scalar_type              = Real;
+    using coordinate_type          = typename Cartesian::coordinate_type;
+    using source_type              = multipole::TesseralSource<MultipoleOrder, Real>;
+    using result_type              = typename Cartesian::result_type;
+    using real_space_operator_type = TesseralOperator;
+    using reciprocal_space_operator_type =
+        std::conditional_t<operator_rank % 2 == 0,
+                           TesseralOperator,
+                           SplitComplexOperator<TesseralOperator, false, true>>;
+    using self_operator_type                      = TesseralOperator;
+    using zero_mode_context_type                  = typename Cartesian::zero_mode_context_type;
+    static constexpr std::size_t multipole_order  = MultipoleOrder;
+    static constexpr std::size_t derivative_order = DerivativeOrder;
+
+    explicit TesseralMultipoleKernel(Real alpha) noexcept : alpha_(alpha) { assert(alpha > 0); }
+
+    [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
+    real_space(const coordinate_type& displacement) const noexcept
+    {
+        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
+                                  ? Real{1}
+                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        return multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(
+            alpha_, displacement, sign);
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
+        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
+    {
+        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
+                                  ? Real{1}
+                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        return multipole::tesseral_short_range_strain_operator<field_rank, MultipoleOrder>(
+            alpha_, displacement, row, column, sign);
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
+    reciprocal_space(const coordinate_type& wavevector) const noexcept
+    {
+        Real wavevector_squared = Real{0};
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            wavevector_squared += wavevector(axis) * wavevector(axis);
+        assert(wavevector_squared > 0);
+        const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
+                                      std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
+                                      wavevector_squared;
+        constexpr std::size_t phase = operator_rank % 4;
+        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
+                                                ? Real{1}
+                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
+        const Real            prefactor       = source_sign * derivative_sign * magnitude;
+        if constexpr (operator_rank % 2 == 0)
+            return multipole::tesseral_reciprocal_operator<field_rank, MultipoleOrder>(wavevector,
+                                                                                       prefactor);
+        else
+        {
+            reciprocal_space_operator_type result;
+            result.imaginary = multipole::tesseral_reciprocal_operator<field_rank, MultipoleOrder>(
+                wavevector, prefactor);
+            return result;
+        }
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
+        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
+    {
+        const auto full = Cartesian(alpha_).reciprocal_space_strain(wavevector, row, column);
+        if constexpr (operator_rank % 2 == 0)
+            return multipole::pack_tesseral_operator<field_rank, MultipoleOrder>(full);
+        else
+        {
+            reciprocal_space_operator_type result;
+            result.imaginary =
+                multipole::pack_tesseral_operator<field_rank, MultipoleOrder>(full.imaginary);
+            return result;
+        }
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type self() const noexcept
+    {
+        return multipole::pack_tesseral_operator<field_rank, MultipoleOrder>(
+            Cartesian(alpha_).self());
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type
+    self_strain(std::size_t row, std::size_t column) const noexcept
+    {
+        return multipole::pack_tesseral_operator<field_rank, MultipoleOrder>(
+            Cartesian(alpha_).self_strain(row, column));
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode(const zero_mode_context_type& context) const noexcept
+    {
+        return Cartesian(alpha_).zero_mode(context);
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
+        const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
+    {
+        return Cartesian(alpha_).zero_mode_strain(context, row, column);
+    }
+
+    template <class Operator, libewald::detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract(const Operator& op,
+                                                            const Source&   source) const noexcept
+    {
+        return multipole::
+            contract_tesseral_operator<field_rank, MultipoleOrder, Operator, Source, result_type>(
+                op, source);
+    }
+
+   private:
+    Real alpha_;
+};
+
+static_assert(EwaldKernel<TesseralMultipoleKernel<0>>);
+static_assert(EwaldKernel<TesseralMultipoleKernel<1>>);
+static_assert(EwaldKernel<TesseralMultipoleKernel<2>>);
+static_assert(EwaldKernel<TesseralMultipoleKernel<4>>);
+}  // namespace libewald

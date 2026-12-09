@@ -1,0 +1,22 @@
+#include "handles.hpp"
+#include "kernels.hpp"
+
+namespace bridge = libewald::detail::c_api;
+
+ew_status cpu_symmetric_kernel(double         alpha,
+                               unsigned       order,
+                               unsigned       derivative,
+                               ew_scalar_type precision,
+                               unsigned       flags,
+                               ew_kernel**    out)
+{
+    return precision == EW_FLOAT32
+               ? bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
+                                           float,
+                                           libewald::OpenMPExecutor,
+                                           4>(alpha, order, derivative, flags, out)
+               : bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
+                                           double,
+                                           libewald::OpenMPExecutor,
+                                           4>(alpha, order, derivative, flags, out);
+}

@@ -194,26 +194,26 @@ TEST_CASE("Single precision fields and strain responses match double precision",
     SECTION("Charge field: imaginary reciprocal operator")
     {
         compare_precision(
-            MultipoleKernel<0, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
-            MultipoleKernel<0, 0>(0.75));
+            CartesianMultipoleKernel<0, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
+            CartesianMultipoleKernel<0, 0>(0.75));
     }
     SECTION("Dipole field: real reciprocal operator")
     {
         compare_precision(
-            MultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
-            MultipoleKernel<1, 0>(0.75));
+            CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
+            CartesianMultipoleKernel<1, 0>(0.75));
     }
     SECTION("Dipole spatial derivative")
     {
         compare_precision(
-            MultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, float>(0.75f),
-            MultipoleKernel<1, 1>(0.75));
+            CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, float>(0.75f),
+            CartesianMultipoleKernel<1, 1>(0.75));
     }
     SECTION("Quadrupole spatial derivative")
     {
         compare_precision(
-            MultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative, float>(0.75f),
-            MultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>(0.75));
+            CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative, float>(0.75f),
+            CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>(0.75));
     }
 }
 
@@ -284,9 +284,10 @@ TEMPLATE_TEST_CASE("Shared reciprocal fields retain the kernel precision",
                    double)
 {
     using namespace libewald;
-    using Real     = TestType;
-    using Kernel   = MultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, Real>;
-    using Gradient = MultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, Real>;
+    using Real   = TestType;
+    using Kernel = CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, Real>;
+    using Gradient =
+        CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, Real>;
     const auto                     cell = cell_for_precision<Real>();
     const Kernel                   kernel(Real{0.75});
     const Gradient                 gradient(Real{0.75});

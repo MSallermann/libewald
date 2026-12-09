@@ -18,11 +18,13 @@ Preparation and evaluation
    thread count (zero selects the runtime default), device ``-1``, and a null
    stream. CUDA takes zero CPU threads, a device ordinal, and a borrowed stream.
 2. Create kernels and their host zero-mode contexts. Built-in factories provide
-   Coulomb potential, Yukawa potential, and multipole fields of source order
-   0–2 with spatial derivative order 0–1, in float or double precision.
+   Coulomb potential, Yukawa potential, full Cartesian multipoles through source
+   order 2, and packed symmetric or real tesseral multipoles through source order
+   4. All multipole factories support spatial derivative order 0–1, in float or
+   double precision.
    Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
    its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
-   unsigned multipole derivatives. These factory flags require ABI version 2.
+   unsigned multipole derivatives. These factory flags require ABI version 3.
 3. Pass the ordered kernel array to ``ew_plan_create`` with cutoffs, precision,
    and direct or PME parameters. Prepare a workspace with
    ``ew_workspace_create``.

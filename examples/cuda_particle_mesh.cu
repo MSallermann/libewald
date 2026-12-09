@@ -1,16 +1,19 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
 #include <libewald/backends/cufft.hpp>
-#include <libewald/kernels/multipole.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/particle_mesh.hpp>
 
 int main()
 {
     try
     {
-        using Real   = float;
-        using Kernel = libewald::
-            MultipoleKernel<1, 0, libewald::MultipoleKernelConvention::physical_field, Real>;
+        using Real = float;
+        using Kernel =
+            libewald::CartesianMultipoleKernel<1,
+                                               0,
+                                               libewald::MultipoleKernelConvention::physical_field,
+                                               Real>;
         libewald::Tensor<Real, 3, 3> lattice;
         for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{4};
         libewald::CudaHostBuffer<Real>     host_positions(6), host_dipoles(6), host_field(6);

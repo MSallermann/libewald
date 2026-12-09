@@ -77,7 +77,14 @@ if(LIBEWALD_ENABLE_OPENMP)
 endif()
 
 # The C ABI uses the same prepared evaluator as C++ callers.
-add_library(ewald_c SHARED src/c_api/api.cpp src/c_api/cpu.cpp)
+add_library(ewald_c SHARED
+    src/c_api/api.cpp
+    src/c_api/cpu.cpp
+    src/c_api/cpu_kernel_cartesian.cpp
+    src/c_api/cpu_kernel_scalar.cpp
+    src/c_api/cpu_kernel_symmetric.cpp
+    src/c_api/cpu_kernel_tesseral.cpp
+)
 add_library(libewald::c_api ALIAS ewald_c)
 set_target_properties(ewald_c PROPERTIES
     EXPORT_NAME c_api
@@ -89,7 +96,13 @@ target_include_directories(ewald_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 if(LIBEWALD_ENABLE_CUDA)
-    target_sources(ewald_c PRIVATE src/c_api/cuda.cu)
+    target_sources(ewald_c PRIVATE
+        src/c_api/cuda.cu
+        src/c_api/cuda_kernel_cartesian.cu
+        src/c_api/cuda_kernel_scalar.cu
+        src/c_api/cuda_kernel_symmetric.cu
+        src/c_api/cuda_kernel_tesseral.cu
+    )
     target_compile_definitions(ewald_c PRIVATE LIBEWALD_C_API_CUDA=1)
     target_link_libraries(ewald_c PRIVATE libewald::cuda)
 endif()
@@ -251,6 +264,7 @@ if(BUILD_TESTING)
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_multipole_observables.cpp
+        tests/cpp/test_multipole_representations.cpp
         tests/cpp/test_precision.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_strain.cpp

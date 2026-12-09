@@ -79,13 +79,19 @@ static void prepare(Evaluation* e, ew_method method)
     OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e->executor));
     ew_kernel *q[5] = {0}, *m[3] = {0};
     OK(ew_coulomb_kernel_create(.8, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &q[0]));
-    OK(ew_multipole_kernel_create(.8, 0, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &q[1]));
-    OK(ew_multipole_kernel_create(.8, 0, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &q[2]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 0, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &q[1]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 0, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &q[2]));
     OK(ew_coulomb_kernel_create(.8, EW_FLOAT64, EW_OPENMP, EW_KERNEL_STRAIN, &q[3]));
-    OK(ew_multipole_kernel_create(.8, 0, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_STRAIN, &q[4]));
-    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &m[0]));
-    OK(ew_multipole_kernel_create(.8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &m[1]));
-    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_STRAIN, &m[2]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 0, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_STRAIN, &q[4]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &m[0]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &m[1]));
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_STRAIN, &m[2]));
     const ew_plan_options options = {
         EW_ABI_VERSION, EW_FLOAT64, method, 2., 2.5, {24, 24, 24}, 6, 1};
     OK(ew_plan_create(&CELL, &options, q, 5, e->executor, &e->charge_plan));

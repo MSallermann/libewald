@@ -11,7 +11,7 @@ A prepared single-precision dipole calculation looks like this:
 .. code-block:: cpp
 
    using Real = float;
-   using Kernel = libewald::MultipoleKernel<
+   using Kernel = libewald::CartesianMultipoleKernel<
        1, 0, libewald::MultipoleKernelConvention::physical_field, Real>;
 
    libewald::Tensor<Real, 3, 3> lattice;

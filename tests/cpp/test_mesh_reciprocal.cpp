@@ -3,8 +3,8 @@
 #include <cmath>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/evaluation.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/lattice_vectors.hpp>
 #include <libewald/mesh/reciprocal.hpp>
 #include <libewald/particle_mesh.hpp>
@@ -135,10 +135,10 @@ TEST_CASE("Particle mesh plan updates cell-dependent operators", "[particle_mesh
 TEST_CASE("Particle mesh accepts an independently replaceable interpolation policy",
           "[particle_mesh]")
 {
-    const auto                            cell = mesh_test_cell();
-    const libewald::MultipoleKernel<0, 1> kernel(0.8);
-    const auto                            positions = grid_aligned_positions();
-    libewald::TensorField<double>         charges(3);
+    const auto                                     cell = mesh_test_cell();
+    const libewald::CartesianMultipoleKernel<0, 1> kernel(0.8);
+    const auto                                     positions = grid_aligned_positions();
+    libewald::TensorField<double>                  charges(3);
     charges(0) = 1.0;
     charges(1) = -0.5;
     charges(2) = 0.75;
@@ -242,8 +242,8 @@ TEST_CASE("Particle-mesh grid helper returns Nyquist-safe extents", "[particle_m
 TEST_CASE("Particle mesh shares one forward transform across field channels", "[particle_mesh]")
 {
     const auto cell      = mesh_test_cell();
-    using FieldKernel    = libewald::MultipoleKernel<0, 0>;
-    using GradientKernel = libewald::MultipoleKernel<0, 1>;
+    using FieldKernel    = libewald::CartesianMultipoleKernel<0, 0>;
+    using GradientKernel = libewald::CartesianMultipoleKernel<0, 1>;
     const FieldKernel             field_kernel(0.7);
     const GradientKernel          gradient_kernel(0.7);
     const auto                    positions = grid_aligned_positions();
@@ -315,8 +315,8 @@ TEST_CASE("Particle mesh shares one forward transform across field channels", "[
 TEST_CASE("Particle mesh field channels share reciprocal work in a complete sum", "[particle_mesh]")
 {
     const auto cell      = mesh_test_cell();
-    using FieldKernel    = libewald::MultipoleKernel<0, 0>;
-    using GradientKernel = libewald::MultipoleKernel<0, 1>;
+    using FieldKernel    = libewald::CartesianMultipoleKernel<0, 0>;
+    using GradientKernel = libewald::CartesianMultipoleKernel<0, 1>;
     const FieldKernel             field_kernel(0.7);
     const GradientKernel          gradient_kernel(0.7);
     const auto                    positions = grid_aligned_positions();
@@ -399,7 +399,7 @@ TEST_CASE("Parallel PME preserves overlapping stencils when reusing a workspace"
     const auto             cell = mesh_test_cell();
     const OpenMPExecutor   one_worker(1);
     const ParticleMeshPlan plan(cell,
-                                MultipoleKernel<1, 0>(0.7),
+                                CartesianMultipoleKernel<1, 0>(0.7),
                                 ParticleMeshParameters<>{{16, 16, 16}, 3.0, 2.0},
                                 FftwBackend<>{},
                                 BSplineMeshInterpolation<6>{},

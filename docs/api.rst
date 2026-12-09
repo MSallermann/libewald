@@ -169,8 +169,16 @@ Charge, dipole, and quadrupole fields use the same template, with source rank
 and field derivative order specified explicitly. See :doc:`kernels` for the
 specializations and sign conventions.
 
-.. doxygenclass:: libewald::MultipoleKernel
+.. doxygenclass:: libewald::CartesianMultipoleKernel
    :members:
+
+.. doxygenclass:: libewald::SymmetricMultipoleKernel
+   :members:
+
+.. doxygenclass:: libewald::TesseralMultipoleKernel
+   :members:
+
+.. doxygennamespace:: libewald::multipole
 
 .. doxygenenum:: libewald::MultipoleKernelConvention
 

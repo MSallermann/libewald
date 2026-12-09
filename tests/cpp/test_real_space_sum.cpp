@@ -1,8 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
 #include <libewald/neighbor_list.hpp>
 #include <libewald/summation/real_space.hpp>
 #include <stdexcept>
@@ -60,7 +60,7 @@ TEST_CASE("Real-space sum excludes only the central self interaction", "[real_sp
 
 TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_space_sum]")
 {
-    using Kernel      = libewald::MultipoleKernel<1, 0>;
+    using Kernel      = libewald::CartesianMultipoleKernel<1, 0>;
     const auto   cell = cubic_cell(10.0);
     const Kernel kernel(0.6);
 
