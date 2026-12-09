@@ -111,40 +111,65 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
     import libewald
 
     positions, dipoles = make_configuration(args)
-    cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
+    cell = np.asarray(np.eye(3) * args.cell_length)
     kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
     zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
-        volume=cell.volume,
+        volume=abs(np.linalg.det(cell)),
         external_permittivity=args.external_permittivity,
     )
     cutoffs = (args.real_cutoff, args.reciprocal_cutoff)
-    direct_plan = libewald.PreparedEwald(
-        cell, kernel, cutoffs[0], cutoffs[1])
+    direct_plan_executor = libewald.Executor(threads=1)
+    direct_plan = libewald.PreparedPlan(
+        cell, [kernel], cutoffs[0], cutoffs[1], direct_plan_executor
+    )
+    direct_plan_workspace = direct_plan.make_workspace(direct_plan_executor)
     direct = np.empty(
         (
             len(positions),
             3,
         )
     )
-    direct_plan.evaluate(positions, dipoles, direct, zero_mode_context=zero_mode)
+    direct_plan.evaluate_into(
+        positions,
+        dipoles,
+        [direct],
+        direct_plan_workspace,
+        direct_plan_executor,
+        contexts=[zero_mode],
+    )
     rows: list[dict[str, object]] = []
     selected: dict[int, dict[str, object]] = {}
 
     for order in args.spline_orders:
         fields = []
         for size in args.mesh_sizes:
-            grid = libewald.GridShape(size, size, size)
-            field_plan = libewald.PreparedParticleMesh(
-                cell, kernel, cutoffs[0], cutoffs[1], grid, spline_order=order
+            grid = (size, size, size)
+            field_plan_executor = libewald.Executor(threads=1)
+            field_plan = libewald.PreparedPlan(
+                cell,
+                [kernel],
+                cutoffs[0],
+                cutoffs[1],
+                field_plan_executor,
+                grid=grid,
+                spline_order=order,
             )
+            field_plan_workspace = field_plan.make_workspace(field_plan_executor)
             field = np.empty(
                 (
                     len(positions),
                     3,
                 )
             )
-            field_plan.evaluate(positions, dipoles, field, zero_mode_context=zero_mode)
+            field_plan.evaluate_into(
+                positions,
+                dipoles,
+                [field],
+                field_plan_workspace,
+                field_plan_executor,
+                contexts=[zero_mode],
+            )
             fields.append(field)
             rows.append(
                 {

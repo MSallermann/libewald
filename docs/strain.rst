@@ -62,18 +62,20 @@ Python
 
 .. code-block:: python
 
-   kernel = libewald.MultipoleKernel(
-       0.8, multipole_order=1, derivative_order=0)
-   derivative = libewald.StrainDerivativeKernel(kernel)
-   plan = libewald.PreparedParticleMesh(
-       cell, derivative, real_cutoff, reciprocal_cutoff, grid)
+   executor = libewald.Executor(threads=4)
+   kernel = libewald.MultipoleKernel(0.8, 1)
+   derivative = libewald.MultipoleKernel(0.8, 1, strain=True)
+   plan = libewald.PreparedPlan(
+       cell, [kernel, derivative], real_cutoff, reciprocal_cutoff, executor,
+       grid=(32, 32, 32))
+   workspace = plan.make_workspace(executor)
+   field = np.empty((n, 3))
    response = np.empty((n, 3, 3, 3))
-   plan.evaluate(positions, dipoles, response, zero_mode_context=context)
+   plan.evaluate_into(positions, dipoles, [field, response], workspace, executor,
+                      contexts=[context, context])
 
-The same adapter works with ``PreparedEwald``. Strided buffers and reusable
-neighbor lists work as for ordinary fields. To share transforms, pass
-``[kernel, derivative]`` to the prepared constructor, and use
-``plan.evaluate(positions, dipoles, [field, response], [context, context])``.
+Omit ``grid`` for direct Ewald. Both paths share the source Fourier work across
+the list. Strain axes follow all ordinary result axes.
 
 From field response to energy response
 --------------------------------------

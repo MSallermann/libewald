@@ -14,7 +14,7 @@ import numpy as np
 
 
 def coulomb_finite_difference(
-    cell: libewald.PeriodicCell,
+    cell: np.ndarray,
     alpha: float,
     observation: np.ndarray,
     source_position: np.ndarray,
@@ -34,14 +34,24 @@ def coulomb_finite_difference(
         ]
     )
     charges = np.array([0.0, 0.0, 1.0 / step, -1.0 / step])
-    potentials_plan = libewald.PreparedEwald(
+    potentials_plan_executor = libewald.Executor(threads=1)
+    potentials_plan = libewald.PreparedPlan(
         cell,
-        libewald.CoulombPotentialKernel(alpha),
+        [libewald.CoulombPotentialKernel(alpha)],
         real_space_cutoff,
         reciprocal_space_cutoff,
+        potentials_plan_executor,
     )
+    potentials_plan_workspace = potentials_plan.make_workspace(potentials_plan_executor)
     potentials = np.empty((len(positions),))
-    potentials_plan.evaluate(positions, charges, potentials)
+    potentials_plan.evaluate_into(
+        positions,
+        charges,
+        [potentials],
+        potentials_plan_workspace,
+        potentials_plan_executor,
+        contexts=[None],
+    )
     # grad(phi) = -E, hence this centered directional derivative tends to
     # -test_dipole dot E as step tends to zero.
     return float((potentials[0] - potentials[1]) / step)
@@ -50,7 +60,7 @@ def coulomb_finite_difference(
 def main() -> None:
     """Compare a dipole Ewald contraction with Coulomb charge-pair limits."""
     output = output_prefix(__doc__, "dipole")
-    cell = libewald.PeriodicCell(np.eye(3) * 5.0)
+    cell = np.asarray(np.eye(3) * 5.0)
     alpha = 0.8
     real_space_cutoff = 7.0
     reciprocal_space_cutoff = 7.0
@@ -63,22 +73,31 @@ def main() -> None:
     positions = np.stack([observation, source_position])
     dipoles = np.stack([np.zeros(3), source_dipole])
     zero_mode = libewald.MultipoleZeroModeContext(
-        total_dipole=np.sum(dipoles, axis=0),
-        volume=cell.volume,
+        total_dipole=np.sum(dipoles, axis=0), volume=abs(np.linalg.det(cell))
     )
-    fields_plan = libewald.PreparedEwald(
+    fields_plan_executor = libewald.Executor(threads=1)
+    fields_plan = libewald.PreparedPlan(
         cell,
-        libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0),
+        [libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0)],
         real_space_cutoff,
         reciprocal_space_cutoff,
+        fields_plan_executor,
     )
+    fields_plan_workspace = fields_plan.make_workspace(fields_plan_executor)
     fields = np.empty(
         (
             len(positions),
             3,
         )
     )
-    fields_plan.evaluate(positions, dipoles, fields, zero_mode_context=zero_mode)
+    fields_plan.evaluate_into(
+        positions,
+        dipoles,
+        [fields],
+        fields_plan_workspace,
+        fields_plan_executor,
+        contexts=[zero_mode],
+    )
     dipole_contraction = -float(np.dot(test_dipole, fields[0]))
 
     steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])
@@ -115,8 +134,13 @@ def main() -> None:
         print(f" {step:6.3f}   {value: .12e}   {abs(value - dipole_contraction):.6e}")
 
     finite_difference_plot(
-        output, "Dipole Ewald validation", "Charge-pair differences",
-        steps, differences, richardson, dipole_contraction,
+        output,
+        "Dipole Ewald validation",
+        "Charge-pair differences",
+        steps,
+        differences,
+        richardson,
+        dipole_contraction,
     )
 
     error = abs(richardson[-1] - dipole_contraction)

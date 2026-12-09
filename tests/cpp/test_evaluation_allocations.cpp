@@ -92,7 +92,7 @@ int main()
     ew_plan*      plan = nullptr;
     ew_workspace* work = nullptr;
     check(ew_executor_create(EW_OPENMP, 2, -1, nullptr, &e));
-    check(ew_coulomb_kernel_create(.7, EW_FLOAT64, EW_OPENMP, &k));
+    check(ew_coulomb_kernel_create(.7, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k));
     const ew_cell        c{{6, 0, 0, 0, 6, 0, 0, 0, 6}};
     ew_plan_options      options{EW_ABI_VERSION, EW_FLOAT64, EW_DIRECT, 3, 2, {12, 12, 12}, 4, 2};
     const size_t         ps[2] = {2, 3}, ss[1] = {2};

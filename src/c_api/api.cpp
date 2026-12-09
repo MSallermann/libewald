@@ -81,6 +81,7 @@ ew_status kernel(unsigned       kind,
                  unsigned       derivative,
                  ew_scalar_type p,
                  ew_backend     b,
+                 unsigned       flags,
                  ew_kernel**    out)
 {
     if (out) *out = nullptr;
@@ -90,14 +91,18 @@ ew_status kernel(unsigned       kind,
             require(out, "Null output handle");
             precision(p);
             backend(b);
+            require((flags & ~(EW_KERNEL_STRAIN | EW_KERNEL_RAW_DERIVATIVE)) == 0,
+                    "Unknown kernel flags");
+            require(kind == 0 || !(flags & EW_KERNEL_RAW_DERIVATIVE),
+                    "Raw derivative convention applies only to multipoles");
             positive(alpha, p);
             if (kind == 2) positive(kappa, p);
             require(kind != 0 || (order <= 2 && derivative <= 1), "Unsupported multipole order");
             if (b == EW_OPENMP)
-                bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, out));
+                bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
 #ifdef LIBEWALD_C_API_CUDA
             else
-                bridge::check(cuda_kernel(kind, alpha, kappa, order, derivative, p, out));
+                bridge::check(cuda_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
 #else
             else
                 throw bridge::StatusError(EW_UNSUPPORTED, "CUDA is unavailable in this build");
@@ -234,19 +239,25 @@ extern "C"
                 *out = k->implementation.info;
             });
     }
-    ew_status ew_multipole_kernel_create(
-        double a, unsigned m, unsigned d, ew_scalar_type p, ew_backend b, ew_kernel** out)
+    ew_status ew_multipole_kernel_create(double         a,
+                                         unsigned       m,
+                                         unsigned       d,
+                                         ew_scalar_type p,
+                                         ew_backend     b,
+                                         unsigned       flags,
+                                         ew_kernel**    out)
     {
-        return kernel(0, a, 0, m, d, p, b, out);
+        return kernel(0, a, 0, m, d, p, b, flags, out);
     }
-    ew_status ew_coulomb_kernel_create(double a, ew_scalar_type p, ew_backend b, ew_kernel** out)
+    ew_status ew_coulomb_kernel_create(
+        double a, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
     {
-        return kernel(1, a, 0, 0, 0, p, b, out);
+        return kernel(1, a, 0, 0, 0, p, b, flags, out);
     }
     ew_status ew_yukawa_kernel_create(
-        double a, double k, ew_scalar_type p, ew_backend b, ew_kernel** out)
+        double a, double k, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
     {
-        return kernel(2, a, k, 0, 0, p, b, out);
+        return kernel(2, a, k, 0, 0, p, b, flags, out);
     }
     ew_status ew_context_adopt(
         const char* type, void* data, size_t size, ew_destroy_fn destroy, ew_context** out)
@@ -348,6 +359,77 @@ extern "C"
                     context_object<libewald::YukawaChargeKernel<double>::zero_mode_context_type>(
                         c) = yukawa_context<double>(total, v);
                 }
+            });
+    }
+    ew_status ew_neighbor_list_create(ew_scalar_type p, ew_backend b, ew_neighbor_list** out)
+    {
+        if (out) *out = nullptr;
+        return bridge::protect(
+            [&]
+            {
+                require(out, "Null neighbor output");
+                precision(p);
+                backend(b);
+                if (b == EW_OPENMP)
+                    *out = make_cpu_neighbors(p).release();
+#ifdef LIBEWALD_C_API_CUDA
+                else
+                    *out = make_cuda_neighbors(p).release();
+#else
+                else
+                    throw bridge::StatusError(EW_UNSUPPORTED, "CUDA is unavailable in this build");
+#endif
+            });
+    }
+    ew_status ew_neighbor_list_rebuild(ew_neighbor_list*     list,
+                                       const ew_cell*        c,
+                                       const ew_tensor_view* p,
+                                       double                cutoff,
+                                       double                skin,
+                                       const ew_executor*    e)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(list && c && p && e, "Null neighbor rebuild argument");
+                list->rebuild(*c, *p, cutoff, skin, e->execution);
+            });
+    }
+    ew_status ew_neighbor_list_needs_rebuild(const ew_neighbor_list* list,
+                                             const ew_cell*          c,
+                                             const ew_tensor_view*   p,
+                                             double                  cutoff,
+                                             const ew_executor*      e,
+                                             int*                    result)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(list && c && p && e && result, "Null neighbor check argument");
+                *result = list->needs_rebuild(*c, *p, cutoff, e->execution);
+            });
+    }
+    ew_status ew_neighbor_list_get_view(const ew_neighbor_list* list, ew_neighbor_view* result)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(list && result, "Null neighbor view argument");
+                *result = list->view();
+            });
+    }
+    void      ew_neighbor_list_destroy(ew_neighbor_list* list) { delete list; }
+    ew_status ew_minimum_particle_mesh_grid(const ew_cell* c, double cutoff, size_t result[3])
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(c && result, "Null grid argument");
+                const auto grid =
+                    libewald::minimum_particle_mesh_grid(bridge::cell<double>(*c), cutoff);
+                result[0] = grid.x;
+                result[1] = grid.y;
+                result[2] = grid.z;
             });
     }
     ew_status ew_plan_create(const ew_cell*         c,

@@ -122,22 +122,20 @@ postprocessing. See :doc:`strain`.
 Python
 ------
 
-``PreparedEwald`` and ``PreparedParticleMesh`` own their C++ workspace. Allocate
-an output buffer and call ``evaluate`` on either:
+Python follows the same ordered-list workflow through the C API:
 
 .. code-block:: python
 
-   evaluator = libewald.PreparedEwald(
-       cell, libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0),
-       real_space_cutoff=6.0, reciprocal_space_cutoff=8.0,
-       threads=4,
-   )
+   executor = libewald.Executor(threads=4)
+   plan = libewald.PreparedPlan(
+       cell, [libewald.MultipoleKernel(0.8, 1)], 6.0, 8.0, executor)
+   workspace = plan.make_workspace(executor)
    field = np.empty((len(positions), 3))
-   evaluator.evaluate(positions, dipoles, field, zero_mode_context=context)
+   plan.evaluate_into(positions, dipoles, [field], workspace, executor,
+                      contexts=[context])
 
-See :doc:`python` for output shapes and PME construction. Shared multi-channel
-FFT evaluation is currently a C++ capability; separate Python evaluators do
-not share transforms.
+Add ``grid=(32, 32, 32)`` for PME. Multiple outputs share Fourier work just
+as in C++. See :doc:`python` for buffers, stages, neighbors and CUDA.
 
 Where the code lives
 --------------------

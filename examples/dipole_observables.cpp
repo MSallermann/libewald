@@ -4,7 +4,10 @@
 #include <iomanip>
 #include <iostream>
 #include <libewald/evaluation.hpp>
-#include <libewald/ewald.hpp>
+#include <libewald/strain.hpp>
+#ifdef LIBEWALD_HAS_FFTW
+#include <libewald/backends/fftw.hpp>
+#endif
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
@@ -96,13 +99,15 @@ struct MixedFields
 {
     libewald::TensorField<double>          potential;
     libewald::TensorField<double, 3>       charge_field, dipole_field;
-    libewald::TensorField<double, 3, 3>    potential_strain;
+    libewald::TensorField<double, 3, 3>    charge_gradient, dipole_gradient, potential_strain;
     libewald::TensorField<double, 3, 3, 3> charge_strain, dipole_strain;
 
     explicit MixedFields(std::size_t n)
         : potential(n),
           charge_field(n),
           dipole_field(n),
+          charge_gradient(n),
+          dipole_gradient(n),
           potential_strain(n),
           charge_strain(n),
           dipole_strain(n)
@@ -265,377 +270,175 @@ std::array<MixedObservables, 2> validate_virials(const char*                    
 
 }  // namespace
 
+/** @brief Exercise the same prepared-list workflow for direct Ewald and PME. */
+template <class ChargePlan, class DipolePlan>
+auto run(const char*                             method,
+         ChargePlan&                             charge_plan,
+         DipolePlan&                             dipole_plan,
+         const libewald::PeriodicCell<>&         cell,
+         const libewald::TensorField<double, 3>& positions,
+         const libewald::TensorField<double>&    charges,
+         const libewald::TensorField<double, 3>& dipoles,
+         const libewald::OpenMPExecutor&         executor)
+{
+    MixedFields                          fields(positions.size());
+    const libewald::AllPairsNeighborList neighbors(positions.size());
+    auto                                 charge_workspace = charge_plan.make_workspace(executor);
+    auto                                 dipole_workspace = dipole_plan.make_workspace(executor);
+    const auto                           evaluate =
+        [&](const auto& current_cell, const auto& points, const auto& moments, double eps)
+    {
+        const auto qc = charge_field_zero_mode_context(current_cell, points, charges, eps);
+        const auto mc = dipole_zero_mode_context(current_cell, moments, eps);
+        // Outputs follow the kernel order; contexts are borrowed for this call.
+        const std::array charge_outputs{
+            libewald::FieldOutput<double>{fields.potential.view(), {}},
+            libewald::FieldOutput<double>{fields.charge_field.view(), qc},
+            libewald::FieldOutput<double>{fields.charge_gradient.view(), qc},
+            libewald::FieldOutput<double>{fields.potential_strain.view(), {}},
+            libewald::FieldOutput<double>{fields.charge_strain.view(), qc}};
+        const std::array dipole_outputs{
+            libewald::FieldOutput<double>{fields.dipole_field.view(), mc},
+            libewald::FieldOutput<double>{fields.dipole_gradient.view(), mc},
+            libewald::FieldOutput<double>{fields.dipole_strain.view(), mc}};
+        charge_plan.evaluate_into(
+            points.view(), charges.view(), charge_outputs, charge_workspace, neighbors, executor);
+        dipole_plan.evaluate_into(
+            points.view(), moments.view(), dipole_outputs, dipole_workspace, neighbors, executor);
+        return contract_fields(fields, charges, moments, qc);
+    };
+    const auto energy = [&](const auto& points, const auto& moments)
+    {
+        const auto result =
+            evaluate(cell, points, moments, std::numeric_limits<double>::infinity());
+        return result.energy[0] + result.energy[1] + result.energy[2];
+    };
+    const double total_energy = energy(positions, dipoles);
+    // These are derivatives of the full mixed energy, not half-weighted local energies.
+    std::array<libewald::Tensor<double, 3>, 2> forces, torques, source_gradients;
+    for (std::size_t i = 0; i < positions.size(); ++i)
+    {
+        libewald::Tensor<double, 3> field;
+        for (std::size_t a = 0; a < 3; ++a)
+        {
+            field(a)               = fields.charge_field(i, a) + fields.dipole_field(i, a);
+            forces[i](a)           = charges(i) * field(a);
+            source_gradients[i](a) = -field(a);
+            for (std::size_t c = 0; c < 3; ++c)
+                forces[i](a) += dipoles(i, c) *
+                                (fields.charge_gradient(i, c, a) + fields.dipole_gradient(i, c, a));
+        }
+        torques[i] = cross_product(dipoles[i], field);
+        std::cout << method << ", particle " << i << ":\n";
+        print_vector("force", forces[i]);
+        print_vector("torque", torques[i]);
+        print_vector("dipole source gradient", source_gradients[i]);
+    }
+    constexpr double h  = 1.e-5;
+    auto             pp = positions, pm = positions;
+    pp(0, 0) += h;
+    pm(0, 0) -= h;
+    const auto force_fd = -(energy(pp, dipoles) - energy(pm, dipoles)) / (2 * h);
+    auto       mp = dipoles, mm = dipoles;
+    rotate_dipole_about_z(mp, 0, h);
+    rotate_dipole_about_z(mm, 0, -h);
+    const auto torque_fd = -(energy(positions, mp) - energy(positions, mm)) / (2 * h);
+    mp                   = dipoles;
+    mm                   = dipoles;
+    mp(0, 0) += h;
+    mm(0, 0) -= h;
+    const auto source_fd = (energy(positions, mp) - energy(positions, mm)) / (2 * h);
+    // Spectral PME forces approximate the derivative of the interpolated energy;
+    // its small mesh error is checked separately from direct finite differences.
+    const double tolerance = std::string(method) == "direct" ? 1.e-8 : 2.e-6;
+    require_close(forces[0](0), force_fd, tolerance, "Force");
+    require_close(torques[0](2), torque_fd, tolerance, "Torque");
+    require_close(source_gradients[0](0), source_fd, tolerance, "Source gradient");
+    std::cout << "  total energy = " << total_energy << '\n'
+              << "  FD errors (force, torque, source) = " << std::abs(forces[0](0) - force_fd)
+              << ", " << std::abs(torques[0](2) - torque_fd) << ", "
+              << std::abs(source_gradients[0](0) - source_fd) << '\n';
+
+    return validate_virials(method,
+                            cell,
+                            positions,
+                            charges,
+                            dipoles,
+                            [&](const auto& current_cell, const auto& points, double eps)
+                            {
+                                charge_plan.update_cell(current_cell, executor);
+                                dipole_plan.update_cell(current_cell, executor);
+                                // Geometry changes invalidate scratch. Rebuild explicitly.
+                                charge_workspace = charge_plan.make_workspace(executor);
+                                dipole_workspace = dipole_plan.make_workspace(executor);
+                                return evaluate(current_cell, points, dipoles, eps);
+                            });
+}
+
 int main()
 {
-    const auto                         cell = example_cell();
-    constexpr libewald::EwaldCutoffs<> cutoffs{
-        .real_space       = 2.0,
-        .reciprocal_space = 2.5,
-    };
-
-    libewald::TensorField<double, 3> positions(2);
-    positions(0, 0) = 0.25;
-    positions(0, 1) = 0.10;
-    positions(0, 2) = 0.15;
-    positions(1, 0) = 1.35;
-    positions(1, 1) = 1.20;
-    positions(1, 2) = 0.6;
-
-    libewald::TensorField<double, 3> dipoles(2);
-    dipoles(0, 0) = 1.0;
-    dipoles(0, 1) = 0.2;
-    dipoles(0, 2) = -0.4;
-    dipoles(1, 0) = -0.3;
-    dipoles(1, 1) = 0.8;
-    dipoles(1, 2) = 0.5;
-
-    libewald::TensorField<double> charges(2);
-    charges(0) = 1.0;
-    charges(1) = -1.0;  // Neutral cell; no background convention is needed.
-
-    // Prepare plans, scratch storage, and outputs once, before the evaluation loop.
-    const libewald::OpenMPExecutor       executor(2);
-    const libewald::AllPairsNeighborList neighbors(positions.size());
-    libewald::EwaldPlan                  potential_plan(
-        cell, libewald::CoulombPotentialKernel<>(0.8), cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> potential_workspace(
-        potential_plan.reciprocal_vectors().size(), executor);
-    MixedFields fields(positions.size());
-
-    libewald::EwaldPlan charge_field_plan(
-        cell, libewald::MultipoleKernel<0, 0>(0.8), cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 0>> charge_field_workspace(
-        charge_field_plan.reciprocal_vectors().size(), executor);
-
-    const libewald::EwaldPlan charge_gradient_plan(
-        cell, libewald::MultipoleKernel<0, 1>(0.8), cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::MultipoleKernel<0, 1>> charge_gradient_workspace(
-        charge_gradient_plan.reciprocal_vectors().size(), executor);
-    libewald::TensorField<double, 3, 3> charge_field_gradients(positions.size());
-
-    libewald::EwaldPlan dipole_field_plan(
-        cell, libewald::MultipoleKernel<1, 0>(0.8), cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 0>> dipole_field_workspace(
-        dipole_field_plan.reciprocal_vectors().size(), executor);
-
-    const libewald::EwaldPlan dipole_gradient_plan(
-        cell, libewald::MultipoleKernel<1, 1>(0.8), cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::MultipoleKernel<1, 1>> dipole_gradient_workspace(
-        dipole_gradient_plan.reciprocal_vectors().size(), executor);
-    libewald::TensorField<double, 3, 3> dipole_field_gradients(positions.size());
-
-    const auto charge_context = charge_field_zero_mode_context(cell, positions, charges);
-    const auto dipole_context = dipole_zero_mode_context(cell, dipoles);
-    libewald::evaluate_into(potential_plan,
-                            positions,
-                            charges,
-                            fields.potential.view(),
-                            {},
-                            potential_workspace,
-                            neighbors,
-                            executor);
-    libewald::evaluate_into(charge_field_plan,
-                            positions,
-                            charges,
-                            fields.charge_field.view(),
-                            charge_context,
-                            charge_field_workspace,
-                            neighbors,
-                            executor);
-    libewald::evaluate_into(charge_gradient_plan,
-                            positions,
-                            charges,
-                            charge_field_gradients.view(),
-                            charge_context,
-                            charge_gradient_workspace,
-                            neighbors,
-                            executor);
-    libewald::evaluate_into(dipole_field_plan,
-                            positions,
-                            dipoles,
-                            fields.dipole_field.view(),
-                            dipole_context,
-                            dipole_field_workspace,
-                            neighbors,
-                            executor);
-    libewald::evaluate_into(dipole_gradient_plan,
-                            positions,
-                            dipoles,
-                            dipole_field_gradients.view(),
-                            dipole_context,
-                            dipole_gradient_workspace,
-                            neighbors,
-                            executor);
-
-    // Reuse the same plans and output arrays for finite-difference energies.
-    const auto total_mixed_energy = [&](const auto& points, const auto& moments)
-    {
-        libewald::evaluate_into(potential_plan,
-                                points,
-                                charges,
-                                fields.potential.view(),
-                                {},
-                                potential_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(charge_field_plan,
-                                points,
-                                charges,
-                                fields.charge_field.view(),
-                                charge_field_zero_mode_context(cell, points, charges),
-                                charge_field_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(dipole_field_plan,
-                                points,
-                                moments,
-                                fields.dipole_field.view(),
-                                dipole_zero_mode_context(cell, moments),
-                                dipole_field_workspace,
-                                neighbors,
-                                executor);
-        double energy = 0.0;
-        for (std::size_t particle = 0; particle < moments.size(); ++particle)
+    const auto                       cell = example_cell();
+    const libewald::OpenMPExecutor   executor(2);
+    libewald::TensorField<double, 3> positions(2), dipoles(2);
+    libewald::TensorField<double>    charges(2);
+    const double                     points[2][3]{{.25, .10, .15}, {1.35, 1.20, .6}};
+    const double                     moments[2][3]{{1., .2, -.4}, {-.3, .8, .5}};
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t a = 0; a < 3; ++a)
         {
-            energy += 0.5 * libewald::charge_energy(charges(particle), fields.potential(particle));
-            // Count charge-dipole pairs once, and identical-source pairs with 1/2.
-            energy += libewald::multipole_energy(moments[particle], fields.charge_field[particle]);
-            energy +=
-                0.5 * libewald::multipole_energy(moments[particle], fields.dipole_field[particle]);
+            positions(i, a) = points[i][a];
+            dipoles(i, a)   = moments[i][a];
         }
-        return energy;
-    };
-    double                      analytic_force = 0.0;
-    libewald::Tensor<double, 3> analytic_torque;
-
-    std::cout << std::setprecision(12) << std::scientific;
-    std::cout << "Mixed charge-dipole Ewald observables\n";
-    for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
-    {
-        libewald::Tensor<double, 3>    electric_field;
-        libewald::Tensor<double, 3, 3> field_gradient;
-        for (std::size_t component = 0; component < 3; ++component)
-        {
-            electric_field(component) =
-                fields.charge_field(particle, component) + fields.dipole_field(particle, component);
-            for (std::size_t derivative = 0; derivative < 3; ++derivative)
-            {
-                field_gradient(component, derivative) =
-                    charge_field_gradients(particle, component, derivative) +
-                    dipole_field_gradients(particle, component, derivative);
-            }
-        }
-
-        const double charge_energy =
-            libewald::charge_energy(charges(particle), fields.potential(particle));
-        const double dipole_energy = libewald::multipole_energy(dipoles[particle], electric_field);
-        const auto   charge_force_value = libewald::charge_force(charges(particle), electric_field);
-        const auto   dipole_force_value =
-            libewald::multipole_force(dipoles[particle], field_gradient);
-        libewald::Tensor<double, 3> total_force;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            total_force(axis) = charge_force_value(axis) + dipole_force_value(axis);
-        }
-        const auto torque = cross_product(dipoles[particle], electric_field);
-        const auto source_gradient =
-            libewald::multipole_source_gradient(dipoles[particle], electric_field);
-        if (particle == 0)
-        {
-            analytic_force  = total_force(0);
-            analytic_torque = torque;
-        }
-
-        std::cout << "particle " << particle << ":\n";
-        std::cout << "  charge energy = " << charge_energy << "\n";
-        std::cout << "  local dipole energy = " << dipole_energy << "\n";
-        print_vector("force", total_force);
-        print_vector("torque", torque);
-        print_vector("dipole source gradient", source_gradient);
-    }
-
-    const double     total_energy           = total_mixed_energy(positions, dipoles);
-    constexpr double finite_difference_step = 1.0e-5;
-    auto             displaced_plus         = positions;
-    auto             displaced_minus        = positions;
-    displaced_plus(0, 0) += finite_difference_step;
-    displaced_minus(0, 0) -= finite_difference_step;
-    const double finite_difference_force = -(total_mixed_energy(displaced_plus, dipoles) -
-                                             total_mixed_energy(displaced_minus, dipoles)) /
-                                           (2.0 * finite_difference_step);
-
-    auto rotated_plus  = dipoles;
-    auto rotated_minus = dipoles;
-    rotate_dipole_about_z(rotated_plus, 0, finite_difference_step);
-    rotate_dipole_about_z(rotated_minus, 0, -finite_difference_step);
-    const double finite_difference_torque = -(total_mixed_energy(positions, rotated_plus) -
-                                              total_mixed_energy(positions, rotated_minus)) /
-                                            (2.0 * finite_difference_step);
-
-    std::cout << "total energy = " << total_energy << "\n";
-    std::cout << "particle 0 x force: analytic = " << analytic_force
-              << ", finite difference = " << finite_difference_force << "\n";
-    std::cout << "particle 0 z torque: analytic = " << analytic_torque(2)
-              << ", finite difference = " << finite_difference_torque << "\n";
-    require_close(analytic_force, finite_difference_force, 1.e-8, "Force");
-    require_close(analytic_torque(2), finite_difference_torque, 1.e-8, "Torque");
-
-    // Strain responses use the ordinary prepared-plan interface. Reuse the
-    // three field plans above, plus these three derivative plans and workspaces.
-    const auto potential_strain = libewald::StrainDerivativeKernel{potential_plan.kernel()};
-    const auto charge_strain    = libewald::StrainDerivativeKernel{charge_field_plan.kernel()};
-    const auto dipole_strain    = libewald::StrainDerivativeKernel{dipole_field_plan.kernel()};
-    libewald::EwaldPlan potential_strain_plan(cell, potential_strain, cutoffs, executor);
-    libewald::EwaldPlan charge_strain_plan(cell, charge_strain, cutoffs, executor);
-    libewald::EwaldPlan dipole_strain_plan(cell, dipole_strain, cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::CoulombPotentialKernel<>>>
-        potential_strain_workspace(potential_strain_plan.reciprocal_vectors().size(), executor);
-    libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::MultipoleKernel<0, 0>>>
-        charge_strain_workspace(charge_strain_plan.reciprocal_vectors().size(), executor);
-    libewald::EwaldWorkspace<libewald::StrainDerivativeKernel<libewald::MultipoleKernel<1, 0>>>
-               dipole_strain_workspace(dipole_strain_plan.reciprocal_vectors().size(), executor);
-    const auto direct_evaluate =
-        [&](const auto& current_cell, const auto& points, double permittivity)
-    {
-        potential_plan.update_cell(current_cell, executor);
-        potential_workspace.prepare(potential_plan.reciprocal_vectors().size(), executor);
-        charge_field_plan.update_cell(current_cell, executor);
-        charge_field_workspace.prepare(charge_field_plan.reciprocal_vectors().size(), executor);
-        dipole_field_plan.update_cell(current_cell, executor);
-        dipole_field_workspace.prepare(dipole_field_plan.reciprocal_vectors().size(), executor);
-        potential_strain_plan.update_cell(current_cell, executor);
-        potential_strain_workspace.prepare(potential_strain_plan.reciprocal_vectors().size(),
-                                           executor);
-        charge_strain_plan.update_cell(current_cell, executor);
-        charge_strain_workspace.prepare(charge_strain_plan.reciprocal_vectors().size(), executor);
-        dipole_strain_plan.update_cell(current_cell, executor);
-        dipole_strain_workspace.prepare(dipole_strain_plan.reciprocal_vectors().size(), executor);
-        const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
-        const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
-        libewald::evaluate_into(potential_plan,
-                                points,
-                                charges,
-                                fields.potential.view(),
-                                {},
-                                potential_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(charge_field_plan,
-                                points,
-                                charges,
-                                fields.charge_field.view(),
-                                qc,
-                                charge_field_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(dipole_field_plan,
-                                points,
-                                dipoles,
-                                fields.dipole_field.view(),
-                                mc,
-                                dipole_field_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(potential_strain_plan,
-                                points,
-                                charges,
-                                fields.potential_strain.view(),
-                                {},
-                                potential_strain_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(charge_strain_plan,
-                                points,
-                                charges,
-                                fields.charge_strain.view(),
-                                qc,
-                                charge_strain_workspace,
-                                neighbors,
-                                executor);
-        libewald::evaluate_into(dipole_strain_plan,
-                                points,
-                                dipoles,
-                                fields.dipole_strain.view(),
-                                mc,
-                                dipole_strain_workspace,
-                                neighbors,
-                                executor);
-        return contract_fields(fields, charges, dipoles, qc);
-    };
-    [[maybe_unused]] const auto direct =
-        validate_virials("direct", cell, positions, charges, dipoles, direct_evaluate);
-
+    charges(0) = 1.;
+    charges(1) = -1.;
+    const libewald::CoulombPotentialKernel<> potential(.8);
+    const libewald::MultipoleKernel<0, 0>    charge(.8);
+    const libewald::MultipoleKernel<1, 0>    dipole(.8);
+    // Each list shares a source shape. Fields, spatial derivatives and cell
+    // responses reuse structure factors / the source FFT within that list.
+    const std::vector<libewald::FieldKernel<>> charge_kernels{
+        potential,
+        charge,
+        libewald::MultipoleKernel<0, 1>(.8),
+        libewald::StrainDerivativeKernel{potential},
+        libewald::StrainDerivativeKernel{charge}};
+    const std::vector<libewald::FieldKernel<>> dipole_kernels{
+        dipole, libewald::MultipoleKernel<1, 1>(.8), libewald::StrainDerivativeKernel{dipole}};
+    const libewald::EwaldCutoffs<> cutoffs{2., 2.5};
+    libewald::PreparedPlan         charge_plan(cell, cutoffs, charge_kernels, executor);
+    libewald::PreparedPlan         dipole_plan(cell, cutoffs, dipole_kernels, executor);
+    std::cout << std::scientific << std::setprecision(12);
+    const auto direct =
+        run("direct", charge_plan, dipole_plan, cell, positions, charges, dipoles, executor);
 #ifdef LIBEWALD_HAS_FFTW
-    // One source FFT for charges and one for dipoles. Each inverse FFT batches
-    // the fields with all nine responses. Sources of different ranks use separate plans.
-    const libewald::ParticleMeshParameters<> mesh_parameters{
-        {24, 24, 24}, cutoffs.reciprocal_space, cutoffs.real_space};
-    std::vector<libewald::FieldKernel<>> charge_mesh_plan_kernels{
-        potential_plan.kernel(), charge_field_plan.kernel(), potential_strain, charge_strain};
-    libewald::PreparedPlan charge_mesh_plan(cell,
-                                            mesh_parameters,
-                                            charge_mesh_plan_kernels,
-                                            libewald::FftwBackend<>(1),
-                                            libewald::DynamicBSplineInterpolation<>(6),
-                                            executor);
-    std::vector<libewald::FieldKernel<>> dipole_mesh_plan_kernels{dipole_field_plan.kernel(),
-                                                                  dipole_strain};
-    libewald::PreparedPlan dipole_mesh_plan(cell,
-                                            mesh_parameters,
-                                            dipole_mesh_plan_kernels,
-                                            libewald::FftwBackend<>(1),
-                                            libewald::DynamicBSplineInterpolation<>(6),
-                                            executor);
-    auto                   charge_mesh_workspace = charge_mesh_plan.make_workspace(executor);
-    auto                   dipole_mesh_workspace = dipole_mesh_plan.make_workspace(executor);
-    const auto             mesh_evaluate =
-        [&](const auto& current_cell, const auto& points, double permittivity)
-    {
-        charge_mesh_plan.update_cell(current_cell, executor);
-        charge_mesh_workspace = charge_mesh_plan.make_workspace(executor);
-        dipole_mesh_plan.update_cell(current_cell, executor);
-        dipole_mesh_workspace = dipole_mesh_plan.make_workspace(executor);
-        const auto qc = charge_field_zero_mode_context(current_cell, points, charges, permittivity);
-        const auto mc = dipole_zero_mode_context(current_cell, dipoles, permittivity);
-        const libewald::CoulombPotentialKernel<>::zero_mode_context_type potential_context{};
-        charge_mesh_plan.evaluate_into(
-            points.view(),
-            charges.view(),
-            std::array{
-                libewald::FieldOutput<double>{fields.potential.view(), potential_context},
-                libewald::FieldOutput<double>{fields.charge_field.view(), qc},
-                libewald::FieldOutput<double>{fields.potential_strain.view(), potential_context},
-                libewald::FieldOutput<double>{fields.charge_strain.view(), qc}},
-            charge_mesh_workspace,
-            neighbors,
-            executor);
-        dipole_mesh_plan.evaluate_into(
-            points.view(),
-            dipoles.view(),
-            std::array{libewald::FieldOutput<double>{fields.dipole_field.view(), mc},
-                       libewald::FieldOutput<double>{fields.dipole_strain.view(), mc}},
-            dipole_mesh_workspace,
-            neighbors,
-            executor);
-        return contract_fields(fields, charges, dipoles, qc);
-    };
-    const auto mesh = validate_virials("PME", cell, positions, charges, dipoles, mesh_evaluate);
-    double     energy_error = 0.0, virial_error = 0.0;
+    const libewald::ParticleMeshParameters<> parameters{{24, 24, 24}, 2.5, 2.};
+    libewald::PreparedPlan                   charge_mesh(cell,
+                                                         parameters,
+                                                         charge_kernels,
+                                                         libewald::FftwBackend<>(1),
+                                                         libewald::DynamicBSplineInterpolation<>(6),
+                                                         executor);
+    libewald::PreparedPlan                   dipole_mesh(cell,
+                                                         parameters,
+                                                         dipole_kernels,
+                                                         libewald::FftwBackend<>(1),
+                                                         libewald::DynamicBSplineInterpolation<>(6),
+                                                         executor);
+    const auto                               mesh =
+        run("PME", charge_mesh, dipole_mesh, cell, positions, charges, dipoles, executor);
     for (std::size_t boundary = 0; boundary < 2; ++boundary)
         for (std::size_t sector = 0; sector < 3; ++sector)
         {
-            energy_error =
-                std::max(energy_error,
-                         std::abs(mesh[boundary].energy[sector] - direct[boundary].energy[sector]));
+            require_close(mesh[boundary].energy[sector],
+                          direct[boundary].energy[sector],
+                          2.e-6,
+                          "PME/direct energy");
             for (std::size_t a = 0; a < 3; ++a)
                 for (std::size_t b = 0; b < 3; ++b)
-                    virial_error = std::max(virial_error,
-                                            std::abs(mesh[boundary].virial[sector](a, b) -
-                                                     direct[boundary].virial[sector](a, b)));
+                    require_close(mesh[boundary].virial[sector](a, b),
+                                  direct[boundary].virial[sector](a, b),
+                                  2.e-6,
+                                  "PME/direct virial");
         }
-    require_close(energy_error, 0.0, 2.e-6, "PME/direct energy");
-    require_close(virial_error, 0.0, 2.e-6, "PME/direct virial");
-    std::cout << "max PME/direct energy difference = " << energy_error << '\n'
-              << "max PME/direct virial difference = " << virial_error << '\n';
 #endif
 }

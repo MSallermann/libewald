@@ -62,7 +62,7 @@ def main() -> None:
     """Compare a Coulomb Ewald result with the kappa -> 0 direct limit."""
     output = output_prefix(__doc__, "coulomb")
     cell_length = 3.5
-    cell = libewald.PeriodicCell(np.eye(3) * cell_length)
+    cell = np.asarray(np.eye(3) * cell_length)
     positions = np.array([[0.2, 0.3, 0.4], [1.1, 1.4, 0.7]])
     charges = np.array([1.0, -1.0])
     alpha = 0.9
@@ -70,14 +70,20 @@ def main() -> None:
     if not math.isclose(float(np.sum(charges)), 0.0, abs_tol=1.0e-14):
         raise ValueError("the Coulomb regulator requires a neutral cell")
 
-    coulomb_plan = libewald.PreparedEwald(
-        cell,
-        libewald.CoulombPotentialKernel(alpha),
-        6.0,
-        8.0,
+    coulomb_plan_executor = libewald.Executor(threads=1)
+    coulomb_plan = libewald.PreparedPlan(
+        cell, [libewald.CoulombPotentialKernel(alpha)], 6.0, 8.0, coulomb_plan_executor
     )
+    coulomb_plan_workspace = coulomb_plan.make_workspace(coulomb_plan_executor)
     coulomb = np.empty((len(positions),))
-    coulomb_plan.evaluate(positions, charges, coulomb)
+    coulomb_plan.evaluate_into(
+        positions,
+        charges,
+        [coulomb],
+        coulomb_plan_workspace,
+        coulomb_plan_executor,
+        contexts=[None],
+    )
     kappas = np.array([0.4, 0.3, 0.2])
     compensated_sums: list[np.ndarray] = []
     largest_tail_change = 0.0
@@ -116,8 +122,13 @@ def main() -> None:
     print(f"Maximum difference:   {error:.6e}")
 
     coulomb_plot(
-        output, kappas, compensated_sums, coulomb, extrapolated,
-        tail_changes, image_cutoffs,
+        output,
+        kappas,
+        compensated_sums,
+        coulomb,
+        extrapolated,
+        tail_changes,
+        image_cutoffs,
     )
 
     if largest_tail_change > 2.0e-6:

@@ -20,6 +20,9 @@ Preparation and evaluation
 2. Create kernels and their host zero-mode contexts. Built-in factories provide
    Coulomb potential, Yukawa potential, and multipole fields of source order
    0–2 with spatial derivative order 0–1, in float or double precision.
+   Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
+   its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
+   unsigned multipole derivatives. These factory flags require ABI version 2.
 3. Pass the ordered kernel array to ``ew_plan_create`` with cutoffs, precision,
    and direct or PME parameters. Prepare a workspace with
    ``ew_workspace_create``.
@@ -55,7 +58,11 @@ complete and zero-mode evaluation.
 Real-space evaluation requires an explicit all-pairs or full directed CSR
 neighbor descriptor. CSR candidates contain source particle indices, including
 self indices when periodic self images can contribute. Custom lists use the
-same representation; no rebuild happens inside evaluation. Device indices are
+same representation; no rebuild happens inside evaluation. The built-in
+``ew_neighbor_list_create/rebuild/needs_rebuild/get_view`` functions expose the
+executor-specific Verlet implementation through the same CSR representation.
+Both rebuild and motion checks require an explicit executor. Borrowed rows are
+invalidated by rebuilding or destroying the owner. Device indices are
 not downloaded or validated element by element.
 
 Successful repeated evaluations allocate no descriptor or numerical storage.

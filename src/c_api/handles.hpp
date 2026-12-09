@@ -51,7 +51,19 @@ struct ew_plan
                                                    const ew_execution&,
                                                    ew_write_mode) const               = 0;
 };
-std::unique_ptr<ew_plan> make_cpu_plan(
+struct ew_neighbor_list
+{
+    virtual ~ew_neighbor_list() = default;
+    virtual void rebuild(
+        const ew_cell&, const ew_tensor_view&, double, double, const ew_execution&) = 0;
+    virtual bool             needs_rebuild(const ew_cell&,
+                                           const ew_tensor_view&,
+                                           double,
+                                           const ew_execution&) const               = 0;
+    virtual ew_neighbor_view view() const                                           = 0;
+};
+std::unique_ptr<ew_neighbor_list> make_cpu_neighbors(ew_scalar_type);
+std::unique_ptr<ew_plan>          make_cpu_plan(
     const ew_cell&, const ew_plan_options&, ew_kernel* const*, std::size_t, const ew_execution&);
 ew_status cpu_kernel(unsigned kind,
                      double   alpha,
@@ -59,9 +71,11 @@ ew_status cpu_kernel(unsigned kind,
                      unsigned order,
                      unsigned derivative,
                      ew_scalar_type,
+                     unsigned flags,
                      ew_kernel**);
 #ifdef LIBEWALD_C_API_CUDA
-std::unique_ptr<ew_plan> make_cuda_plan(
+std::unique_ptr<ew_neighbor_list> make_cuda_neighbors(ew_scalar_type);
+std::unique_ptr<ew_plan>          make_cuda_plan(
     const ew_cell&, const ew_plan_options&, ew_kernel* const*, std::size_t, const ew_execution&);
 ew_status cuda_kernel(unsigned kind,
                       double   alpha,
@@ -69,6 +83,7 @@ ew_status cuda_kernel(unsigned kind,
                       unsigned order,
                       unsigned derivative,
                       ew_scalar_type,
+                      unsigned flags,
                       ew_kernel**);
 void      validate_cuda(const ew_execution&);
 void      synchronize_cuda(const ew_execution&);

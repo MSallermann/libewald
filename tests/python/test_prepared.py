@@ -1,554 +1,464 @@
-from array import array
-import math
+"""Exercise Python ownership and buffer conversion through the C API."""
 
-import libewald
+from array import array
+import ctypes
+import gc
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+import libewald as ew
 
-def test_periodic_cell_accepts_buffer_protocol_inputs():
-    lattice = (
-        memoryview(array("d", [2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0]))
-        .cast("B")
-        .cast("d", shape=(3, 3))
+
+@pytest.fixture(params=[np.float32, np.float64])
+def system(request):
+    dtype = request.param
+    cell = np.array([[6.1, 0.4, 0], [0, 6.4, 0.3], [0, 0, 6.7]])
+    positions = np.array([[0.25, 0.10, 0.15], [1.35, 1.20, 0.6]], dtype=dtype)
+    sources = np.array([[1.0, 0.2, -0.4], [-0.3, 0.8, 0.5]], dtype=dtype)
+    return dtype, cell, positions, sources
+
+
+def prepared(system, mesh=False):
+    dtype, cell, positions, sources = system
+    executor = ew.Executor(threads=2)
+    kernels = [ew.MultipoleKernel(0.8, 1, d, dtype=dtype) for d in (0, 1)]
+    kernels += [ew.MultipoleKernel(0.8, 1, dtype=dtype, strain=True)]
+    options = dict(grid=(24, 24, 24), spline_order=6) if mesh else {}
+    plan = ew.PreparedPlan(cell, kernels, 2.0, 2.5, executor, **options)
+    scratch = plan.make_workspace(executor)
+    context = ew.MultipoleZeroModeContext(
+        sources.sum(axis=0), np.linalg.det(cell), dtype=dtype
     )
-    cell = libewald.PeriodicCell(lattice)
-
-    np.testing.assert_allclose(cell.lattice, np.diag([2.0, 3.0, 4.0]))
-    np.testing.assert_allclose(
-        cell.fractional_to_cartesian(array("d", [0.5, 1.0, -0.5])), [1.0, 3.0, -2.0]
-    )
-    np.testing.assert_allclose(
-        cell.cartesian_to_fractional(array("d", [1.0, 3.0, -2.0])), [0.5, 1.0, -0.5]
-    )
-    assert cell.volume == pytest.approx(24.0)
-
-
-def test_verlet_neighbor_list_is_parallel_and_usable_by_ewald():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
-    charges = np.array([1.0, -1.0])
-    neighbors = libewald.VerletNeighborList()
-
-    neighbors.rebuild(cell, positions, cutoff=2.0, skin=0.5, threads=2)
-
-    assert neighbors.particle_count == positions.shape[0]
-    assert neighbors.skin == pytest.approx(0.5)
-    assert not neighbors.needs_rebuild(cell, positions, cutoff=2.0, threads=1)
-
-    reference_plan = libewald.PreparedEwald(
-        cell,
-        libewald.CoulombPotentialKernel(0.7),
-        2.0,
-        1.01,
-    )
-    reference = np.empty((len(positions),))
-    reference_plan.evaluate(positions, charges, reference)
-    filtered_plan = libewald.PreparedEwald(
-        cell,
-        libewald.CoulombPotentialKernel(0.7),
-        2.0,
-        1.01,
-    )
-    filtered = np.empty((len(positions),))
-    filtered_plan.evaluate(positions, charges, filtered, neighbor_list=neighbors)
-    np.testing.assert_allclose(filtered, reference)
-
-    moved = positions.copy()
-    moved[0, 0] += 0.3
-    assert neighbors.needs_rebuild(cell, moved, cutoff=2.0, threads=2)
-
-
-def test_prepared_ewald_reuses_caller_owned_output():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombPotentialKernel(0.7)
-    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
-    charges = np.array([1.0, -1.0])
-    output_storage = np.full((2, 2), np.nan)
-    output = output_storage[:, 0]
-    evaluator = libewald.PreparedEwald(
-        cell,
-        kernel,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        threads=2,
-    )
-
-    evaluator.evaluate(positions, charges, output)
-    reference_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
-    reference = np.empty((len(positions),))
-    reference_plan.evaluate(positions, charges, reference)
-    np.testing.assert_allclose(output, reference)
-    assert np.isnan(output_storage[:, 1]).all()
-
-    # Particle counts no longer size direct scratch; cell changes can add modes.
-    positions = np.vstack([positions, [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]])
-    charges = np.array([1.0, -1.0, 0.5, -0.5])
-    updated_cell = libewald.PeriodicCell(np.eye(3) * (4.0 * np.pi))
-    evaluator.update_cell(updated_cell)
-    output = np.empty(4)
-    evaluator.evaluate(positions, charges, output)
-    fresh = libewald.PreparedEwald(updated_cell, kernel, 2.0, 1.01, threads=2)
-    reference = np.empty(4)
-    fresh.evaluate(positions, charges, reference)
-    np.testing.assert_allclose(output, reference)
-
-
-def test_coulomb_ewald_sum_accepts_buffer_protocol_and_strides():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombPotentialKernel(0.7)
-
-    positions_buffer = (
-        memoryview(array("d", [0.0, 0.0, 0.0, 0.5 * np.pi, 0.0, 0.0]))
-        .cast("B")
-        .cast("d", shape=(2, 3))
-    )
-    charges_buffer = array("d", [1.0, -1.0])
-    buffer_result_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
-    buffer_result = np.empty((len(positions_buffer),))
-    buffer_result_plan.evaluate(positions_buffer, charges_buffer, buffer_result)
-    position_storage = np.zeros((2, 4))
-    position_storage[1, 0] = 0.5 * np.pi
-    positions = position_storage[:, :3]
-    charge_storage = np.array([1.0, 99.0, -1.0, 99.0])
-    charges = charge_storage[::2]
-
-    strided_result_plan = libewald.PreparedEwald(cell, kernel, 2.0, 1.01)
-    strided_result = np.empty((len(positions),))
-    strided_result_plan.evaluate(positions, charges, strided_result)
-    separation = 0.5 * np.pi
-    real_pair = math.erfc(kernel.alpha * separation) / separation
-    reciprocal_value = 4.0 * np.pi * np.exp(-1.0 / (4.0 * kernel.alpha**2))
-    self_value = 2.0 * kernel.alpha / np.sqrt(np.pi)
-    expected = -real_pair + 2.0 * reciprocal_value / cell.volume - self_value
-    np.testing.assert_allclose(buffer_result, [expected, -expected])
-    np.testing.assert_allclose(strided_result, [expected, -expected])
-
-
-def test_dipole_ewald_sum_includes_vacuum_zero_mode():
-    alpha = 0.8
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0)
-    positions = np.array([[0.3, -0.2, 0.4]])
-    dipoles = np.array([[1.0, 2.0, -1.0]])
-    context = libewald.MultipoleZeroModeContext(
-        total_dipole=memoryview(dipoles.sum(axis=0)),
-        volume=cell.volume,
-        external_permittivity=1.0,
-    )
-
-    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
-    result = np.empty(
-        (
-            len(memoryview(positions)),
-            3,
-        )
-    )
-    result_plan.evaluate(
-        memoryview(positions), memoryview(dipoles), result, zero_mode_context=context
-    )
-    prefactor = 4.0 * alpha**3 / (3.0 * np.sqrt(np.pi)) - 4.0 * np.pi / (
-        3.0 * cell.volume
-    )
-    np.testing.assert_allclose(result, prefactor * dipoles)
-
-
-def test_coulomb_field_gradient_binding_returns_rank_two_field():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.MultipoleKernel(0.8, multipole_order=0, derivative_order=1)
-    positions = np.array([[0.3, -0.2, 0.4]])
-    charges = np.array([1.0])
-
-    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
-    result = np.empty(
-        (
-            len(positions),
-            3,
-            3,
-        )
-    )
-    result_plan.evaluate(positions, charges, result)
-    assert result.shape == (1, 3, 3)
-    assert np.all(np.isfinite(result))
-
-
-def test_coulomb_field_binding_returns_vector_field():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.MultipoleKernel(0.8, multipole_order=0, derivative_order=0)
-    positions = np.array([[0.3, -0.2, 0.4]])
-    charges = np.array([1.0])
-    context = libewald.MultipoleZeroModeContext(
-        total_dipole=np.array([0.3, -0.2, 0.4]),
-        volume=cell.volume,
-        external_permittivity=1.0,
-    )
-
-    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
-    result = np.empty(
-        (
-            len(positions),
-            3,
-        )
-    )
-    result_plan.evaluate(positions, charges, result, zero_mode_context=context)
-    assert result.shape == (1, 3)
-    assert np.all(np.isfinite(result))
-
-
-def test_yukawa_ewald_sum_includes_finite_zero_mode():
-    alpha = 0.8
-    kappa = 1.3
-    charge = 2.0
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.YukawaChargeKernel(alpha, kappa)
-    context = libewald.YukawaZeroModeContext(total_charge=charge, volume=cell.volume)
-
-    result_plan = libewald.PreparedEwald(
-        cell,
-        kernel,
-        0.5,
-        0.5,
-    )
-    result = np.empty((len(memoryview(np.array([[0.3, -0.2, 0.4]]))),))
-    result_plan.evaluate(
-        memoryview(np.array([[0.3, -0.2, 0.4]])),
-        array("d", [charge]),
-        result,
-        zero_mode_context=context,
-    )
-    shift = kappa / (2.0 * alpha)
-    self_value = 2.0 * alpha / np.sqrt(np.pi) * np.exp(-(shift**2)) - kappa * math.erfc(
-        shift
-    )
-    zero_value = (
-        4.0
-        * np.pi
-        * np.exp(-(kappa**2) / (4.0 * alpha**2))
-        * charge
-        / (kappa**2 * cell.volume)
-    )
-    np.testing.assert_allclose(result, [-self_value * charge + zero_value])
-
-
-def test_quadrupole_ewald_sum_accepts_rank_two_sources():
-    alpha = 0.8
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.MultipoleKernel(
-        alpha,
-        multipole_order=2,
-        derivative_order=1,
-        convention=libewald.MultipoleKernelConvention.raw_derivative,
-    )
-    positions = np.array([[0.3, -0.2, 0.4]])
-    quadrupole_storage = np.zeros((1, 3, 4))
-    quadrupoles = quadrupole_storage[:, :, :3]
-    quadrupoles[0] = [[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]
-
-    result_plan = libewald.PreparedEwald(cell, kernel, 0.5, 0.5)
-    result = np.empty(
-        (
-            len(positions),
-            3,
-            3,
-        )
-    )
-    result_plan.evaluate(positions, quadrupoles, result)
-    coefficient = 8.0 * alpha**5 / (5.0 * np.sqrt(np.pi))
-    source = quadrupoles[0]
-    expected = -coefficient * (np.eye(3) * np.trace(source) + source + source.T)
-    np.testing.assert_allclose(result[0], expected)
-
-
-def test_particle_mesh_ewald_sum_supports_spline_order_sweeps_and_strides():
-    alpha = 0.7
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombPotentialKernel(alpha)
-    position_storage = np.zeros((2, 4))
-    position_storage[1, 0] = 2.0 * np.pi / 5.0
-    positions = position_storage[:, :3]
-    charge_storage = np.array([1.0, 99.0, -1.0, 99.0])
-    charges = charge_storage[::2]
-    grid = libewald.GridShape(5, 5, 5)
-
-    results = {}
-    for spline_order in range(1, 9):
-        plan = libewald.PreparedParticleMesh(
-            cell, kernel, 2.0, 1.01, grid, spline_order=spline_order
-        )
-        values = np.empty((len(positions),))
-        plan.evaluate(positions, charges, values)
-        results[spline_order] = values
-        assert results[spline_order].shape == (2,)
-        assert np.all(np.isfinite(results[spline_order]))
-
-    separation = 2.0 * np.pi / 5.0
-    real_pair = math.erfc(alpha * separation) / separation
-    reciprocal_operator = 4.0 * np.pi * np.exp(-1.0 / (4.0 * alpha**2))
-    direct_reciprocal = (
-        2.0 * reciprocal_operator * (1.0 - np.cos(separation)) / cell.volume
-    )
-    self_value = 2.0 * alpha / np.sqrt(np.pi)
-    sinc = np.sin(np.pi / 5.0) / (np.pi / 5.0)
-
-    order_two_ratio = 1.0 / sinc**4
-    cubic_discrete_window = 2.0 / 3.0 + np.cos(2.0 * np.pi / 5.0) / 3.0
-    order_four_ratio = cubic_discrete_window**2 / sinc**8
-    for spline_order, ratio in ((2, order_two_ratio), (4, order_four_ratio)):
-        expected = -real_pair + ratio * direct_reciprocal - self_value
-        np.testing.assert_allclose(results[spline_order], [expected, -expected])
-
-    with pytest.raises(ValueError, match="spline_order"):
-        libewald.PreparedParticleMesh(cell, kernel, 2.0, 1.01, grid, spline_order=9)
-
-
-def test_minimum_particle_mesh_grid_covers_reciprocal_cutoff():
-    lattice = np.diag([2.0 * np.pi, 4.0 * np.pi, 6.0 * np.pi])
-    cell = libewald.PeriodicCell(lattice)
-
-    grid = libewald.minimum_particle_mesh_grid(cell, 1.01)
-    assert (grid.x, grid.y, grid.z) == (3, 5, 7)
-
-    with pytest.raises(ValueError):
-        libewald.minimum_particle_mesh_grid(cell, 0.0)
-
-
-def test_prepared_particle_mesh_reuses_output_and_updates_cell():
-    alpha = 0.7
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    kernel = libewald.CoulombPotentialKernel(alpha)
-    positions = np.array([[0.0, 0.0, 0.0], [2.0 * np.pi / 5.0, 0.0, 0.0]])
-    charges = np.array([1.0, -1.0])
-    grid = libewald.GridShape(5, 5, 5)
-    evaluator = libewald.PreparedParticleMesh(
-        cell,
-        kernel,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        grid=grid,
-        spline_order=2,
-        fft_threads=1,
-        threads=2,
-    )
-
-    output_storage = np.full((2, 2), np.nan)
-    output = output_storage[:, 0]
-    evaluator.evaluate(positions, charges, output)
-    reference_plan = libewald.PreparedParticleMesh(
-        cell, kernel, 2.0, 1.01, grid, spline_order=2
-    )
-    reference = np.empty((len(positions),))
-    reference_plan.evaluate(positions, charges, reference)
-    np.testing.assert_allclose(output, reference)
-    assert np.isnan(output_storage[:, 1]).all()
-
-    updated_cell = libewald.PeriodicCell(np.eye(3) * (2.2 * np.pi))
-    evaluator.update_cell(updated_cell)
-    evaluator.evaluate(positions, charges, output)
-    updated_reference_plan = libewald.PreparedParticleMesh(
-        updated_cell, kernel, 2.0, 1.01, grid, spline_order=2
-    )
-    updated_reference = np.empty((len(positions),))
-    updated_reference_plan.evaluate(positions, charges, updated_reference)
-    np.testing.assert_allclose(output, updated_reference)
-
-    gradient_kernel = libewald.MultipoleKernel(
-        alpha, multipole_order=0, derivative_order=1
-    )
-    gradient_evaluator = libewald.PreparedParticleMesh(
-        updated_cell,
-        gradient_kernel,
-        real_space_cutoff=2.0,
-        reciprocal_space_cutoff=1.01,
-        grid=grid,
-        spline_order=2,
-    )
-    gradient_output = np.empty((2, 3, 3))
-    gradient_evaluator.evaluate(positions, charges, gradient_output)
-    gradient_reference_plan = libewald.PreparedParticleMesh(
-        updated_cell, gradient_kernel, 2.0, 1.01, grid, spline_order=2
-    )
-    gradient_reference = np.empty(
-        (
-            len(positions),
-            3,
-            3,
-        )
-    )
-    gradient_reference_plan.evaluate(positions, charges, gradient_reference)
-    np.testing.assert_allclose(gradient_output, gradient_reference)
-
-
-def test_particle_mesh_python_bindings_cover_tensor_kernels_and_zero_modes():
-    cell = libewald.PeriodicCell(np.eye(3) * (2.0 * np.pi))
-    grid = libewald.GridShape(3, 3, 3)
-    positions = np.array([[0.3, -0.2, 0.4]])
-    dipoles = np.array([[1.0, 2.0, -1.0]])
-    dipole_context = libewald.MultipoleZeroModeContext(
-        total_dipole=dipoles.sum(axis=0),
-        volume=cell.volume,
-        external_permittivity=1.0,
-    )
-    dipole_kernel = libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0)
-
-    dipole_result_plan = libewald.PreparedParticleMesh(
-        cell, dipole_kernel, 0.5, 0.5, grid, spline_order=3, fft_threads=2
-    )
-    dipole_result = np.empty(
-        (
-            len(positions),
-            3,
-        )
-    )
-    dipole_result_plan.evaluate(
-        positions, dipoles, dipole_result, zero_mode_context=dipole_context
-    )
-    dipole_reference_plan = libewald.PreparedEwald(cell, dipole_kernel, 0.5, 0.5)
-    dipole_reference = np.empty(
-        (
-            len(positions),
-            3,
-        )
-    )
-    dipole_reference_plan.evaluate(
-        positions, dipoles, dipole_reference, zero_mode_context=dipole_context
-    )
-    np.testing.assert_allclose(dipole_result, dipole_reference)
-
-    field_gradient_kernel = libewald.MultipoleKernel(
-        0.8, multipole_order=0, derivative_order=1
-    )
-    charges = np.array([1.0])
-    field_gradient_plan = libewald.PreparedParticleMesh(
-        cell, field_gradient_kernel, 0.5, 0.5, grid, spline_order=5
-    )
-    field_gradient = np.empty(
-        (
-            len(positions),
-            3,
-            3,
-        )
-    )
-    field_gradient_plan.evaluate(positions, charges, field_gradient)
-    assert field_gradient.shape == (1, 3, 3)
-
-    quadrupoles = np.array([[[1.0, 0.2, -0.3], [0.2, -0.5, 0.4], [-0.3, 0.4, 0.7]]])
-    quadrupole_result_plan = libewald.PreparedParticleMesh(
-        cell,
-        libewald.MultipoleKernel(
-            0.8,
-            multipole_order=2,
-            derivative_order=1,
-            convention=libewald.MultipoleKernelConvention.raw_derivative,
-        ),
-        0.5,
-        0.5,
-        grid,
-        spline_order=6,
-    )
-    quadrupole_result = np.empty(
-        (
-            len(positions),
-            3,
-            3,
-        )
-    )
-    quadrupole_result_plan.evaluate(positions, quadrupoles, quadrupole_result)
-    assert quadrupole_result.shape == (1, 3, 3)
-
-    charge = np.array([2.0])
-    yukawa_kernel = libewald.YukawaChargeKernel(0.8, 1.3)
-    yukawa_context = libewald.YukawaZeroModeContext(
-        total_charge=charge.sum(), volume=cell.volume
-    )
-    yukawa_result_plan = libewald.PreparedParticleMesh(
-        cell, yukawa_kernel, 0.5, 0.5, grid, spline_order=7
-    )
-    yukawa_result = np.empty((len(positions),))
-    yukawa_result_plan.evaluate(
-        positions, charge, yukawa_result, zero_mode_context=yukawa_context
-    )
-    yukawa_reference_plan = libewald.PreparedEwald(cell, yukawa_kernel, 0.5, 0.5)
-    yukawa_reference = np.empty((len(positions),))
-    yukawa_reference_plan.evaluate(
-        positions, charge, yukawa_reference, zero_mode_context=yukawa_context
-    )
-    np.testing.assert_allclose(yukawa_result, yukawa_reference)
+    outputs = [
+        np.empty((len(positions), *shape), dtype=dtype) for shape in plan.result_shapes
+    ]
+    return executor, plan, scratch, context, outputs
 
 
 @pytest.mark.parametrize("mesh", [False, True])
+def test_runtime_list_stages_and_reuse(system, mesh):
+    dtype, _, positions, sources = system
+    executor, plan, scratch, context, outputs = prepared(system, mesh)
+    assert plan.source_shape == (3,)
+    assert plan.result_shapes == ((3,), (3, 3), (3, 3, 3))
+    plan.evaluate_into(
+        positions, sources, outputs, scratch, executor, contexts=[context] * 3
+    )
+    expected = [v.copy() for v in outputs]
+    for i, stage in enumerate(
+        (
+            ew.Stage.real_space,
+            ew.Stage.reciprocal_space,
+            ew.Stage.self_correction,
+            ew.Stage.zero_mode,
+        )
+    ):
+        plan.evaluate_into(
+            positions,
+            sources,
+            outputs,
+            scratch,
+            executor,
+            contexts=[context] * 3,
+            stage=stage,
+            write=ew.WriteMode.overwrite if i == 0 else ew.WriteMode.add,
+        )
+    for result, reference in zip(outputs, expected):
+        np.testing.assert_allclose(
+            result,
+            reference,
+            rtol=2e-6 if dtype == np.float32 else 1e-13,
+            atol=1e-7 if dtype == np.float32 else 1e-14,
+        )
+    sources *= 2
+    context.update(sources.sum(axis=0), np.linalg.det(system[1]))
+    plan.evaluate_into(
+        positions, sources, outputs, scratch, executor, contexts=[context] * 3
+    )
+    for result, reference in zip(outputs, expected):
+        np.testing.assert_allclose(result, 2 * reference, rtol=1e-6, atol=1e-7)
+
+
+def test_pme_matches_direct(system):
+    results = []
+    for mesh in (False, True):
+        e, p, w, c, out = prepared(system, mesh)
+        p.evaluate_into(system[2], system[3], out, w, e, contexts=[c] * 3)
+        results.append(out)
+    for direct, mesh in zip(*results):
+        np.testing.assert_allclose(mesh, direct, rtol=0, atol=2e-6)
+
+
+@pytest.mark.parametrize("order", [1, 2, 4, 6, 8])
+def test_spline_orders(order):
+    executor = ew.Executor(threads=1)
+    plan = ew.PreparedPlan(
+        np.eye(3) * 6,
+        [ew.CoulombPotentialKernel(0.8)],
+        2,
+        2.5,
+        executor,
+        grid=(24,) * 3,
+        spline_order=order,
+    )
+    w = plan.make_workspace(executor)
+    out = np.empty(2)
+    plan.evaluate_into(
+        np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]]),
+        np.array([1.0, -1.0]),
+        [out],
+        w,
+        executor,
+    )
+    assert np.isfinite(out).all()
+
+
+def test_arbitrary_buffers_and_strides():
+    e = ew.Executor(threads=1)
+    p = ew.PreparedPlan(np.eye(3) * 6, [ew.CoulombPotentialKernel(0.8)], 2.0, 2.5, e)
+    w = p.make_workspace(e)
+    positions = np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]])
+    charges = array("d", [1.0, -1.0])
+    result = array("d", [0.0, 0.0])
+    p.evaluate_into(memoryview(positions), charges, [result], w, e)
+    strided = np.full((2, 2), 123.0)
+    p.evaluate_into(
+        positions[::-1], memoryview(charges)[::-1], [strided[::-1, 1]], w, e
+    )
+    np.testing.assert_allclose(strided[:, 1], result)
+    np.testing.assert_array_equal(strided[:, 0], 123.0)
+
+
+def test_reject_invalid_buffers_before_writing(system):
+    dtype, _, positions, sources = system
+    e, p, w, c, out = prepared(system)
+    for a in out:
+        a.fill(123.0)
+    with pytest.raises((TypeError, ValueError)):
+        p.evaluate_into(
+            positions.astype(np.int64), sources, out, w, e, contexts=[c] * 3
+        )
+    with pytest.raises(ValueError):
+        p.evaluate_into(positions, sources, out, w, e)  # Missing required context.
+    wrong = [out[0], np.empty((2, 2, 2), dtype=dtype), out[2]]
+    with pytest.raises(ValueError):
+        p.evaluate_into(positions, sources, wrong, w, e, contexts=[c] * 3)
+    for a in out:
+        np.testing.assert_array_equal(a, 123.0)
+    out[0].flags.writeable = False
+    with pytest.raises(ValueError, match="read-only"):
+        p.evaluate_into(positions, sources, out, w, e, contexts=[c] * 3)
+
+
+def test_context_type_and_precision(system):
+    dtype, cell, positions, sources = system
+    e, p, w, c, out = prepared(system)
+    wrong = ew.YukawaZeroModeContext(0.0, np.linalg.det(cell), dtype=dtype)
+    with pytest.raises(ValueError):
+        p.evaluate_into(positions, sources, out, w, e, contexts=[wrong] * 3)
+    wrong = ew.MultipoleZeroModeContext(
+        [0, 0, 0],
+        np.linalg.det(cell),
+        dtype=np.float64 if dtype == np.float32 else np.float32,
+    )
+    with pytest.raises(ValueError):
+        p.evaluate_into(positions, sources, out, w, e, contexts=[wrong] * 3)
+
+
+def test_update_invalidates_workspace(system):
+    _, cell, positions, sources = system
+    e, p, w, c, out = prepared(system)
+    p.update_cell(cell * 1.01, e)
+    c.update(sources.sum(axis=0), np.linalg.det(cell * 1.01))
+    with pytest.raises(ValueError):
+        p.evaluate_into(positions, sources, out, w, e, contexts=[c] * 3)
+    w = p.make_workspace(e)
+    p.evaluate_into(positions, sources, out, w, e, contexts=[c] * 3)
+    other = prepared(system)[1]
+    with pytest.raises(ValueError):
+        other.evaluate_into(positions, sources, out, w, e, contexts=[c] * 3)
+
+
+def test_supplied_csr(system):
+    e, p, w, c, out = prepared(system)
+    p.evaluate_into(system[2], system[3], out, w, e, contexts=[c] * 3)
+    expected = [a.copy() for a in out]
+    csr = (np.array([0, 2, 4], dtype=np.uintp), np.array([0, 1, 0, 1], dtype=np.uintp))
+    p.evaluate_into(system[2], system[3], out, w, e, contexts=[c] * 3, neighbors=csr)
+    for a, b in zip(out, expected):
+        np.testing.assert_array_equal(a, b)
+    csr[1][0] = 2
+    with pytest.raises(ValueError):
+        p.evaluate_into(
+            system[2], system[3], out, w, e, contexts=[c] * 3, neighbors=csr
+        )
+
+
 @pytest.mark.parametrize(
-    "kind", ["coulomb", "charge_field", "dipole", "quadrupole", "yukawa"]
+    "kind", ["coulomb", "yukawa", "charge", "dipole", "quadrupole"]
 )
-def test_strain_adapter_differentiates_fields_in_prepared_plans(kind, mesh):
-    lattice = np.array([[6.1, 0.4, 0.0], [0.0, 6.4, 0.3], [0.2, 0.0, 6.7]])
-    cell = libewald.PeriodicCell(lattice)
-    positions = np.array([[0.4, 0.7, 0.2], [1.2, 0.1, 0.8]])
+@pytest.mark.parametrize("mesh", [False, True])
+def test_builtin_strain_finite_difference(kind, mesh):
+    cell = np.array([[6.1, 0.4, 0], [0, 6.4, 0.3], [0, 0, 6.7]])
+    positions = np.array([[0.25, 0.1, 0.15], [1.35, 1.2, 0.6]])
+    e = ew.Executor(threads=1)
     if kind == "coulomb":
-        kernel = libewald.CoulombPotentialKernel(0.7)
-        sources = np.array([0.8, -0.8])
-        shape = (2,)
+        factory = lambda strain: ew.CoulombPotentialKernel(0.8, strain=strain)
+        sources = np.array([1.0, -1.0])
     elif kind == "yukawa":
-        kernel = libewald.YukawaChargeKernel(0.7, 0.6)
-        sources = np.array([0.8, -0.3])
-        shape = (2,)
+        factory = lambda strain: ew.YukawaChargeKernel(0.8, 0.6, strain=strain)
+        sources = np.array([1.0, 0.5])
     else:
-        order = {"charge_field": 0, "dipole": 1, "quadrupole": 2}[kind]
-        kwargs = dict(multipole_order=order, derivative_order=int(order == 2))
-        if order == 2:
-            kwargs["convention"] = libewald.MultipoleKernelConvention.raw_derivative
-        kernel = libewald.MultipoleKernel(0.7, **kwargs)
-        source_shape = (2,) + (3,) * order
-        sources = np.linspace(-0.4, 0.8, np.prod(source_shape)).reshape(source_shape)
+        order = {"charge": 0, "dipole": 1, "quadrupole": 2}[kind]
+        factory = lambda strain: ew.MultipoleKernel(0.8, order, strain=strain)
+        sources = (
+            np.arange(2 * 3**order, dtype=float).reshape((2,) + (3,) * order) / 7
+        )
         if order == 0:
-            sources[1] = -sources[0]
-        shape = (2,) + (3,) * (1 + int(order == 2))
+            sources = np.array([1.0, -1.0])
+    p = ew.PreparedPlan(
+        cell,
+        [factory(False), factory(True)],
+        2,
+        2.5,
+        e,
+        **(dict(grid=(24,) * 3, spline_order=6) if mesh else {})
+    )
 
-    def context(current_cell, current_positions):
-        if kind == "yukawa":
-            return libewald.YukawaZeroModeContext(sources.sum(), current_cell.volume)
-        if kind in ("coulomb", "quadrupole"):
-            return None
-        moment = (
-            (sources[:, None] * current_positions).sum(axis=0)
-            if kind == "charge_field"
-            else sources.sum(axis=0)
-        )
-        return libewald.MultipoleZeroModeContext(moment, current_cell.volume, 1.0)
-
-    def prepare(value):
-        if mesh:
-            return libewald.PreparedParticleMesh(
-                cell, value, 7.2, 1.3, libewald.GridShape(7, 7, 7), threads=2
+    def evaluate(lattice, points):
+        p.update_cell(lattice, e)
+        w = p.make_workspace(e)
+        if kind == "coulomb":
+            c = None
+        elif kind == "yukawa":
+            c = ew.YukawaZeroModeContext(sources.sum(), np.linalg.det(lattice))
+        else:
+            moment = (
+                sources @ points
+                if order == 0
+                else sources.sum(axis=0)
+                if order == 1
+                else np.zeros(3)
             )
-        return libewald.PreparedEwald(
-            cell, value, 7.2, 1.3, threads=2
+            c = ew.MultipoleZeroModeContext(moment, np.linalg.det(lattice), 1.0)
+        out = [np.empty((2, *shape)) for shape in p.result_shapes]
+        p.evaluate_into(points, sources, out, w, e, contexts=[c, c])
+        return out
+
+    _, strain = evaluate(cell, positions)
+    h = 1e-5
+    for a, b in [(0, 0), (0, 1), (1, 0)]:
+        deformation = np.eye(3)
+        deformation[a, b] += h
+        plus = evaluate(deformation @ cell, positions @ deformation.T)[0]
+        deformation[a, b] -= 2 * h
+        minus = evaluate(deformation @ cell, positions @ deformation.T)[0]
+        np.testing.assert_allclose(
+            strain[..., a, b], (plus - minus) / (2 * h), rtol=0, atol=2e-8
         )
 
-    derivative = prepare(libewald.StrainDerivativeKernel(kernel))
-    original = prepare(kernel)
-    storage = np.full((*shape, 3, 6), np.nan)
-    result = storage[..., ::2]
-    derivative.evaluate(positions, sources, result, context(cell, positions))
-    assert np.isnan(storage[..., 1::2]).all()
-    plus, minus = np.empty(shape), np.empty(shape)
-    step = 2.0e-6
-    for a in range(3):
-        for b in range(3):
-            for sign, output in ((1.0, plus), (-1.0, minus)):
-                deformation = np.eye(3)
-                deformation[a, b] += sign * step
-                strained_cell = libewald.PeriodicCell(deformation @ lattice)
-                strained_positions = positions @ deformation.T
-                original.update_cell(strained_cell)
-                original.evaluate(
-                    strained_positions,
-                    sources,
-                    output,
-                    context(strained_cell, strained_positions),
+
+def test_custom_compiled_factory():
+    path = Path(
+        os.environ.get("LIBEWALD_CUSTOM_KERNEL", "build/libexample_custom_kernel.so")
+    )
+    if not path.exists():
+        pytest.skip("build example_custom_kernel to test external factory loading")
+    module = ctypes.CDLL(str(path.resolve()))
+    module.example_yukawa_kernel.argtypes = [
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    module.example_yukawa_context.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    kernels = []
+    for derivative in (0, 1, 2):
+        pointer = ctypes.c_void_p()
+        assert (
+            module.example_yukawa_kernel(0.8, 0.6, derivative, ctypes.byref(pointer))
+            == 0
+        )
+        kernels.append(ew.Kernel.from_address(pointer.value, owner=module))
+    pointer = ctypes.c_void_p()
+    assert (
+        module.example_yukawa_context(
+            (ctypes.c_double * 2)(0.0, 0.0), 216.0, ctypes.byref(pointer)
+        )
+        == 0
+    )
+    context = ew.Context.from_address(pointer.value, owner=module)
+    e = ew.Executor(threads=1)
+    p = ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e)
+    w = p.make_workspace(e)
+    del kernels, module
+    gc.collect()
+    outputs = [np.empty((2, *shape)) for shape in p.result_shapes]
+    p.evaluate_into(
+        np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]]),
+        np.array([[1.0, 0.2], [-1.0, -0.2]]),
+        outputs,
+        w,
+        e,
+        contexts=[context] * 3,
+    )
+    assert all(np.isfinite(a).all() for a in outputs)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cuda_arrays(dtype):
+    """Use actual CUDA allocations without requiring CuPy as a test dependency."""
+    import ctypes.util
+
+    name = ctypes.util.find_library("cudart")
+    if name is None:
+        candidates = list(Path("/usr/local").glob("cuda*/lib64/libcudart.so*"))
+        if not candidates:
+            pytest.skip("CUDA runtime unavailable")
+        name = str(candidates[0])
+    runtime = ctypes.CDLL(name)
+    runtime.cudaGetDeviceCount.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    count = ctypes.c_int()
+    if runtime.cudaGetDeviceCount(ctypes.byref(count)) != 0 or count.value == 0:
+        pytest.skip("CUDA device unavailable")
+    runtime.cudaMalloc.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t]
+    runtime.cudaFree.argtypes = [ctypes.c_void_p]
+    runtime.cudaMemcpy.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_int,
+    ]
+    runtime.cudaSetDevice.argtypes = [ctypes.c_int]
+    assert runtime.cudaSetDevice(0) == 0
+    try:
+        executor = ew.Executor("cuda", device=0)
+    except NotImplementedError:
+        pytest.skip("C API built without CUDA")
+
+    class DeviceArray:
+        def __init__(self, value):
+            self.host = np.ascontiguousarray(value)
+            self.pointer = ctypes.c_void_p()
+            assert runtime.cudaMalloc(ctypes.byref(self.pointer), self.host.nbytes) == 0
+            assert (
+                runtime.cudaMemcpy(
+                    self.pointer, self.host.ctypes.data, self.host.nbytes, 1
                 )
-            np.testing.assert_allclose(
-                result[..., a, b], (plus - minus) / (2 * step), atol=3.0e-7
+                == 0
             )
-    # Repeated evaluation uses the retained plan/workspace and overwrites output.
-    derivative.evaluate(positions, sources, result, context(cell, positions))
-    assert np.isfinite(result).all()
+
+        @property
+        def __cuda_array_interface__(self):
+            return dict(
+                version=3,
+                shape=self.host.shape,
+                typestr=self.host.dtype.str,
+                strides=None,
+                data=(self.pointer.value, False),
+                stream=1,
+            )
+
+        def __dlpack_device__(self):
+            return (2, 0)
+
+        def download(self):
+            assert (
+                runtime.cudaMemcpy(
+                    self.host.ctypes.data, self.pointer, self.host.nbytes, 2
+                )
+                == 0
+            )
+            return self.host
+
+        def __del__(self):
+            runtime.cudaFree(self.pointer)
+
+    positions = np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]], dtype=dtype)
+    sources = np.array([1.0, -1.0], dtype=dtype)
+    for grid in (None, (24,) * 3):
+        cpu = ew.Executor(threads=1)
+        cpu_kernels = [
+            ew.CoulombPotentialKernel(0.8, dtype=dtype, strain=strain)
+            for strain in (False, True)
+        ]
+        gpu_kernels = [
+            ew.CoulombPotentialKernel(0.8, dtype=dtype, backend="cuda", strain=strain)
+            for strain in (False, True)
+        ]
+        reference = ew.PreparedPlan(np.eye(3) * 6, cpu_kernels, 2, 2.5, cpu, grid=grid)
+        expected = [
+            np.empty((2, *shape), dtype=dtype) for shape in reference.result_shapes
+        ]
+        reference.evaluate_into(
+            positions, sources, expected, reference.make_workspace(cpu), cpu
+        )
+        plan = ew.PreparedPlan(np.eye(3) * 6, gpu_kernels, 2, 2.5, executor, grid=grid)
+        workspace = plan.make_workspace(executor)
+        a, b = DeviceArray(positions), DeviceArray(sources)
+        outputs = [DeviceArray(np.zeros_like(value)) for value in expected]
+        neighbors = ew.VerletNeighborList(dtype=dtype, backend="cuda")
+        neighbors.rebuild(np.eye(3) * 6, a, 2.0, 0.5, executor)
+        assert not neighbors.needs_rebuild(np.eye(3) * 6, a, 2.0, executor)
+        plan.evaluate_into(a, b, outputs, workspace, executor, neighbors=neighbors)
+        for output, value in zip(outputs, expected):
+            np.testing.assert_allclose(
+                output.download(),
+                value,
+                rtol=0,
+                atol=1e-6 if dtype == np.float32 else 1e-12,
+            )
+
+
+def test_builtin_neighbors_and_minimum_grid(system):
+    dtype, cell, positions, sources = system
+    e, p, w, c, out = prepared(system)
+    neighbors = ew.VerletNeighborList(dtype=dtype)
+    assert neighbors.needs_rebuild(cell, positions, 2.0, e)
+    neighbors.rebuild(cell, positions, 2.0, 0.5, e)
+    assert not neighbors.needs_rebuild(cell, positions, 2.0, e)
+    moved = positions.copy()
+    moved[0, 0] += 0.3
+    assert neighbors.needs_rebuild(cell, moved, 2.0, e)
+    assert neighbors.needs_rebuild(cell * 1.01, positions, 2.0, e)
+    p.evaluate_into(positions, sources, out, w, e, contexts=[c] * 3)
+    expected = [v.copy() for v in out]
+    p.evaluate_into(
+        positions, sources, out, w, e, contexts=[c] * 3, neighbors=neighbors
+    )
+    for value, reference in zip(out, expected):
+        np.testing.assert_array_equal(value, reference)
+    assert ew.minimum_particle_mesh_grid(np.eye(3) * 2 * np.pi, 1.01) == (3, 3, 3)
+
+
+def test_raw_convention_and_bad_parameters():
+    e = ew.Executor(threads=1)
+    kernels = [
+        ew.MultipoleKernel(0.8, 0, convention=convention)
+        for convention in ("physical_field", "raw_derivative")
+    ]
+    p = ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e)
+    c = ew.MultipoleZeroModeContext([0, 0, 0], 216)
+    outputs = [np.empty((2, 3)) for _ in kernels]
+    p.evaluate_into(
+        np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]]),
+        np.array([1.0, -1.0]),
+        outputs,
+        p.make_workspace(e),
+        e,
+        contexts=[c, c],
+    )
+    np.testing.assert_array_equal(outputs[0], -outputs[1])
+    with pytest.raises(ValueError):
+        ew.YukawaChargeKernel(0.8, -0.1)
+    with pytest.raises(ValueError):
+        ew.MultipoleKernel(0.8, 3)
+    with pytest.raises(ValueError):
+        ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e, grid=(0, 0, 0))

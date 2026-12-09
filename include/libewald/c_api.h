@@ -12,7 +12,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 1u
+#define EW_ABI_VERSION 2u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -76,6 +76,8 @@ extern "C"
     typedef struct ew_workspace ew_workspace;
     /** @brief Explicit execution backend, device and borrowed stream. */
     typedef struct ew_executor ew_executor;
+    /** @brief Owned executor-specific Verlet candidate storage. */
+    typedef struct ew_neighbor_list ew_neighbor_list;
     /** @brief Row-major matrix whose columns are lattice vectors. */
     typedef struct
     {
@@ -128,6 +130,13 @@ extern "C"
         size_t         spline_order;       ///< B-spline order 1..8; order 2 is trilinear.
         size_t         fft_threads;        ///< Positive FFTW thread count for PME; ignored by CUDA.
     } ew_plan_options;
+    /** @brief Built-in kernel options, combined with bitwise OR. */
+    typedef enum
+    {
+        EW_KERNEL_DEFAULT        = 0,
+        EW_KERNEL_STRAIN         = 1,  ///< Append two cell-deformation axes to the result.
+        EW_KERNEL_RAW_DERIVATIVE = 2   ///< Multipoles only: unsigned Cartesian derivatives.
+    } ew_kernel_flags;
     /** @brief Kernel metadata; returned shape pointers remain valid while the kernel lives. */
     typedef struct
     {
@@ -163,17 +172,20 @@ extern "C"
                                          unsigned       derivative_order,
                                          ew_scalar_type precision,
                                          ew_backend     backend,
+                                         unsigned       flags,
                                          ew_kernel**    result);
     /** @brief Create a zero-average Coulomb potential kernel; inputs must be neutral. */
     ew_status ew_coulomb_kernel_create(double         alpha,
                                        ew_scalar_type precision,
                                        ew_backend     backend,
+                                       unsigned       flags,
                                        ew_kernel**    result);
     /** @brief Create a screened Coulomb potential kernel with positive alpha and kappa. */
     ew_status ew_yukawa_kernel_create(double         alpha,
                                       double         kappa,
                                       ew_scalar_type precision,
                                       ew_backend     backend,
+                                      unsigned       flags,
                                       ew_kernel**    result);
     /** @brief Create/update multipole boundary data without reallocating on update. */
     ew_status ew_multipole_context_create(ew_scalar_type precision,
@@ -195,6 +207,32 @@ extern "C"
     ew_status ew_yukawa_context_update(ew_context* context, double total_source, double volume);
     /** @brief Destroy a host context; NULL is accepted. */
     void ew_context_destroy(ew_context* context);
+    /** @brief Create an empty list; rebuild explicitly before borrowing its rows. */
+    ew_status ew_neighbor_list_create(ew_scalar_type     precision,
+                                      ew_backend         backend,
+                                      ew_neighbor_list** result);
+    /** @brief Build full directed candidate rows for cutoff + skin, using the executor. */
+    ew_status ew_neighbor_list_rebuild(ew_neighbor_list*     list,
+                                       const ew_cell*        cell,
+                                       const ew_tensor_view* positions,
+                                       double                cutoff,
+                                       double                skin,
+                                       const ew_executor*    executor);
+    /** @brief Check motion, geometry and cutoff using an explicit executor; CUDA synchronizes. */
+    ew_status ew_neighbor_list_needs_rebuild(const ew_neighbor_list* list,
+                                             const ew_cell*          cell,
+                                             const ew_tensor_view*   positions,
+                                             double                  cutoff,
+                                             const ew_executor*      executor,
+                                             int*                    result);
+    /** @brief Borrow rows until the next rebuild or destruction; finish evaluations first. */
+    ew_status ew_neighbor_list_get_view(const ew_neighbor_list* list, ew_neighbor_view* result);
+    /** @brief Release owned neighbor storage after outstanding uses have completed. */
+    void ew_neighbor_list_destroy(ew_neighbor_list* list);
+    /** @brief Smallest odd PME grid representing all modes through the cutoff. */
+    ew_status ew_minimum_particle_mesh_grid(const ew_cell* cell,
+                                            double         reciprocal_cutoff,
+                                            size_t         result[3]);
     /** @brief Prepare a runtime-sized list. The plan retains kernels, not the executor. */
     ew_status ew_plan_create(const ew_cell*         cell,
                              const ew_plan_options* options,

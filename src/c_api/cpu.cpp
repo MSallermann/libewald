@@ -1,4 +1,5 @@
 #include "kernels.hpp"
+#include "neighbors.hpp"
 #include "plan.hpp"
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
@@ -29,10 +30,17 @@ ew_status cpu_kernel(unsigned       kind,
                      unsigned       order,
                      unsigned       derivative,
                      ew_scalar_type precision,
+                     unsigned       flags,
                      ew_kernel**    out)
 {
-    return precision == EW_FLOAT32
-               ? bridge::builtin<float, OpenMPExecutor>(kind, alpha, kappa, order, derivative, out)
-               : bridge::builtin<double, OpenMPExecutor>(
-                     kind, alpha, kappa, order, derivative, out);
+    return precision == EW_FLOAT32 ? bridge::builtin<float, OpenMPExecutor>(
+                                         kind, alpha, kappa, order, derivative, flags, out)
+                                   : bridge::builtin<double, OpenMPExecutor>(
+                                         kind, alpha, kappa, order, derivative, flags, out);
+}
+
+std::unique_ptr<ew_neighbor_list> make_cpu_neighbors(ew_scalar_type scalar)
+{
+    if (scalar == EW_FLOAT32) return std::make_unique<bridge::Neighbors<float, OpenMPExecutor>>();
+    return std::make_unique<bridge::Neighbors<double, OpenMPExecutor>>();
 }

@@ -1,159 +1,165 @@
 Python prepared evaluation
 ==========================
 
-Both direct and particle-mesh evaluation use a retained evaluator and a
-caller-owned output buffer. ``examples/dipole_observables.py`` demonstrates
-charges and dipoles, energies, forces, source gradients, torques, and finite
-difference checks.
+Python uses a thin pybind11 wrapper over :doc:`c_api`. Kernel dispatch,
+prepared data, neighbor lists and numerical workspaces live in the C library.
+There is one ``PreparedPlan`` for both direct and particle-mesh Ewald.
 
-Direct evaluation
------------------
+Fields and spatial derivatives
+------------------------------
 
 .. code-block:: python
 
    import numpy as np
-   import libewald
+   import libewald as ew
 
-   cell = libewald.PeriodicCell(np.eye(3) * 8.0)
-   positions = np.array([[0.5, 0.0, 0.0], [2.0, 1.0, 0.0]])
-   dipoles = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 0.0]])
-   context = libewald.MultipoleZeroModeContext(
-       dipoles.sum(axis=0), cell.volume, external_permittivity=np.inf)
-   evaluator = libewald.PreparedEwald(
-       cell, libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0),
-       real_space_cutoff=5.0, reciprocal_space_cutoff=6.0,
-       threads=4)
-   field = np.empty((len(positions), 3))
-   evaluator.evaluate(positions, dipoles, field, zero_mode_context=context)
+   cell = np.eye(3) * 8.0  # Lattice vectors are columns.
+   positions = np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]])
+   dipoles = np.array([[1.0, 0.2, -0.4], [-0.3, 0.8, 0.5]])
+   executor = ew.Executor(threads=4)
+   kernels = [ew.MultipoleKernel(0.8, 1), ew.MultipoleKernel(0.8, 1, 1)]
+   plan = ew.PreparedPlan(cell, kernels, 6.0, 8.0, executor)
+   workspace = plan.make_workspace(executor)
+   field = np.empty((2, 3))
+   gradient = np.empty((2, 3, 3))
+   context = ew.MultipoleZeroModeContext(dipoles.sum(axis=0), np.linalg.det(cell))
+   plan.evaluate_into(positions, dipoles, [field, gradient], workspace, executor,
+                      contexts=[context, context])
 
-Repeat ``evaluate`` with updated inputs; it overwrites ``field``. Direct evaluation
-stores reciprocal modes, so particle count may change without rebuilding the
-evaluator. Construct a new evaluator if kernel parameters
-change; ``update_cell`` prepares any additional mode storage required by a new cell.
+Outputs and contexts follow kernel order. A list has one source shape,
+precision and backend, but can contain different kernel types and result
+shapes. ``kernel.source_shape`` and ``kernel.result_shape`` exclude the particle
+axis; ``plan.result_shapes`` lists all requested result shapes. The spatial
+derivative axis follows the field axes.
 
-PME evaluation
---------------
+To use PME, supply ``grid=(32, 32, 32), spline_order=6, fft_threads=4`` to the
+same constructor. Orders 1–8 are supported; order 2 is trilinear. Direct plans
+share structure factors; PME plans share source assignment and the forward
+FFT, and batch the inverse transforms across requested outputs.
+``minimum_particle_mesh_grid(cell, reciprocal_cutoff)`` returns the minimum
+odd grid extents covering the reciprocal cutoff.
 
-Use the same evaluation call with a different prepared evaluator:
+Built-in kernels
+----------------
 
-.. code-block:: python
+* ``CoulombPotentialKernel(alpha)``: scalar sources and scalar potential;
+  requires neutrality and fixes the average potential to zero.
+* ``YukawaChargeKernel(alpha, kappa)``: scalar screened potential. Supply
+  ``YukawaZeroModeContext(total_charge, volume)``.
+* ``MultipoleKernel(alpha, multipole_order=1, derivative_order=0)``:
+  source orders 0–2 and spatial derivative orders 0–1. Source shape is
+  ``(3,) * multipole_order``; result shape is ``(3,) * (derivative_order + 1)``.
+  Supply ``MultipoleZeroModeContext(total_dipole, volume,
+  external_permittivity=np.inf)``. For charge sources, ``total_dipole`` is
+  ``charges @ positions``; for dipoles it is ``dipoles.sum(axis=0)``.
+  A context is still required when a particular derivative has a zero boundary
+  contribution; a zero total dipole with the current volume is sufficient then.
 
-   evaluator = libewald.PreparedParticleMesh(
-       cell, libewald.MultipoleKernel(0.8, multipole_order=1, derivative_order=0),
-       real_space_cutoff=5.0, reciprocal_space_cutoff=6.0,
-       grid=libewald.GridShape(32, 32, 32), spline_order=4,
-       threads=4, fft_threads=4)
-   evaluator.evaluate(positions, dipoles, field, zero_mode_context=context)
+All factories accept ``dtype=np.float32`` or ``np.float64`` and
+``backend="openmp"`` or ``"cuda"``. Context precision must match the kernel.
+Multipoles accept ``convention="physical_field"`` (default) or
+``"raw_derivative"``. Every factory accepts ``strain=True`` to append two
+cell-deformation axes to its result; see :doc:`strain`. Include the ordinary
+kernel and its strain variant in one list to share Fourier work.
 
-Spline order is the number of supporting points per axis: order 2 is
-trilinear, order 4 is cubic. Supported orders are 1 through 8. The grid must
-cover the reciprocal cutoff; ``minimum_particle_mesh_grid(cell, cutoff)``
-returns the minimum representable dimensions, not an accuracy recommendation.
-
-``threads`` controls particle and mesh loops; ``fft_threads`` controls FFTW.
-The C++ multi-channel shared-FFT path is not yet exposed in Python. Separate
-prepared evaluators each perform their own transforms.
-
-Buffers and result shapes
+Buffers, stages and reuse
 -------------------------
 
-Inputs and outputs use the buffer protocol: NumPy arrays are not required.
-Buffers must contain native ``float64`` values with the expected shapes.
-Strided views are supported. Output buffers must be writable and must not
-overlap inputs. Exported buffers remain acquired throughout the C++ call.
+Positions, sources and outputs accept the CPU buffer protocol, including
+NumPy arrays, memoryviews and ``array.array``. Numerical storage is borrowed:
+there is no dtype conversion, input copy, implicit output allocation, or
+transfer between devices. Native-endian float32/float64 data and strided,
+including negative-stride, views are supported. Outputs must be writable and
+must not overlap inputs or each other. Ordinary transposed and sliced outputs
+are accepted; layouts whose distinct component addresses cannot be established
+by the stride check are rejected.
 
-``CoulombPotentialKernel`` and ``YukawaChargeKernel`` take scalar sources of
-shape ``(N,)`` and return scalar potentials of shape ``(N,)``.
-For multipoles, construct a kernel with explicit source and derivative orders:
+``evaluate_into`` accepts ``stage=Stage.real_space``, ``reciprocal_space``,
+``self_correction``, or ``zero_mode``; the default is ``complete``. The self
+contribution already has its subtractive sign. Use ``write=WriteMode.add``
+to accumulate a contribution into existing outputs. Contexts are needed only
+for complete or zero-mode evaluation; use ``None`` for kernels with empty
+contexts, such as the Coulomb potential.
 
-.. code-block:: python
+Plans, native workspaces and output arrays can be reused. Python buffer
+metadata is constructed per call, so the Python wrapper does not promise
+zero allocations. The native evaluation reuses its prepared scratch.
+Independent workspaces permit concurrent evaluations; the GIL is released
+during evaluation. Do not update a plan, context or neighbor list during an
+outstanding evaluation, reuse a workspace concurrently, or mutate borrowed
+buffers while they are being read or written.
 
-   kernel = libewald.MultipoleKernel(
-       0.8, multipole_order=1, derivative_order=0)
-
-.. list-table:: Supported multipole specializations for N particles
-   :header-rows: 1
-
-   * - Multipole order
-     - Derivative order
-     - Convention
-     - Sources
-     - Output
-   * - 0
-     - 0
-     - ``physical_field``
-     - ``(N,)``
-     - ``(N, 3)``
-   * - 0
-     - 1
-     - ``physical_field``
-     - ``(N,)``
-     - ``(N, 3, 3)``
-   * - 1
-     - 0
-     - ``physical_field``
-     - ``(N, 3)``
-     - ``(N, 3)``
-   * - 1
-     - 1
-     - ``physical_field``
-     - ``(N, 3)``
-     - ``(N, 3, 3)``
-   * - 2
-     - 1
-     - ``raw_derivative``
-     - ``(N, 3, 3)``
-     - ``(N, 3, 3)``
-
-``MultipoleKernel`` is a factory selecting a compiled C++ specialization, not
-a Python class. The table lists every supported combination; other orders or
-conventions raise ``ValueError``. C++ users can instantiate further orders
-directly. The default convention is ``MultipoleKernelConvention.physical_field``;
-for the quadrupole row, pass
-``convention=libewald.MultipoleKernelConvention.raw_derivative``. Returned
-kernels expose read-only ``alpha``, ``multipole_order``, ``derivative_order``,
-and ``convention`` properties and work with both prepared evaluators.
-
-All kernels take ``alpha``; Yukawa additionally takes ``kappa``. Field kernels
-of order zero require ``MultipoleZeroModeContext``. Derivative kernels with
-a vanishing boundary contribution may omit it. Yukawa requires
-``YukawaZeroModeContext(total_charge, volume)``. The Coulomb potential uses an
-empty context and fixes its zero Fourier mode to zero.
-
-Neighbor lists and changing cells
----------------------------------
+After changing the cell:
 
 .. code-block:: python
 
-   neighbors = libewald.VerletNeighborList()
-   neighbors.rebuild(cell, positions, cutoff=5.0, skin=0.5, threads=4)
-   evaluator.evaluate(positions, dipoles, field,
-                      zero_mode_context=context, neighbor_list=neighbors)
+   plan.update_cell(new_cell, executor)
+   workspace = plan.make_workspace(executor)
+   context.update(dipoles.sum(axis=0), np.linalg.det(new_cell))
 
-Without a supplied list, the evaluation uses all particle pairs. Use
-``neighbors.needs_rebuild(cell, positions, cutoff=5.0, threads=4)`` to decide when to
-rebuild. Both operations select their thread count independently; the default
-``threads=0`` uses the OpenMP runtime default. After changing the cell, call ``evaluator.update_cell(new_cell)``,
-rebuild neighbors, and update the zero-mode context. PME updates retain FFT
-plans and buffers, but reject a cell whose reciprocal cutoff no longer fits
-the fixed grid.
+Old workspaces are rejected. Update boundary data and rebuild neighbor lists
+as appropriate. Kernel parameters, cutoffs and the ordered field list remain
+fixed; changing those requires preparing another plan.
 
-Cell derivatives and postprocessing
------------------------------------
+Neighbor lists
+--------------
 
-``StrainDerivativeKernel(kernel)`` adapts any of the bound built-in kernels to
-analytical field derivatives under cell deformation. Use the result as the
-kernel of ``PreparedEwald`` or ``PreparedParticleMesh``, and call ``evaluate``
-with an output buffer whose shape appends ``(3, 3)`` to the original field.
-The zero-mode context is the same type as for the original kernel.
-See :doc:`strain` for an example and the fixed-source convention.
+``neighbors=None`` enumerates all particle pairs. For repeated evaluation:
 
-Python currently exposes single-channel prepared plans. Separate evaluations
-of the field and strain response repeat the source FFT; C++ can combine them
-in ``PreparedPlan``. Both Python evaluations reuse their own buffers
-and FFT plans.
+.. code-block:: python
 
-Forces, source gradients, and torques are computed directly from the fields;
-see :doc:`observables`. Python accepts the built-in bound kernels. Supporting a
-custom C++ kernel in Python requires binding its prepared evaluator; passing a
-Python callable does not implement the C++ kernel contract.
+   neighbors = ew.VerletNeighborList(dtype=np.float64)
+   neighbors.rebuild(cell, positions, cutoff=6.0, skin=0.5, executor=executor)
+   if neighbors.needs_rebuild(cell, positions, cutoff=6.0, executor=executor):
+       neighbors.rebuild(cell, positions, cutoff=6.0, skin=0.5, executor=executor)
+   plan.evaluate_into(positions, dipoles, [field, gradient], workspace, executor,
+                      contexts=[context, context], neighbors=neighbors)
+
+Rebuilding is explicit and uses the selected executor. Alternatively pass
+``neighbors=(offsets, indices)``: contiguous native ``np.uintp`` arrays for a
+full directed CSR list. Include self candidates for periodic self images.
+Rows must be duplicate-free and cover the real-space cutoff; the caller owns
+that geometric responsibility. CPU offsets and index bounds are checked.
+Device rows are not downloaded or scanned.
+
+CUDA
+----
+
+Build the Python package with ``CMAKE_ARGS="-DLIBEWALD_ENABLE_CUDA=ON"``.
+Select ``backend="cuda"`` on kernels and the neighbor-list owner, and use
+``Executor("cuda", device=0, stream=stream.ptr)``. CUDA arrays must expose
+``__cuda_array_interface__`` and either ``__dlpack_device__`` or ``device.id``;
+CuPy supports both. Numerical arrays and custom CSR rows stay on the device.
+Contexts and cell matrices stay on the host.
+
+The producer stream declared by each array must match the executor stream.
+With CuPy, allocate/upload and call ``evaluate_into`` inside ``with stream:``.
+The stream is borrowed: retain its Python owner while the executor is in use.
+Python evaluation synchronizes that stream before returning, including when a
+partially submitted calculation fails. C and C++ retain their asynchronous
+interfaces. No CUDA-specific numerical code is implemented in the binding.
+
+Custom compiled kernels
+-----------------------
+
+Use the C factory described in :doc:`c_api`. Transfer its returned reference
+with ``Kernel.from_address(address, owner=module)`` and its context with
+``Context.from_address(address, owner=module)``. ``module`` is the Python owner
+of the loaded factory library, for example a ``ctypes.CDLL``. These methods
+**take ownership**: do not destroy the transferred handles yourself. All
+handles must come from the same C ABI/library instance as the binding.
+
+Plans and workspaces retain kernel owners, keeping factory modules loaded until
+their destruction callbacks finish. A Python callable cannot substitute
+for a compiled numerical kernel. See ``examples/custom_kernel_c.cpp`` for a
+factory and ``tests/python/test_prepared.py`` for loading it from Python.
+
+Complete example
+----------------
+
+Run ``python examples/dipole_observables.py``. The equivalent C and C++ programs
+are ``examples/dipole_observables.c`` and ``examples/dipole_observables.cpp``.
+They compute charge–charge, charge–dipole and dipole–dipole energies,
+translational forces, torques, dipole source gradients and periodic virials.
+The examples check energy derivatives by finite differences, both conducting
+and vacuum boundaries, and PME against direct Ewald.

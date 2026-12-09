@@ -8,6 +8,21 @@ check forces and torques against finite differences. They also compute the
 periodic virial from field strain responses, including mixed charge--dipole
 terms and finite-permittivity boundaries; see :doc:`strain`.
 
+Run the matching examples with:
+
+.. code-block:: sh
+
+   cmake -S . -B build -DLIBEWALD_BUILD_EXAMPLES=ON
+   cmake --build build --target example_dipole_observables example_dipole_observables_c
+   build/example_dipole_observables
+   build/example_dipole_observables_c
+   python examples/dipole_observables.py
+
+All three prepare one list for scalar charge sources and one for vector dipole
+sources. Each list shares Fourier work between fields and their derivatives.
+They use the same cell, sources, cutoffs and order-six PME grid.
+
+
 For a charge in a potential and electric field:
 
 .. math::

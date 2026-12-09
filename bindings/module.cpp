@@ -1,1034 +1,690 @@
+/** @file module.cpp
+ * @brief Python ownership and buffer conversion over the public C API.
+ * No numerical C++ implementation headers or kernel templates belong here.
+ */
+#include <libewald/c_api.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
+#include <algorithm>
 #include <array>
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
-#include <libewald/ewald.hpp>
-#include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole.hpp>
-#include <libewald/kernels/yukawa.hpp>
-#include <libewald/neighbor_list.hpp>
-#include <libewald/periodic_cell.hpp>
-#include <libewald/tensor.hpp>
-#include <libewald/tensor_field.hpp>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <string_view>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace py = pybind11;
-
 namespace
 {
-py::buffer_info checked_buffer(const py::buffer& values, std::string_view argument_name)
+void check(ew_status status)
 {
-    auto info = values.request();
-    if (!info.item_type_is_equivalent_to<double>())
+    if (status == EW_OK) return;
+    const std::string message = ew_last_error();
+    if (status == EW_INVALID_ARGUMENT) throw py::value_error(message);
+    if (status == EW_UNSUPPORTED)
     {
-        throw py::type_error(std::string(argument_name) + " must expose a native float64 buffer");
+        PyErr_SetString(PyExc_NotImplementedError, message.c_str());
+        throw py::error_already_set();
     }
-    if (info.ptr != nullptr && reinterpret_cast<std::uintptr_t>(info.ptr) % alignof(double) != 0)
-    {
-        throw py::value_error(std::string(argument_name) +
-                              " must expose storage aligned for float64");
-    }
-    return info;
+    throw std::runtime_error(message);
+}
+ew_backend backend(const std::string& value)
+{
+    if (value == "openmp") return EW_OPENMP;
+    if (value == "cuda") return EW_CUDA;
+    throw py::value_error("backend must be 'openmp' or 'cuda'");
+}
+ew_scalar_type precision(const py::object& value)
+{
+    const auto dtype = py::dtype::from_args(value);
+    if (dtype.is(py::dtype::of<float>())) return EW_FLOAT32;
+    if (dtype.is(py::dtype::of<double>())) return EW_FLOAT64;
+    throw py::type_error("dtype must be native float32 or float64");
+}
+py::dtype dtype(ew_scalar_type value)
+{
+    return value == EW_FLOAT32 ? py::dtype::of<float>() : py::dtype::of<double>();
 }
 
-std::ptrdiff_t element_stride(py::ssize_t byte_stride, std::string_view argument_name)
+struct Executor
 {
-    constexpr auto element_size = static_cast<py::ssize_t>(sizeof(double));
-    if (byte_stride % element_size != 0)
+    std::shared_ptr<ew_executor> handle;
+    ew_backend                   backend;
+    int                          device;
+    std::uintptr_t               stream;
+    Executor(const std::string& name,
+             std::size_t        threads,
+             py::object         device_id,
+             std::uintptr_t     stream_address)
+        : backend(::backend(name)),
+          device(device_id.is_none() ? (backend == EW_CUDA ? 0 : -1) : device_id.cast<int>()),
+          stream(stream_address)
     {
-        throw py::value_error(std::string(argument_name) +
-                              " has a byte stride that is incompatible with float64");
+        ew_executor* value = nullptr;
+        check(
+            ew_executor_create(backend, threads, device, reinterpret_cast<void*>(stream), &value));
+        handle = {value, ew_executor_destroy};
     }
-    return static_cast<std::ptrdiff_t>(byte_stride / element_size);
-}
+    void synchronize() const { check(ew_executor_synchronize(handle.get())); }
+};
 
-libewald::Tensor<double, 3> vector_from_buffer(const py::buffer& values,
-                                               std::string_view  argument_name)
+struct Kernel
 {
-    const auto info = checked_buffer(values, argument_name);
-    if (info.ndim != 1 || info.shape[0] != 3)
+    // owner must outlive handle destruction (members are destroyed in reverse order).
+    py::object                 owner;
+    std::shared_ptr<ew_kernel> handle;
+    ew_kernel_info             info{};
+    Kernel(ew_kernel* pointer, py::object module = py::none()) : owner(std::move(module))
     {
-        throw py::value_error(std::string(argument_name) + " must have shape (3,)");
+        if (!pointer) throw py::value_error("null kernel handle");
+        handle = {pointer, ew_kernel_destroy};
+        check(ew_kernel_get_info(handle.get(), &info));
     }
-
-    const auto                  stride = element_stride(info.strides[0], argument_name);
-    const auto*                 data   = static_cast<const double*>(info.ptr);
-    libewald::Tensor<double, 3> result;
-    for (std::size_t component = 0; component < 3; ++component)
-    {
-        result(component) = data[static_cast<std::ptrdiff_t>(component) * stride];
-    }
-    return result;
-}
-
-libewald::PeriodicCell<>::matrix_type matrix_from_buffer(const py::buffer& values)
+};
+struct Context
 {
-    const auto info = checked_buffer(values, "lattice");
-    if (info.ndim != 2 || info.shape[0] != 3 || info.shape[1] != 3)
+    py::object                  owner;
+    std::shared_ptr<ew_context> handle;
+    explicit Context(ew_context* pointer, py::object module = py::none()) : owner(std::move(module))
     {
-        throw py::value_error("lattice must have shape (3, 3)");
+        if (!pointer) throw py::value_error("null context handle");
+        handle = {pointer, ew_context_destroy};
     }
-
-    const auto  row_stride    = element_stride(info.strides[0], "lattice");
-    const auto  column_stride = element_stride(info.strides[1], "lattice");
-    const auto* data          = static_cast<const double*>(info.ptr);
-    libewald::PeriodicCell<>::matrix_type result;
-    for (std::size_t row = 0; row < 3; ++row)
-    {
-        for (std::size_t column = 0; column < 3; ++column)
-        {
-            result(row, column) = data[static_cast<std::ptrdiff_t>(row) * row_stride +
-                                       static_cast<std::ptrdiff_t>(column) * column_stride];
-        }
-    }
-    return result;
-}
-
-py::array_t<double> vector_to_numpy(const libewald::Tensor<double, 3>& values)
+};
+struct MultipoleContext : Context
 {
-    py::array_t<double> result(3);
-    auto                output = result.mutable_unchecked<1>();
-    for (py::ssize_t component = 0; component < 3; ++component)
+    MultipoleContext(const std::array<double, 3>& dipole,
+                     double                       volume,
+                     double                       permittivity,
+                     const py::object&            scalar)
+        : Context(create(dipole, volume, permittivity, scalar))
     {
-        output(component) = values(static_cast<std::size_t>(component));
     }
-    return result;
-}
-
-py::array_t<double> matrix_to_numpy(const libewald::PeriodicCell<>::matrix_type& values)
+    static ew_context* create(const std::array<double, 3>& dipole,
+                              double                       volume,
+                              double                       eps,
+                              const py::object&            scalar)
+    {
+        ew_context* result = nullptr;
+        check(ew_multipole_context_create(precision(scalar), dipole.data(), volume, eps, &result));
+        return result;
+    }
+    void update(const std::array<double, 3>& dipole, double volume, double eps)
+    {
+        check(ew_multipole_context_update(handle.get(), dipole.data(), volume, eps));
+    }
+};
+struct YukawaContext : Context
 {
-    py::array_t<double> result({3, 3});
-    auto                output = result.mutable_unchecked<2>();
-    for (py::ssize_t row = 0; row < 3; ++row)
+    YukawaContext(double total, double volume, const py::object& scalar)
+        : Context(create(total, volume, scalar))
     {
-        for (py::ssize_t column = 0; column < 3; ++column)
-        {
-            output(row, column) =
-                values(static_cast<std::size_t>(row), static_cast<std::size_t>(column));
-        }
     }
-    return result;
-}
-
-libewald::TensorFieldView<const double, 3> vector_field_from_buffer(const py::buffer_info& info,
-                                                                    std::string_view argument_name)
-{
-    if (info.ndim != 2 || info.shape[1] != 3)
+    static ew_context* create(double total, double volume, const py::object& scalar)
     {
-        throw py::value_error(std::string(argument_name) + " must have shape (N, 3)");
+        ew_context* result = nullptr;
+        check(ew_yukawa_context_create(precision(scalar), total, volume, &result));
+        return result;
     }
-
-    return {static_cast<const double*>(info.ptr),
-            static_cast<std::size_t>(info.shape[0]),
-            {element_stride(info.strides[0], argument_name),
-             element_stride(info.strides[1], argument_name)}};
-}
-
-libewald::TensorFieldView<const double, 3, 3> matrix_field_from_buffer(
-    const py::buffer_info& info, std::string_view argument_name)
-{
-    if (info.ndim != 3 || info.shape[1] != 3 || info.shape[2] != 3)
+    void update(double total, double volume)
     {
-        throw py::value_error(std::string(argument_name) + " must have shape (N, 3, 3)");
-    }
-
-    return {static_cast<const double*>(info.ptr),
-            static_cast<std::size_t>(info.shape[0]),
-            {element_stride(info.strides[0], argument_name),
-             element_stride(info.strides[1], argument_name),
-             element_stride(info.strides[2], argument_name)}};
-}
-
-libewald::TensorFieldView<const double> scalar_field_from_buffer(const py::buffer_info& info,
-                                                                 std::string_view argument_name)
-{
-    if (info.ndim != 1)
-    {
-        throw py::value_error(std::string(argument_name) + " must have shape (N,)");
-    }
-
-    return {static_cast<const double*>(info.ptr),
-            static_cast<std::size_t>(info.shape[0]),
-            {element_stride(info.strides[0], argument_name)}};
-}
-
-const libewald::VerletNeighborList<>* optional_neighbor_list(const py::object& value)
-{
-    if (value.is_none())
-    {
-        return nullptr;
-    }
-    return &value.cast<const libewald::VerletNeighborList<>&>();
-}
-
-template <class T, std::size_t... Extents>
-auto field_view_from_info(const py::buffer_info& info, std::string_view argument_name)
-    -> libewald::TensorFieldView<T, Extents...>
-{
-    constexpr std::size_t rank = sizeof...(Extents);
-    if (info.ndim != static_cast<py::ssize_t>(rank + 1))
-    {
-        throw py::value_error(std::string(argument_name) + " has an invalid rank");
-    }
-    const std::array<std::size_t, rank> expected_shape{Extents...};
-    for (std::size_t axis = 0; axis < rank; ++axis)
-    {
-        if (info.shape[static_cast<py::ssize_t>(axis + 1)] !=
-            static_cast<py::ssize_t>(expected_shape[axis]))
-        {
-            throw py::value_error(std::string(argument_name) + " has an invalid tensor shape");
-        }
-    }
-
-    typename libewald::TensorFieldView<T, Extents...>::strides_type strides{};
-    strides[0] = element_stride(info.strides[0], argument_name);
-    for (std::size_t axis = 0; axis < rank; ++axis)
-    {
-        strides[axis + 1] =
-            element_stride(info.strides[static_cast<py::ssize_t>(axis + 1)], argument_name);
-    }
-    return {static_cast<T*>(info.ptr), static_cast<std::size_t>(info.shape[0]), strides};
-}
-
-template <class Tensor>
-struct tensor_field_view_traits;
-
-template <std::size_t... Extents>
-struct tensor_field_view_traits<libewald::Tensor<double, Extents...>>
-{
-    using const_view   = libewald::TensorFieldView<const double, Extents...>;
-    using mutable_view = libewald::TensorFieldView<double, Extents...>;
-
-    static const_view from_const_info(const py::buffer_info& info, std::string_view argument_name)
-    {
-        return field_view_from_info<const double, Extents...>(info, argument_name);
-    }
-
-    static mutable_view from_mutable_info(const py::buffer_info& info,
-                                          std::string_view       argument_name)
-    {
-        return field_view_from_info<double, Extents...>(info, argument_name);
+        check(ew_yukawa_context_update(handle.get(), total, volume));
     }
 };
 
-template <class Kernel>
-auto context_from_object(const py::object& value) -> typename Kernel::zero_mode_context_type
+/** Borrow both values and buffer exports until evaluation has synchronized. */
+struct Buffer
 {
-    using context_type = typename Kernel::zero_mode_context_type;
-    if constexpr (requires { typename Kernel::base_kernel_type; })
+    py::object                       owner;
+    std::unique_ptr<py::buffer_info> export_info;
+    std::vector<std::size_t>         shape;
+    std::vector<std::ptrdiff_t>      strides;
+    void*                            data   = nullptr;
+    ew_scalar_type                   scalar = EW_FLOAT64;
+    ew_memory_space                  memory;
+    int                              device;
+    std::size_t                      itemsize;
+
+    Buffer(py::object object, const Executor& executor, bool writable = false, bool indices = false)
+        : owner(std::move(object)),
+          memory(executor.backend == EW_CUDA ? EW_DEVICE_MEMORY : EW_HOST_MEMORY),
+          device(executor.device)
     {
-        return context_from_object<typename Kernel::base_kernel_type>(value);
-    }
-    else if constexpr (std::is_empty_v<context_type>)
-    {
-        static_cast<void>(value);
-        return {};
-    }
-    else if (value.is_none())
-    {
-        // Multipole derivatives of positive order, and multipoles above
-        // dipole order, have a mathematically zero boundary contribution.
-        if constexpr (requires {
-                          Kernel::multipole_order;
-                          Kernel::derivative_order;
-                      })
+        py::dtype type;
+        bool      readonly;
+        if (executor.backend == EW_OPENMP)
         {
-            if constexpr (Kernel::derivative_order > 0 || Kernel::multipole_order > 1)
-            {
-                return {};
-            }
+            if (!PyObject_CheckBuffer(owner.ptr()))
+                throw py::type_error("expected a buffer object");
+            export_info = std::make_unique<py::buffer_info>(
+                py::reinterpret_borrow<py::buffer>(owner).request());
+            const auto& b = *export_info;
+            if (b.view() && b.view()->suboffsets)
+                for (int i = 0; i < b.ndim; ++i)
+                    if (b.view()->suboffsets[i] >= 0)
+                        throw py::value_error("indirect buffers are unsupported");
+            type = py::dtype(b);
+            for (auto extent : b.shape) shape.push_back(static_cast<std::size_t>(extent));
+            strides.assign(b.strides.begin(), b.strides.end());
+            data     = b.ptr;
+            readonly = b.readonly;
         }
-        throw py::value_error("zero_mode_context is required for this kernel");
-    }
-    else
-    {
-        return value.cast<const context_type&>();
-    }
-}
-
-class PreparedEwald
-{
-    // The constructor selects a kernel-specific Model once; subsequent calls use
-    // the erased interface while retaining the compiled EwaldPlan<Kernel>.
-    struct Concept
-    {
-        virtual ~Concept()                                                     = default;
-        virtual void evaluate(const py::buffer_info&                positions,
-                              const py::buffer_info&                sources,
-                              const py::buffer_info&                output,
-                              const py::object&                     zero_mode_context,
-                              const libewald::VerletNeighborList<>* neighbors) = 0;
-        virtual void update_cell(const libewald::PeriodicCell<>& cell)         = 0;
-    };
-
-    template <class Kernel>
-    class Model final : public Concept
-    {
-        using source_traits = tensor_field_view_traits<typename Kernel::source_type>;
-        using result_traits = tensor_field_view_traits<typename Kernel::result_type>;
-
-       public:
-        Model(const libewald::PeriodicCell<>& cell,
-              const Kernel&                   kernel,
-              libewald::EwaldCutoffs<>        cutoffs,
-              std::size_t                     thread_count)
-            : executor_(thread_count),
-              plan_(cell, kernel, cutoffs, executor_),
-              workspace_(plan_.reciprocal_vectors().size(), executor_)
+        else
         {
-        }
-
-        void evaluate(const py::buffer_info&                positions,
-                      const py::buffer_info&                sources,
-                      const py::buffer_info&                output,
-                      const py::object&                     zero_mode_context,
-                      const libewald::VerletNeighborList<>* neighbors) override
-        {
-            const auto position_field =
-                field_view_from_info<const double, 3>(positions, "positions");
-            const auto source_field = source_traits::from_const_info(sources, "sources");
-            const auto result_field = result_traits::from_mutable_info(output, "out");
-            const auto context      = context_from_object<Kernel>(zero_mode_context);
-            const auto evaluate_with_neighbors =
-                [&]<class NeighborList>(const NeighborList& candidate_neighbors)
+            const auto interface = owner.attr("__cuda_array_interface__").cast<py::dict>();
+            type                 = py::dtype::from_args(interface["typestr"]);
+            shape                = interface["shape"].cast<std::vector<std::size_t>>();
+            const auto pointer   = interface["data"].cast<std::pair<std::uintptr_t, bool>>();
+            data                 = reinterpret_cast<void*>(pointer.first);
+            readonly             = pointer.second;
+            int actual_device;
+            if (py::hasattr(owner, "__dlpack_device__"))
             {
-                libewald::evaluate_into(plan_,
-                                        position_field,
-                                        source_field,
-                                        result_field,
-                                        context,
-                                        workspace_,
-                                        candidate_neighbors,
-                                        executor_);
-            };
-            py::gil_scoped_release release;
-            if (neighbors != nullptr)
-            {
-                evaluate_with_neighbors(*neighbors);
+                const auto where = owner.attr("__dlpack_device__")().cast<std::pair<int, int>>();
+                if (where.first != 2) throw py::value_error("expected a CUDA device array");
+                actual_device = where.second;
             }
             else
+                actual_device = owner.attr("device").attr("id").cast<int>();
+            if (actual_device != device)
+                throw py::value_error("CUDA array and executor devices differ");
+            if (interface.contains("stream") && !interface["stream"].is_none())
             {
-                evaluate_with_neighbors(libewald::AllPairsNeighborList(position_field.size()));
+                auto producer = interface["stream"].cast<std::uintptr_t>();
+                if (producer == 1) producer = 0;  // Protocol's legacy default-stream sentinel.
+                if (producer != executor.stream)
+                    throw py::value_error("CUDA producer stream must match the executor stream");
             }
-        }
-
-        void update_cell(const libewald::PeriodicCell<>& cell) override
-        {
-            plan_.update_cell(cell, executor_);
-            workspace_.prepare(plan_.reciprocal_vectors().size(), executor_);
-        }
-
-       private:
-        libewald::OpenMPExecutor         executor_;
-        libewald::EwaldPlan<Kernel>      plan_;
-        libewald::EwaldWorkspace<Kernel> workspace_;
-    };
-
-   public:
-    template <class Kernel>
-    PreparedEwald(const libewald::PeriodicCell<>& cell,
-                  const Kernel&                   kernel,
-                  libewald::EwaldCutoffs<>        cutoffs,
-                  std::size_t                     thread_count)
-        : implementation_(std::make_unique<Model<Kernel>>(cell, kernel, cutoffs, thread_count))
-    {
-    }
-
-    void evaluate(const py::buffer& positions,
-                  const py::buffer& sources,
-                  const py::buffer& output,
-                  const py::object& zero_mode_context,
-                  const py::object& neighbor_list)
-    {
-        const auto position_info = checked_buffer(positions, "positions");
-        const auto source_info   = checked_buffer(sources, "sources");
-        const auto output_info   = checked_buffer(output, "out");
-        if (output_info.readonly)
-        {
-            throw py::value_error("out must be writable");
-        }
-        implementation_->evaluate(position_info,
-                                  source_info,
-                                  output_info,
-                                  zero_mode_context,
-                                  optional_neighbor_list(neighbor_list));
-    }
-
-    void update_cell(const libewald::PeriodicCell<>& cell) { implementation_->update_cell(cell); }
-
-   private:
-    std::unique_ptr<Concept> implementation_;
-};
-
-#ifdef LIBEWALD_HAS_FFTW
-class PreparedParticleMesh
-{
-    // The spline order and kernel type determine the C++ plan type. The
-    // erased model keeps that compiled plan and its FFT/work buffers alive
-    // while presenting one runtime Python class.
-    struct Concept
-    {
-        virtual ~Concept()                                                     = default;
-        virtual void evaluate(const py::buffer_info&                positions,
-                              const py::buffer_info&                sources,
-                              const py::buffer_info&                output,
-                              const py::object&                     zero_mode_context,
-                              const libewald::VerletNeighborList<>* neighbors) = 0;
-
-        virtual void update_cell(const libewald::PeriodicCell<>& cell) = 0;
-    };
-
-    template <class Kernel, std::size_t SplineOrder>
-    class Model final : public Concept
-    {
-        using interpolation = libewald::BSplineMeshInterpolation<SplineOrder>;
-        using plan = libewald::ParticleMeshPlan<Kernel, libewald::FftwBackend<>, interpolation>;
-        using workspace =
-            libewald::ParticleMeshWorkspace<Kernel, libewald::FftwBackend<>, interpolation>;
-        using source_traits = tensor_field_view_traits<typename Kernel::source_type>;
-        using result_traits = tensor_field_view_traits<typename Kernel::result_type>;
-
-       public:
-        Model(const libewald::PeriodicCell<>& cell,
-              const Kernel&                   kernel,
-              libewald::EwaldCutoffs<>        cutoffs,
-              libewald::GridShape             grid,
-              std::size_t                     fft_threads,
-              std::size_t                     threads)
-            : executor_(threads),
-              plan_(cell,
-                    kernel,
-                    libewald::ParticleMeshParameters<>{
-                        .grid                    = grid,
-                        .reciprocal_space_cutoff = cutoffs.reciprocal_space,
-                        .real_space_cutoff       = cutoffs.real_space,
-                    },
-                    libewald::FftwBackend<>{fft_threads},
-                    interpolation{},
-                    executor_),
-              workspace_(plan_, executor_)
-        {
-        }
-
-        void evaluate(const py::buffer_info&                positions,
-                      const py::buffer_info&                sources,
-                      const py::buffer_info&                output,
-                      const py::object&                     zero_mode_context,
-                      const libewald::VerletNeighborList<>* neighbors) override
-        {
-            const auto position_field =
-                field_view_from_info<const double, 3>(positions, "positions");
-            const auto source_field = source_traits::from_const_info(sources, "sources");
-            const auto result_field = result_traits::from_mutable_info(output, "out");
-            const auto context      = context_from_object<Kernel>(zero_mode_context);
-
-            const auto evaluate_with_neighbors =
-                [&]<class NeighborList>(const NeighborList& candidate_neighbors)
-            {
-                libewald::evaluate_into(plan_,
-                                        position_field,
-                                        source_field,
-                                        result_field,
-                                        context,
-                                        workspace_,
-                                        candidate_neighbors,
-                                        executor_);
-            };
-
-            py::gil_scoped_release release;
-            if (neighbors != nullptr)
-            {
-                evaluate_with_neighbors(*neighbors);
-            }
+            if (interface.contains("strides") && !interface["strides"].is_none())
+                strides = interface["strides"].cast<std::vector<std::ptrdiff_t>>();
             else
             {
-                evaluate_with_neighbors(libewald::AllPairsNeighborList(position_field.size()));
+                strides.resize(shape.size());
+                std::ptrdiff_t stride = type.itemsize();
+                for (std::size_t i = shape.size(); i-- > 0;)
+                {
+                    strides[i] = stride;
+                    stride *= static_cast<std::ptrdiff_t>(shape[i]);
+                }
             }
         }
-
-        void update_cell(const libewald::PeriodicCell<>& cell) override
+        itemsize = static_cast<std::size_t>(type.itemsize());
+        if (shape.size() != strides.size()) throw py::value_error("shape/stride rank mismatch");
+        if (indices)
         {
-            plan_.update_cell(cell, executor_);
+            if (!type.is(py::dtype::of<std::size_t>()) || shape.size() != 1)
+                throw py::type_error("CSR arrays must be one-dimensional native uintp");
+            if (strides[0] != static_cast<std::ptrdiff_t>(itemsize))
+                throw py::value_error("CSR arrays must be contiguous");
         }
+        else
+            scalar = precision(type);
+        if (writable)
+        {
+            if (readonly) throw py::value_error("output buffer is read-only");
+            std::vector<std::pair<std::size_t, std::size_t>> axes;
+            for (std::size_t i = 0; i < shape.size(); ++i)
+                if (shape[i] > 1) axes.emplace_back(std::abs(strides[i]), shape[i]);
+            std::sort(axes.begin(), axes.end());
+            std::size_t span = itemsize;
+            for (auto [stride, extent] : axes)
+            {
+                if (stride < span) throw py::value_error("output components overlap");
+                span += (extent - 1) * stride;
+            }
+        }
+    }
+    ew_tensor_view view() const
+    {
+        return {data, scalar, shape.size(), shape.data(), strides.data(), memory, device};
+    }
+};
 
-       private:
-        libewald::OpenMPExecutor executor_;
-        plan                     plan_;
-        workspace                workspace_;
+bool overlaps(const Buffer& a, const Buffer& b)
+{
+    if (a.memory == EW_HOST_MEMORY)
+    {
+        // NumPy inspects arbitrary buffer strides without copying the data.
+        const auto numpy = py::module_::import("numpy");
+        return numpy
+            .attr("shares_memory")(numpy.attr("asarray")(a.owner), numpy.attr("asarray")(b.owner))
+            .cast<bool>();
+    }
+    const auto bounds = [](const Buffer& buffer)
+    {
+        auto lo = reinterpret_cast<std::intptr_t>(buffer.data), hi = lo;
+        for (std::size_t i = 0; i < buffer.shape.size(); ++i)
+        {
+            if (buffer.shape[i] == 0) return std::pair{lo, lo};
+            const auto delta = static_cast<std::ptrdiff_t>(buffer.shape[i] - 1) * buffer.strides[i];
+            lo += std::min<std::ptrdiff_t>(0, delta);
+            hi += std::max<std::ptrdiff_t>(0, delta);
+        }
+        return std::pair{lo, hi + static_cast<std::intptr_t>(buffer.itemsize)};
     };
-
-    template <class Kernel, std::size_t SplineOrder = 1>
-    static std::unique_ptr<Concept> make_model(const libewald::PeriodicCell<>& cell,
-                                               const Kernel&                   kernel,
-                                               libewald::EwaldCutoffs<>        cutoffs,
-                                               libewald::GridShape             grid,
-                                               std::size_t                     spline_order,
-                                               std::size_t                     fft_threads,
-                                               std::size_t                     threads)
-    {
-        if (spline_order == SplineOrder)
-        {
-            return std::make_unique<Model<Kernel, SplineOrder>>(
-                cell, kernel, cutoffs, grid, fft_threads, threads);
-        }
-        if constexpr (SplineOrder < 8)
-        {
-            return make_model<Kernel, SplineOrder + 1>(
-                cell, kernel, cutoffs, grid, spline_order, fft_threads, threads);
-        }
-        throw py::value_error("spline_order must be between 1 and 8");
-    }
-
-   public:
-    template <class Kernel>
-    PreparedParticleMesh(const libewald::PeriodicCell<>& cell,
-                         const Kernel&                   kernel,
-                         libewald::EwaldCutoffs<>        cutoffs,
-                         libewald::GridShape             grid,
-                         std::size_t                     spline_order,
-                         std::size_t                     fft_threads,
-                         std::size_t                     threads)
-        : implementation_(
-              make_model(cell, kernel, cutoffs, grid, spline_order, fft_threads, threads))
-    {
-    }
-
-    void evaluate(const py::buffer& positions,
-                  const py::buffer& sources,
-                  const py::buffer& output,
-                  const py::object& zero_mode_context,
-                  const py::object& neighbor_list)
-    {
-        const auto position_info = checked_buffer(positions, "positions");
-        const auto source_info   = checked_buffer(sources, "sources");
-        const auto output_info   = checked_buffer(output, "out");
-        if (output_info.readonly)
-        {
-            throw py::value_error("out must be writable");
-        }
-        implementation_->evaluate(position_info,
-                                  source_info,
-                                  output_info,
-                                  zero_mode_context,
-                                  optional_neighbor_list(neighbor_list));
-    }
-
-    void update_cell(const libewald::PeriodicCell<>& cell) { implementation_->update_cell(cell); }
-
-   private:
-    std::unique_ptr<Concept> implementation_;
-};
-#else
-class PreparedParticleMesh
+    const auto x = bounds(a), y = bounds(b);
+    return x.first < y.second && y.first < x.second;
+}
+ew_cell cell(const py::object& value)
 {
-   public:
-    template <class... Arguments>
-    explicit PreparedParticleMesh(Arguments&&...)
+    auto array = py::array_t<double, py::array::forcecast>::ensure(value);
+    if (!array || array.ndim() != 2 || array.shape(0) != 3 || array.shape(1) != 3)
+        throw py::value_error("cell must be a 3x3 matrix with lattice vectors in columns");
+    ew_cell    result{};
+    const auto values = array.unchecked<2>();
+    for (py::ssize_t a = 0; a < 3; ++a)
+        for (py::ssize_t b = 0; b < 3; ++b) result.lattice[3 * a + b] = values(a, b);
+    return result;
+}
+struct VerletNeighbors
+{
+    std::shared_ptr<ew_neighbor_list> handle;
+    VerletNeighbors(const py::object& scalar, const std::string& name)
     {
-        throw std::runtime_error(
-            "PreparedParticleMesh requires a libewald build with FFTW enabled");
+        ew_neighbor_list* result = nullptr;
+        check(ew_neighbor_list_create(precision(scalar), backend(name), &result));
+        handle = {result, ew_neighbor_list_destroy};
     }
-
-    void evaluate(const py::buffer&,
-                  const py::buffer&,
-                  const py::buffer&,
-                  const py::object&,
-                  const py::object&)
+    void rebuild(const py::object& lattice,
+                 const py::object& positions,
+                 double            cutoff,
+                 double            skin,
+                 const Executor&   executor)
     {
-        throw std::runtime_error(
-            "PreparedParticleMesh requires a libewald build with FFTW enabled");
+        const auto c = cell(lattice);
+        Buffer     p(positions, executor);
+        const auto v = p.view();
+        check(ew_neighbor_list_rebuild(handle.get(), &c, &v, cutoff, skin, executor.handle.get()));
     }
-
-    void update_cell(const libewald::PeriodicCell<>&)
+    bool needs_rebuild(const py::object& lattice,
+                       const py::object& positions,
+                       double            cutoff,
+                       const Executor&   executor) const
     {
-        throw std::runtime_error(
-            "PreparedParticleMesh requires a libewald build with FFTW enabled");
+        const auto c = cell(lattice);
+        Buffer     p(positions, executor);
+        const auto v      = p.view();
+        int        result = 0;
+        check(ew_neighbor_list_needs_rebuild(
+            handle.get(), &c, &v, cutoff, executor.handle.get(), &result));
+        return result != 0;
     }
 };
-#endif
-
-template <class Kernel>
-void bind_prepared_ewald_constructor(py::class_<PreparedEwald>& type)
+struct Workspace
 {
-    type.def(py::init(
-                 [](const libewald::PeriodicCell<>& cell,
-                    const Kernel&                   kernel,
-                    double                          real_space_cutoff,
-                    double                          reciprocal_space_cutoff,
-                    std::size_t                     threads)
-                 {
-                     return PreparedEwald(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs<>{.real_space       = real_space_cutoff,
-                                                  .reciprocal_space = reciprocal_space_cutoff},
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("threads") = 0);
-}
-
-template <class Kernel>
-void bind_prepared_particle_mesh_constructor(py::class_<PreparedParticleMesh>& type)
+    std::vector<std::shared_ptr<Kernel>> kernels;
+    std::shared_ptr<ew_workspace>        handle;
+};
+struct Plan
 {
-    type.def(py::init(
-                 [](const libewald::PeriodicCell<>& cell,
-                    const Kernel&                   kernel,
-                    double                          real_space_cutoff,
-                    double                          reciprocal_space_cutoff,
-                    libewald::GridShape             grid,
-                    std::size_t                     spline_order,
-                    std::size_t                     fft_threads,
-                    std::size_t                     threads)
-                 {
-                     return PreparedParticleMesh(
-                         cell,
-                         kernel,
-                         libewald::EwaldCutoffs<>{.real_space       = real_space_cutoff,
-                                                  .reciprocal_space = reciprocal_space_cutoff},
-                         grid,
-                         spline_order,
-                         fft_threads,
-                         threads);
-                 }),
-             py::arg("cell"),
-             py::arg("kernel"),
-             py::arg("real_space_cutoff"),
-             py::arg("reciprocal_space_cutoff"),
-             py::arg("grid"),
-             py::arg("spline_order") = 4,
-             py::arg("fft_threads")  = 1,
-             py::arg("threads")      = 0);
-}
-
-// The adapter uses the same prepared evaluators and caller-owned output buffers.
-template <class Kernel>
-void bind_strain_kernel(py::module_&                      module,
-                        const char*                       name,
-                        py::class_<PreparedEwald>&        direct,
-                        py::class_<PreparedParticleMesh>& mesh)
-{
-    using Derivative = libewald::StrainDerivativeKernel<Kernel>;
-    py::class_<Derivative>(module, name);
-    module.def(
-        "StrainDerivativeKernel",
-        [](const Kernel& kernel) { return Derivative{kernel}; },
-        py::arg("kernel"),
-        "Adapt a kernel to analytical cell-deformation derivatives. The result shape "
-        "appends (3, 3); fractional positions and Cartesian sources stay fixed.");
-    bind_prepared_ewald_constructor<Derivative>(direct);
-    bind_prepared_particle_mesh_constructor<Derivative>(mesh);
-}
-
-void validate_alpha(double alpha)
-{
-    if (!(alpha > 0.0) || !std::isfinite(alpha))
+    std::vector<std::shared_ptr<Kernel>> kernels;
+    std::shared_ptr<ew_plan>             handle;
+    Plan(const py::object&                    lattice,
+         std::vector<std::shared_ptr<Kernel>> fields,
+         double                               real_cutoff,
+         double                               reciprocal_cutoff,
+         const Executor&                      executor,
+         const py::object&                    grid,
+         std::size_t                          order,
+         std::size_t                          fft_threads)
+        : kernels(std::move(fields))
     {
-        throw py::value_error("alpha must be positive and finite");
+        if (kernels.empty()) throw py::value_error("kernel list is empty");
+        ew_plan_options options{};
+        options.abi_version       = EW_ABI_VERSION;
+        options.scalar_type       = kernels.front()->info.scalar_type;
+        options.method            = grid.is_none() ? EW_DIRECT : EW_PME;
+        options.real_cutoff       = real_cutoff;
+        options.reciprocal_cutoff = reciprocal_cutoff;
+        options.spline_order      = order;
+        options.fft_threads       = fft_threads;
+        if (!grid.is_none())
+        {
+            auto sizes = grid.cast<std::array<std::size_t, 3>>();
+            std::copy(sizes.begin(), sizes.end(), options.grid);
+        }
+        std::vector<ew_kernel*> pointers;
+        for (const auto& k : kernels) pointers.push_back(k->handle.get());
+        const auto geometry = cell(lattice);
+        ew_plan*   result   = nullptr;
+        check(ew_plan_create(
+            &geometry, &options, pointers.data(), pointers.size(), executor.handle.get(), &result));
+        handle = {result, ew_plan_destroy};
     }
-}
-
-void validate_kappa(double kappa)
-{
-    if (!(kappa > 0.0) || !std::isfinite(kappa))
+    Workspace make_workspace(const Executor& executor) const
     {
-        throw py::value_error("kappa must be positive and finite");
+        ew_workspace* result = nullptr;
+        check(ew_workspace_create(handle.get(), executor.handle.get(), &result));
+        return {kernels, {result, ew_workspace_destroy}};
     }
-}
-
-void validate_volume(double volume)
-{
-    if (!(volume > 0.0) || !std::isfinite(volume))
+    void update_cell(const py::object& lattice, const Executor& executor)
     {
-        throw py::value_error("volume must be positive and finite");
+        const auto geometry = cell(lattice);
+        check(ew_plan_update_cell(handle.get(), &geometry, executor.handle.get()));
     }
-}
-
-void validate_external_permittivity(double external_permittivity)
-{
-    if (!(external_permittivity >= 1.0))
+    void evaluate(const py::object&              positions,
+                  const py::object&              sources,
+                  const std::vector<py::object>& output_objects,
+                  Workspace&                     workspace,
+                  const Executor&                executor,
+                  const py::object&              context_objects,
+                  const py::object&              neighbors,
+                  ew_stage                       stage,
+                  ew_write_mode                  write) const
     {
-        throw py::value_error("external_permittivity must be at least one");
+        if (output_objects.size() != kernels.size())
+            throw py::value_error("one output is required per kernel");
+        std::vector<std::shared_ptr<Context>> contexts(kernels.size());
+        if (!context_objects.is_none())
+        {
+            const auto entries = context_objects.cast<std::vector<py::object>>();
+            if (entries.size() != kernels.size())
+                throw py::value_error("one context entry is required per kernel");
+            for (std::size_t i = 0; i < entries.size(); ++i)
+                if (!entries[i].is_none())
+                    contexts[i] = entries[i].cast<std::shared_ptr<Context>>();
+        }
+        Buffer p(positions, executor), s(sources, executor);
+        if (p.shape.empty()) throw py::value_error("positions need a particle axis");
+        std::vector<Buffer> buffers;
+        buffers.reserve(kernels.size());
+        for (const auto& value : output_objects)
+        {
+            buffers.emplace_back(value, executor, true);
+            const auto& target = buffers.back();
+            if (overlaps(target, p) || overlaps(target, s))
+                throw py::value_error("outputs must not overlap inputs");
+            for (std::size_t i = 0; i + 1 < buffers.size(); ++i)
+                if (overlaps(target, buffers[i]))
+                    throw py::value_error("outputs must not overlap each other");
+        }
+        std::vector<ew_output> outputs;
+        for (std::size_t i = 0; i < buffers.size(); ++i)
+            outputs.push_back(
+                {buffers[i].view(), contexts[i] ? contexts[i]->handle.get() : nullptr});
+        ew_neighbor_view rows{EW_ALL_PAIRS, p.shape[0], nullptr, nullptr, p.memory, p.device};
+        std::unique_ptr<Buffer> offsets, indices;
+        if (py::isinstance<VerletNeighbors>(neighbors))
+        {
+            check(ew_neighbor_list_get_view(neighbors.cast<const VerletNeighbors&>().handle.get(),
+                                            &rows));
+        }
+        else if (!neighbors.is_none())
+        {
+            const auto pair = neighbors.cast<std::array<py::object, 2>>();
+            offsets         = std::make_unique<Buffer>(pair[0], executor, false, true);
+            indices         = std::make_unique<Buffer>(pair[1], executor, false, true);
+            if (offsets->shape[0] != p.shape[0] + 1)
+                throw py::value_error("CSR offsets must have particle_count+1 entries");
+            rows.kind    = EW_CSR_NEIGHBORS;
+            rows.offsets = static_cast<const std::size_t*>(offsets->data);
+            rows.indices = static_cast<const std::size_t*>(indices->data);
+            if (p.memory == EW_HOST_MEMORY)
+            {
+                if (rows.offsets[0] != 0 || rows.offsets[p.shape[0]] != indices->shape[0] ||
+                    !std::is_sorted(rows.offsets, rows.offsets + p.shape[0] + 1))
+                    throw py::value_error("invalid CSR offsets");
+                for (std::size_t i = 0; i < indices->shape[0]; ++i)
+                    if (rows.indices[i] >= p.shape[0])
+                        throw py::value_error("invalid CSR source index");
+            }
+        }
+        const auto pv = p.view(), sv = s.view();
+        // Python exporters and contexts above survive until the stream completes.
+        // As in C, callers must not mutate plans/contexts or reuse a workspace
+        // concurrently with evaluation. Independent plans/workspaces may run together.
+        py::gil_scoped_release release;
+        const auto             status       = ew_evaluate(handle.get(),
+                                                          stage,
+                                                          &pv,
+                                                          &sv,
+                                                          outputs.data(),
+                                                          outputs.size(),
+                                                          &rows,
+                                                          workspace.handle.get(),
+                                                          executor.handle.get(),
+                                                          write);
+        const std::string      message      = status == EW_OK ? "" : ew_last_error();
+        const auto             synchronized = ew_executor_synchronize(executor.handle.get());
+        py::gil_scoped_acquire acquire;
+        if (status != EW_OK)
+        {
+            if (status == EW_INVALID_ARGUMENT) throw py::value_error(message);
+            throw std::runtime_error(message);
+        }
+        check(synchronized);
     }
-}
-
-// Python selects among compiled C++ specializations through one public factory.
-// The concrete classes are private implementation types accepted by prepared plans.
-template <std::size_t                         MultipoleOrder,
-          std::size_t                         DerivativeOrder,
-          libewald::MultipoleKernelConvention Convention =
-              libewald::MultipoleKernelConvention::physical_field>
-void bind_multipole_kernel(py::module_& module, const char* name)
+};
+py::tuple shape(std::size_t rank, const std::size_t* extents)
 {
-    using Kernel = libewald::MultipoleKernel<MultipoleOrder, DerivativeOrder, Convention>;
-    py::class_<Kernel>(module, name)
-        .def_property_readonly("alpha", &Kernel::alpha)
-        .def_property_readonly("multipole_order",
-                               [](const Kernel&) { return Kernel::multipole_order; })
-        .def_property_readonly("derivative_order",
-                               [](const Kernel&) { return Kernel::derivative_order; })
-        .def_property_readonly("convention", [](const Kernel&) { return Convention; });
+    py::tuple result(rank);
+    for (std::size_t i = 0; i < rank; ++i) result[i] = extents[i];
+    return result;
 }
-
 }  // namespace
 
-PYBIND11_MODULE(_core, module)
+PYBIND11_MODULE(_core, m)
 {
-    module.doc() = "Python bindings for libewald.";
-
-    py::class_<libewald::PeriodicCell<>>(module, "PeriodicCell", R"doc(
-Geometry of a three-dimensional periodic simulation cell.
-
-The columns of ``lattice`` are the real-space lattice vectors.
-)doc")
-        .def(py::init([](const py::buffer& lattice)
-                      { return libewald::PeriodicCell<>(matrix_from_buffer(lattice)); }),
-             py::arg("lattice"))
-        .def_property_readonly("lattice",
-                               [](const libewald::PeriodicCell<>& cell)
-                               { return matrix_to_numpy(cell.lattice()); })
-        .def_property_readonly("inverse_lattice",
-                               [](const libewald::PeriodicCell<>& cell)
-                               { return matrix_to_numpy(cell.inverse_lattice()); })
-        .def_property_readonly("reciprocal_lattice",
-                               [](const libewald::PeriodicCell<>& cell)
-                               { return matrix_to_numpy(cell.reciprocal_lattice()); })
-        .def_property_readonly("volume", &libewald::PeriodicCell<>::volume)
-        .def(
-            "fractional_to_cartesian",
-            [](const libewald::PeriodicCell<>& cell, const py::buffer& fractional)
+    if (ew_abi_version() != EW_ABI_VERSION) throw std::runtime_error("libewald C ABI mismatch");
+    m.doc() = "Prepared Ewald evaluation through the public C API.";
+    py::enum_<ew_stage>(m, "Stage")
+        .value("complete", EW_COMPLETE)
+        .value("real_space", EW_REAL_SPACE)
+        .value("reciprocal_space", EW_RECIPROCAL_SPACE)
+        .value("self_correction", EW_SELF_CORRECTION)
+        .value("zero_mode", EW_ZERO_MODE);
+    py::enum_<ew_write_mode>(m, "WriteMode").value("overwrite", EW_OVERWRITE).value("add", EW_ADD);
+    py::class_<Executor>(m, "Executor")
+        .def(py::init<const std::string&, std::size_t, py::object, std::uintptr_t>(),
+             py::arg("backend") = "openmp",
+             py::kw_only(),
+             py::arg("threads") = 0,
+             py::arg("device")  = py::none(),
+             py::arg("stream")  = 0)
+        .def("synchronize", &Executor::synchronize)
+        .def_property_readonly(
+            "backend", [](const Executor& e) { return e.backend == EW_CUDA ? "cuda" : "openmp"; })
+        .def_readonly("device", &Executor::device)
+        .def_readonly("stream", &Executor::stream);
+    py::class_<Kernel, std::shared_ptr<Kernel>>(m, "Kernel")
+        .def_static(
+            "from_address",
+            [](std::uintptr_t address, py::object owner)
             {
-                return vector_to_numpy(
-                    cell.fractional_to_cartesian(vector_from_buffer(fractional, "fractional")));
+                return std::make_shared<Kernel>(reinterpret_cast<ew_kernel*>(address),
+                                                std::move(owner));
             },
-            py::arg("fractional"))
-        .def(
-            "cartesian_to_fractional",
-            [](const libewald::PeriodicCell<>& cell, const py::buffer& cartesian)
-            {
-                return vector_to_numpy(
-                    cell.cartesian_to_fractional(vector_from_buffer(cartesian, "cartesian")));
-            },
-            py::arg("cartesian"));
-
-    py::class_<libewald::GridShape>(
-        module, "GridShape", "Number of particle-mesh points along each cell axis.")
-        .def(py::init(
-                 [](std::size_t x, std::size_t y, std::size_t z)
-                 {
-                     const libewald::GridShape shape{.x = x, .y = y, .z = z};
-                     static_cast<void>(shape.point_count());
-                     return shape;
-                 }),
-             py::arg("x"),
-             py::arg("y"),
-             py::arg("z"))
-        .def_readonly("x", &libewald::GridShape::x)
-        .def_readonly("y", &libewald::GridShape::y)
-        .def_readonly("z", &libewald::GridShape::z)
-        .def_property_readonly("point_count", &libewald::GridShape::point_count);
-
-    module.def(
-        "minimum_particle_mesh_grid",
-        &libewald::minimum_particle_mesh_grid<double>,
-        py::arg("cell"),
-        py::arg("reciprocal_space_cutoff"),
-        R"doc(Return the smallest Nyquist-safe particle-mesh grid for a cell and cutoff.)doc");
-
-    py::class_<libewald::VerletNeighborList<>>(
-        module,
-        "VerletNeighborList",
-        "Parallel Verlet candidate list for repeated real-space Ewald evaluations.")
-        .def(py::init<>())
-        .def(
-            "rebuild",
-            [](libewald::VerletNeighborList<>& self,
-               const libewald::PeriodicCell<>& cell,
-               const py::buffer&               positions,
-               double                          cutoff,
-               double                          skin,
-               std::size_t                     threads)
-            {
-                const auto position_buffer = checked_buffer(positions, "positions");
-                const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-                const libewald::OpenMPExecutor executor(threads);
-                py::gil_scoped_release         release;
-                self.rebuild(cell, position_field, cutoff, skin, executor);
-            },
-            py::arg("cell"),
-            py::arg("positions"),
-            py::arg("cutoff"),
-            py::arg("skin"),
-            py::arg("threads") = 0,
-            R"doc(Build the list from Cartesian positions using parallel OpenMP work.)doc")
-        .def(
-            "needs_rebuild",
-            [](const libewald::VerletNeighborList<>& self,
-               const libewald::PeriodicCell<>&       cell,
-               const py::buffer&                     positions,
-               double                                cutoff,
-               std::size_t                           threads)
-            {
-                const auto position_buffer = checked_buffer(positions, "positions");
-                const auto position_field  = vector_field_from_buffer(position_buffer, "positions");
-                const libewald::OpenMPExecutor executor(threads);
-                py::gil_scoped_release         release;
-                return self.needs_rebuild(cell, position_field, cutoff, executor);
-            },
-            py::arg("cell"),
-            py::arg("positions"),
-            py::arg("cutoff"),
-            py::arg("threads") = 0,
-            R"doc(Check validity using the requested OpenMP thread count (zero uses the runtime default).)doc")
-        .def_property_readonly("particle_count", &libewald::VerletNeighborList<>::particle_count)
-        .def_property_readonly("skin", &libewald::VerletNeighborList<>::skin);
-
-    auto prepared_particle_mesh = py::class_<PreparedParticleMesh>(module,
-                                                                   "PreparedParticleMesh",
-                                                                   R"doc(
-Prepared allocation-free particle-mesh Ewald evaluator.
-
-The constructor creates the FFT plans, reciprocal operators, and reusable mesh
-workspace. ``evaluate`` reuses them and writes into the caller-provided ``out``
-buffer, whose shape must match the kernel result field. The position and source
-buffers may be strided. A StrainDerivativeKernel produces field derivatives
-into a caller-provided buffer. ``update_cell`` rebuilds only cell-dependent reciprocal
-operators; the FFT plans and mesh storage remain reusable.
-)doc");
-    bind_prepared_particle_mesh_constructor<libewald::CoulombPotentialKernel<>>(
-        prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::YukawaChargeKernel<>>(prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<1, 0>>(
-        prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<0, 0>>(
-        prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<0, 1>>(
-        prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<libewald::MultipoleKernel<1, 1>>(
-        prepared_particle_mesh);
-    bind_prepared_particle_mesh_constructor<
-        libewald::MultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>>(
-        prepared_particle_mesh);
-    prepared_particle_mesh
-        .def(
-            "evaluate",
-            [](PreparedParticleMesh& evaluator,
-               const py::buffer&     positions,
-               const py::buffer&     sources,
-               const py::buffer&     out,
-               const py::object&     zero_mode_context,
-               const py::object&     neighbor_list)
-            { evaluator.evaluate(positions, sources, out, zero_mode_context, neighbor_list); },
-            py::arg("positions"),
-            py::arg("sources"),
-            py::arg("out"),
-            py::arg("zero_mode_context") = py::none(),
-            py::arg("neighbor_list")     = py::none())
-        .def("update_cell", &PreparedParticleMesh::update_cell, py::arg("cell"));
-
-    auto prepared_ewald = py::class_<PreparedEwald>(module,
-                                                    "PreparedEwald",
-                                                    R"doc(
-Prepared allocation-free direct Ewald evaluator.
-
-The constructor allocates the plan and workspace. ``evaluate`` reuses them and
-writes into the caller-provided ``out`` buffer, whose shape must match the
-kernel result field. The position and source buffers may be strided.
-)doc");
-    bind_prepared_ewald_constructor<libewald::CoulombPotentialKernel<>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::YukawaChargeKernel<>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::MultipoleKernel<1, 0>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 0>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::MultipoleKernel<0, 1>>(prepared_ewald);
-    bind_prepared_ewald_constructor<libewald::MultipoleKernel<1, 1>>(prepared_ewald);
-    bind_prepared_ewald_constructor<
-        libewald::MultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>>(
-        prepared_ewald);
-    prepared_ewald
-        .def(
-            "evaluate",
-            [](PreparedEwald&    evaluator,
-               const py::buffer& positions,
-               const py::buffer& sources,
-               const py::buffer& out,
-               const py::object& zero_mode_context,
-               const py::object& neighbor_list)
-            { evaluator.evaluate(positions, sources, out, zero_mode_context, neighbor_list); },
-            py::arg("positions"),
-            py::arg("sources"),
-            py::arg("out"),
-            py::arg("zero_mode_context") = py::none(),
-            py::arg("neighbor_list")     = py::none())
-        .def("update_cell", &PreparedEwald::update_cell, py::arg("cell"));
-
-    py::class_<libewald::CoulombPotentialKernel<>>(
-        module, "CoulombPotentialKernel", "Gaussian Ewald splitting for scalar charges.")
-        .def(py::init(
-                 [](double alpha)
-                 {
-                     validate_alpha(alpha);
-                     return libewald::CoulombPotentialKernel<>(alpha);
-                 }),
-             py::arg("alpha"))
-        .def_property_readonly("alpha", &libewald::CoulombPotentialKernel<>::alpha);
-
-    using Convention = libewald::MultipoleKernelConvention;
-    py::enum_<Convention>(module, "MultipoleKernelConvention")
-        .value("physical_field", Convention::physical_field)
-        .value("raw_derivative", Convention::raw_derivative);
-
-    bind_multipole_kernel<0, 0>(module, "_MultipoleKernel_0_0");
-    bind_multipole_kernel<0, 1>(module, "_MultipoleKernel_0_1");
-    bind_multipole_kernel<1, 0>(module, "_MultipoleKernel_1_0");
-    bind_multipole_kernel<1, 1>(module, "_MultipoleKernel_1_1");
-    bind_multipole_kernel<2, 1, Convention::raw_derivative>(module, "_MultipoleKernel_2_1_raw");
-
-    module.def(
+            py::arg("address"),
+            py::kw_only(),
+            py::arg("owner"),
+            "Transfer one ew_kernel reference from a compiled factory; owner keeps its module "
+            "loaded.")
+        .def_property_readonly("dtype", [](const Kernel& k) { return dtype(k.info.scalar_type); })
+        .def_property_readonly("backend",
+                               [](const Kernel& k)
+                               { return k.info.backend == EW_CUDA ? "cuda" : "openmp"; })
+        .def_property_readonly("source_shape",
+                               [](const Kernel& k)
+                               { return shape(k.info.source_rank, k.info.source_shape); })
+        .def_property_readonly("result_shape",
+                               [](const Kernel& k)
+                               { return shape(k.info.result_rank, k.info.result_shape); });
+    m.def(
         "MultipoleKernel",
-        [](double      alpha,
-           std::size_t multipole_order,
-           std::size_t derivative_order,
-           Convention  convention) -> py::object
+        [](double             alpha,
+           unsigned           order,
+           unsigned           derivative,
+           py::object         scalar,
+           const std::string& name,
+           bool               strain,
+           const std::string& convention)
         {
-            validate_alpha(alpha);
-            if (convention == Convention::physical_field)
-            {
-                if (multipole_order == 0 && derivative_order == 0)
-                {
-                    return py::cast(libewald::MultipoleKernel<0, 0>(alpha));
-                }
-                if (multipole_order == 0 && derivative_order == 1)
-                {
-                    return py::cast(libewald::MultipoleKernel<0, 1>(alpha));
-                }
-                if (multipole_order == 1 && derivative_order == 0)
-                {
-                    return py::cast(libewald::MultipoleKernel<1, 0>(alpha));
-                }
-                if (multipole_order == 1 && derivative_order == 1)
-                {
-                    return py::cast(libewald::MultipoleKernel<1, 1>(alpha));
-                }
-            }
-            else if (convention == Convention::raw_derivative && multipole_order == 2 &&
-                     derivative_order == 1)
-            {
-                return py::cast(libewald::MultipoleKernel<2, 1, Convention::raw_derivative>(alpha));
-            }
-            throw py::value_error(
-                "Unsupported multipole specialization: Python supports (multipole_order, "
-                "derivative_order) = (0, 0), (0, 1), (1, 0), (1, 1) with physical_field, "
-                "and (2, 1) with raw_derivative.");
+            if (convention != "physical_field" && convention != "raw_derivative")
+                throw py::value_error("unknown multipole convention");
+            const unsigned flags = (strain ? EW_KERNEL_STRAIN : 0) |
+                                   (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
+            ew_kernel*     pointer = nullptr;
+            check(ew_multipole_kernel_create(
+                alpha, order, derivative, precision(scalar), backend(name), flags, &pointer));
+            return std::make_shared<Kernel>(pointer);
+        },
+        py::arg("alpha"),
+        py::arg("multipole_order")  = 1,
+        py::arg("derivative_order") = 0,
+        py::kw_only(),
+        py::arg("dtype")      = "float64",
+        py::arg("backend")    = "openmp",
+        py::arg("strain")     = false,
+        py::arg("convention") = "physical_field");
+    m.def(
+        "CoulombPotentialKernel",
+        [](double alpha, py::object scalar, const std::string& name, bool strain)
+        {
+            ew_kernel* pointer = nullptr;
+            check(ew_coulomb_kernel_create(
+                alpha, precision(scalar), backend(name), strain ? EW_KERNEL_STRAIN : 0, &pointer));
+            return std::make_shared<Kernel>(pointer);
         },
         py::arg("alpha"),
         py::kw_only(),
-        py::arg("multipole_order"),
-        py::arg("derivative_order"),
-        py::arg("convention") = Convention::physical_field,
-        "Create a compiled MultipoleKernel specialization. Sources have multipole_order "
-        "Cartesian axes; results have derivative_order + 1. Supported orders are "
-        "(0, 0), (0, 1), (1, 0), (1, 1) for physical_field and (2, 1) for raw_derivative.");
-
-    py::class_<libewald::YukawaChargeKernel<>>(
-        module, "YukawaChargeKernel", "Gaussian Ewald splitting for screened charges.")
-        .def(py::init(
-                 [](double alpha, double kappa)
-                 {
-                     validate_alpha(alpha);
-                     validate_kappa(kappa);
-                     return libewald::YukawaChargeKernel<>(alpha, kappa);
-                 }),
-             py::arg("alpha"),
-             py::arg("kappa"))
-        .def_property_readonly("alpha", &libewald::YukawaChargeKernel<>::alpha)
-        .def_property_readonly("kappa", &libewald::YukawaChargeKernel<>::kappa);
-
-    using MultipoleContext = libewald::MultipoleZeroModeContext<>;
-    py::class_<MultipoleContext>(
-        module,
-        "MultipoleZeroModeContext",
-        "Dipole moment and boundary conditions for a Coulomb field zero mode.")
-        .def(py::init(
-                 [](const py::buffer& total_dipole, double volume, double external_permittivity)
-                 {
-                     validate_volume(volume);
-                     validate_external_permittivity(external_permittivity);
-                     return MultipoleContext{vector_from_buffer(total_dipole, "total_dipole"),
-                                             volume,
-                                             external_permittivity};
-                 }),
+        py::arg("dtype")   = "float64",
+        py::arg("backend") = "openmp",
+        py::arg("strain")  = false);
+    m.def(
+        "YukawaChargeKernel",
+        [](double alpha, double kappa, py::object scalar, const std::string& name, bool strain)
+        {
+            ew_kernel* pointer = nullptr;
+            check(ew_yukawa_kernel_create(alpha,
+                                          kappa,
+                                          precision(scalar),
+                                          backend(name),
+                                          strain ? EW_KERNEL_STRAIN : 0,
+                                          &pointer));
+            return std::make_shared<Kernel>(pointer);
+        },
+        py::arg("alpha"),
+        py::arg("kappa"),
+        py::kw_only(),
+        py::arg("dtype")   = "float64",
+        py::arg("backend") = "openmp",
+        py::arg("strain")  = false);
+    py::class_<Context, std::shared_ptr<Context>>(m, "Context")
+        .def_static(
+            "from_address",
+            [](std::uintptr_t address, py::object owner)
+            {
+                return std::make_shared<Context>(reinterpret_cast<ew_context*>(address),
+                                                 std::move(owner));
+            },
+            py::arg("address"),
+            py::kw_only(),
+            py::arg("owner"),
+            "Transfer an ew_context pointer and retain its factory module.");
+    py::class_<MultipoleContext, Context, std::shared_ptr<MultipoleContext>>(
+        m, "MultipoleZeroModeContext")
+        .def(py::init<const std::array<double, 3>&, double, double, const py::object&>(),
              py::arg("total_dipole"),
              py::arg("volume"),
-             py::arg("external_permittivity") = std::numeric_limits<double>::infinity())
-        .def_property(
-            "total_dipole",
-            [](const MultipoleContext& context) { return vector_to_numpy(context.total_dipole); },
-            [](MultipoleContext& context, const py::buffer& total_dipole)
-            { context.total_dipole = vector_from_buffer(total_dipole, "total_dipole"); })
-        .def_property(
-            "volume",
-            [](const MultipoleContext& context) { return context.volume; },
-            [](MultipoleContext& context, double volume)
-            {
-                validate_volume(volume);
-                context.volume = volume;
-            })
-        .def_property(
-            "external_permittivity",
-            [](const MultipoleContext& context) { return context.external_permittivity; },
-            [](MultipoleContext& context, double external_permittivity)
-            {
-                validate_external_permittivity(external_permittivity);
-                context.external_permittivity = external_permittivity;
-            });
-
-    using YukawaContext = libewald::YukawaChargeKernel<>::zero_mode_context_type;
-    py::class_<YukawaContext>(
-        module,
-        "YukawaZeroModeContext",
-        "Total charge and cell volume for the finite Yukawa reciprocal zero mode.")
-        .def(py::init(
-                 [](double total_charge, double volume)
-                 {
-                     validate_volume(volume);
-                     return YukawaContext{total_charge, volume};
-                 }),
+             py::arg("external_permittivity") = std::numeric_limits<double>::infinity(),
+             py::kw_only(),
+             py::arg("dtype") = "float64")
+        .def("update",
+             &MultipoleContext::update,
+             py::arg("total_dipole"),
+             py::arg("volume"),
+             py::arg("external_permittivity") = std::numeric_limits<double>::infinity());
+    py::class_<YukawaContext, Context, std::shared_ptr<YukawaContext>>(m, "YukawaZeroModeContext")
+        .def(py::init<double, double, const py::object&>(),
              py::arg("total_charge"),
-             py::arg("volume"))
-        .def_readwrite("total_charge", &YukawaContext::total_charge)
-        .def_property(
-            "volume",
-            [](const YukawaContext& context) { return context.volume; },
-            [](YukawaContext& context, double volume)
-            {
-                validate_volume(volume);
-                context.volume = volume;
-            });
-    bind_strain_kernel<libewald::CoulombPotentialKernel<>>(
-        module, "_CoulombPotentialStrain", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::YukawaChargeKernel<>>(
-        module, "_YukawaStrain", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::MultipoleKernel<0, 0>>(
-        module, "_MultipoleStrain_0_0", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::MultipoleKernel<0, 1>>(
-        module, "_MultipoleStrain_0_1", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::MultipoleKernel<1, 0>>(
-        module, "_MultipoleStrain_1_0", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::MultipoleKernel<1, 1>>(
-        module, "_MultipoleStrain_1_1", prepared_ewald, prepared_particle_mesh);
-    bind_strain_kernel<libewald::MultipoleKernel<2, 1, Convention::raw_derivative>>(
-        module, "_MultipoleStrain_2_1_raw", prepared_ewald, prepared_particle_mesh);
+             py::arg("volume"),
+             py::kw_only(),
+             py::arg("dtype") = "float64")
+        .def("update", &YukawaContext::update, py::arg("total_charge"), py::arg("volume"));
+    m.def(
+        "minimum_particle_mesh_grid",
+        [](const py::object& lattice, double cutoff)
+        {
+            const auto                 c = cell(lattice);
+            std::array<std::size_t, 3> result{};
+            check(ew_minimum_particle_mesh_grid(&c, cutoff, result.data()));
+            return py::make_tuple(result[0], result[1], result[2]);
+        },
+        py::arg("cell"),
+        py::arg("reciprocal_cutoff"));
+    py::class_<VerletNeighbors>(m, "VerletNeighborList")
+        .def(py::init<const py::object&, const std::string&>(),
+             py::kw_only(),
+             py::arg("dtype")   = "float64",
+             py::arg("backend") = "openmp")
+        .def("rebuild",
+             &VerletNeighbors::rebuild,
+             py::arg("cell"),
+             py::arg("positions"),
+             py::arg("cutoff"),
+             py::arg("skin"),
+             py::arg("executor"))
+        .def("needs_rebuild",
+             &VerletNeighbors::needs_rebuild,
+             py::arg("cell"),
+             py::arg("positions"),
+             py::arg("cutoff"),
+             py::arg("executor"));
+    py::class_<Workspace>(
+        m, "Workspace", "Reusable scratch; create with plan.make_workspace(executor).");
+    py::class_<Plan>(m, "PreparedPlan")
+        .def(py::init<const py::object&,
+                      std::vector<std::shared_ptr<Kernel>>,
+                      double,
+                      double,
+                      const Executor&,
+                      const py::object&,
+                      std::size_t,
+                      std::size_t>(),
+             py::arg("cell"),
+             py::arg("kernels"),
+             py::arg("real_cutoff"),
+             py::arg("reciprocal_cutoff"),
+             py::arg("executor"),
+             py::kw_only(),
+             py::arg("grid")         = py::none(),
+             py::arg("spline_order") = 4,
+             py::arg("fft_threads")  = 1)
+        .def("make_workspace", &Plan::make_workspace, py::arg("executor"))
+        .def("update_cell", &Plan::update_cell, py::arg("cell"), py::arg("executor"))
+        .def("evaluate_into",
+             &Plan::evaluate,
+             py::arg("positions"),
+             py::arg("sources"),
+             py::arg("outputs"),
+             py::arg("workspace"),
+             py::arg("executor"),
+             py::kw_only(),
+             py::arg("contexts")  = py::none(),
+             py::arg("neighbors") = py::none(),
+             py::arg("stage")     = EW_COMPLETE,
+             py::arg("write")     = EW_OVERWRITE,
+             "Borrow buffers and evaluate ordered fields. CUDA is synchronized before returning.")
+        .def_property_readonly(
+            "dtype", [](const Plan& p) { return dtype(p.kernels.front()->info.scalar_type); })
+        .def_property_readonly("source_shape",
+                               [](const Plan& p)
+                               {
+                                   const auto& i = p.kernels.front()->info;
+                                   return shape(i.source_rank, i.source_shape);
+                               })
+        .def_property_readonly("result_shapes",
+                               [](const Plan& p)
+                               {
+                                   py::tuple result(p.kernels.size());
+                                   for (std::size_t n = 0; n < p.kernels.size(); ++n)
+                                   {
+                                       const auto& i = p.kernels[n]->info;
+                                       result[n]     = shape(i.result_rank, i.result_shape);
+                                   }
+                                   return result;
+                               });
 }

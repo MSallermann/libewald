@@ -41,7 +41,7 @@ def parse_arguments() -> argparse.Namespace:
     return args
 
 
-def make_cell() -> libewald.PeriodicCell:
+def make_cell() -> np.ndarray:
     """Return a mildly triclinic cell so Cartesian and fractional strain differ."""
     lattice = np.array(
         [
@@ -50,7 +50,7 @@ def make_cell() -> libewald.PeriodicCell:
             [0.15, 0.35, 2.0 * np.pi],
         ]
     )
-    return libewald.PeriodicCell(lattice)
+    return np.asarray(lattice)
 
 
 def make_sources(case: str) -> tuple[np.ndarray, np.ndarray]:
@@ -70,81 +70,84 @@ def make_sources(case: str) -> tuple[np.ndarray, np.ndarray]:
     return fractions, sources
 
 
-def cartesian_positions(
-    cell: libewald.PeriodicCell, fractions: np.ndarray
-) -> np.ndarray:
+def cartesian_positions(cell: np.ndarray, fractions: np.ndarray) -> np.ndarray:
     """Convert fractional positions to Cartesian positions."""
-    return fractions @ np.asarray(cell.lattice).T
+    return fractions @ np.asarray(cell).T
 
 
-def make_context(
-    case: str, cell: libewald.PeriodicCell, sources: np.ndarray
-) -> object | None:
+def make_context(case: str, cell: np.ndarray, sources: np.ndarray) -> object | None:
     """Build the dipole zero-mode context; higher derivatives have no context term."""
-    if case == "quadrupole":
-        return None
     return libewald.MultipoleZeroModeContext(
-        total_dipole=np.sum(sources, axis=0),
-        volume=cell.volume,
+        total_dipole=np.sum(sources, axis=0) if case == "dipole" else np.zeros(3),
+        volume=abs(np.linalg.det(cell)),
         external_permittivity=1.0,
     )
 
 
 def evaluator(
-    cell: libewald.PeriodicCell,
+    cell: np.ndarray,
     case: str,
     args: argparse.Namespace,
     *,
     strain: bool = False,
-) -> libewald.PreparedParticleMesh:
+) -> tuple:
     """Prepare the requested kernel and mesh plan."""
     kernel = (
-        libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
+        libewald.MultipoleKernel(
+            args.alpha, multipole_order=1, derivative_order=0, strain=strain
+        )
         if case == "dipole"
         else libewald.MultipoleKernel(
             args.alpha,
             multipole_order=2,
             derivative_order=1,
-            convention=libewald.MultipoleKernelConvention.raw_derivative,
+            convention="raw_derivative",
+            strain=strain,
         )
     )
-    return libewald.PreparedParticleMesh(
+    prepared_executor = libewald.Executor(threads=args.threads)
+    prepared = libewald.PreparedPlan(
         cell,
-        libewald.StrainDerivativeKernel(kernel) if strain else kernel,
+        [kernel],
         args.real_cutoff,
         args.reciprocal_cutoff,
-        libewald.GridShape(args.grid, args.grid, args.grid),
+        prepared_executor,
+        grid=(args.grid, args.grid, args.grid),
         spline_order=args.spline_order,
         fft_threads=1,
-        threads=args.threads,
     )
+    prepared_workspace = prepared.make_workspace(prepared_executor)
+    return prepared, prepared_workspace, prepared_executor
 
 
 def finite_difference_strain(
-    cell: libewald.PeriodicCell,
+    cell: np.ndarray,
     fractions: np.ndarray,
     sources: np.ndarray,
     case: str,
     args: argparse.Namespace,
 ) -> np.ndarray:
     """Differentiate every field component under A -> (I + epsilon) A."""
-    lattice = np.asarray(cell.lattice)
+    lattice = np.asarray(cell)
     result = np.empty((*sources.shape, 3, 3))
-    prepared = evaluator(cell, case, args)
+    prepared, prepared_workspace, prepared_executor = evaluator(cell, case, args)
     plus, minus = np.empty_like(sources), np.empty_like(sources)
     for row in range(3):
         for column in range(3):
             for sign, output in ((1.0, plus), (-1.0, minus)):
                 deformation = np.eye(3)
                 deformation[row, column] += sign * args.strain_step
-                strained_cell = libewald.PeriodicCell(deformation @ lattice)
+                strained_cell = np.asarray(deformation @ lattice)
                 positions = cartesian_positions(strained_cell, fractions)
-                prepared.update_cell(strained_cell)
-                prepared.evaluate(
+                prepared.update_cell(strained_cell, prepared_executor)
+                prepared_workspace = prepared.make_workspace(prepared_executor)
+                prepared.evaluate_into(
                     positions,
                     sources,
-                    output,
-                    make_context(case, strained_cell, sources),
+                    [output],
+                    prepared_workspace,
+                    prepared_executor,
+                    contexts=[make_context(case, strained_cell, sources)],
                 )
             result[..., row, column] = (plus - minus) / (2.0 * args.strain_step)
     return result
@@ -155,9 +158,18 @@ def run_case(case: str, args: argparse.Namespace) -> float:
     cell = make_cell()
     fractions, sources = make_sources(case)
     positions = cartesian_positions(cell, fractions)
-    prepared = evaluator(cell, case, args, strain=True)
+    prepared, prepared_workspace, prepared_executor = evaluator(
+        cell, case, args, strain=True
+    )
     analytical = np.empty((*sources.shape, 3, 3))
-    prepared.evaluate(positions, sources, analytical, make_context(case, cell, sources))
+    prepared.evaluate_into(
+        positions,
+        sources,
+        [analytical],
+        prepared_workspace,
+        prepared_executor,
+        contexts=[make_context(case, cell, sources)],
+    )
     reference = finite_difference_strain(cell, fractions, sources, case, args)
     error = float(np.max(np.abs(analytical - reference)))
     print(f"{case:10s} max absolute error: {error:.6e}")

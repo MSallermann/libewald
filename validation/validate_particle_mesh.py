@@ -140,19 +140,25 @@ def measure(
 def run_sweep(args: argparse.Namespace) -> list[dict]:
     """Compare identical reciprocal cutoffs over meshes, orders, and translations."""
     positions, charges = make_configuration(args)
-    cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
+    cell = np.asarray(np.eye(3) * args.cell_length)
     kernel = libewald.CoulombPotentialKernel(args.alpha)
 
-    direct_plan = libewald.PreparedEwald(
-        cell,
-        kernel,
-        args.real_cutoff,
-        args.reciprocal_cutoff,
+    direct_plan_executor = libewald.Executor(threads=1)
+    direct_plan = libewald.PreparedPlan(
+        cell, [kernel], args.real_cutoff, args.reciprocal_cutoff, direct_plan_executor
     )
+    direct_plan_workspace = direct_plan.make_workspace(direct_plan_executor)
 
     def direct_sum(points: np.ndarray) -> np.ndarray:
         values = np.empty((len(points),))
-        direct_plan.evaluate(points, charges, values)
+        direct_plan.evaluate_into(
+            points,
+            charges,
+            [values],
+            direct_plan_workspace,
+            direct_plan_executor,
+            contexts=[None],
+        )
         return values
 
     reference = direct_sum(positions)
@@ -179,7 +185,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
         flush=True,
     )
     for size in args.mesh_sizes:
-        grid = libewald.GridShape(size, size, size)
+        grid = (size, size, size)
         spacing = args.cell_length / size
         # A rigid diagonal translation preserves every particle separation.
         # Re-evaluate the direct reference to record its numerical invariance,
@@ -191,21 +197,31 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
             direct_sum(points) for points in shifted_positions[1:]
         ]
         for order in args.spline_orders:
-            mesh_plan = libewald.PreparedParticleMesh(
+            mesh_plan_executor = libewald.Executor(threads=1)
+            mesh_plan = libewald.PreparedPlan(
                 cell,
-                kernel,
+                [kernel],
                 args.real_cutoff,
                 args.reciprocal_cutoff,
-                grid,
+                mesh_plan_executor,
+                grid=grid,
                 spline_order=order,
             )
+            mesh_plan_workspace = mesh_plan.make_workspace(mesh_plan_executor)
             samples = []
             baseline_error = None
             for fraction, points, direct in zip(
                 args.shift_fractions, shifted_positions, direct_values
             ):
                 mesh = np.empty((len(points),))
-                mesh_plan.evaluate(points, charges, mesh)
+                mesh_plan.evaluate_into(
+                    points,
+                    charges,
+                    [mesh],
+                    mesh_plan_workspace,
+                    mesh_plan_executor,
+                    contexts=[None],
+                )
                 if baseline_error is None:
                     baseline_error = mesh - direct
                 row = {

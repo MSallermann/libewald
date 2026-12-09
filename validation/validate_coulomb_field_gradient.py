@@ -8,15 +8,7 @@ import numpy as np
 
 def main() -> None:
     alpha = 0.72
-    cell = libewald.PeriodicCell(
-        np.array(
-            [
-                [5.1, 0.3, -0.2],
-                [0.0, 4.8, 0.4],
-                [0.0, 0.0, 5.4],
-            ]
-        )
-    )
+    cell = np.asarray(np.array([[5.1, 0.3, -0.2], [0.0, 4.8, 0.4], [0.0, 0.0, 5.4]]))
     positions = np.array(
         [
             [0.4, 0.7, 0.2],  # Zero-source probe at which the field is measured.
@@ -27,7 +19,7 @@ def main() -> None:
     charges = np.array([0.0, 0.8, -0.2])
     zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=(charges[:, None] * positions).sum(axis=0),
-        volume=cell.volume,
+        volume=abs(np.linalg.det(cell)),
     )
     field_kernel = libewald.MultipoleKernel(
         alpha, multipole_order=0, derivative_order=0
@@ -38,12 +30,11 @@ def main() -> None:
     real_cutoff = 7.0
     reciprocal_cutoff = 7.0
 
-    plan = libewald.PreparedEwald(
-        cell,
-        gradient_kernel,
-        real_cutoff,
-        reciprocal_cutoff,
+    plan_executor = libewald.Executor(threads=1)
+    plan = libewald.PreparedPlan(
+        cell, [gradient_kernel], real_cutoff, reciprocal_cutoff, plan_executor
     )
+    plan_workspace = plan.make_workspace(plan_executor)
     values = np.empty(
         (
             len(positions),
@@ -51,7 +42,14 @@ def main() -> None:
             3,
         )
     )
-    plan.evaluate(positions, charges, values)
+    plan.evaluate_into(
+        positions,
+        charges,
+        [values],
+        plan_workspace,
+        plan_executor,
+        contexts=[zero_mode],
+    )
     gradient = values[0]
 
     approximations: list[np.ndarray] = []
@@ -62,33 +60,45 @@ def main() -> None:
             minus = positions.copy()
             plus[0, derivative_axis] += step
             minus[0, derivative_axis] -= step
-            plan = libewald.PreparedEwald(
-                cell,
-                field_kernel,
-                real_cutoff,
-                reciprocal_cutoff,
+            plan_executor = libewald.Executor(threads=1)
+            plan = libewald.PreparedPlan(
+                cell, [field_kernel], real_cutoff, reciprocal_cutoff, plan_executor
             )
+            plan_workspace = plan.make_workspace(plan_executor)
             values = np.empty(
                 (
                     len(plus),
                     3,
                 )
             )
-            plan.evaluate(plus, charges, values, zero_mode_context=zero_mode)
-            field_plus = values[0]
-            plan = libewald.PreparedEwald(
-                cell,
-                field_kernel,
-                real_cutoff,
-                reciprocal_cutoff,
+            plan.evaluate_into(
+                plus,
+                charges,
+                [values],
+                plan_workspace,
+                plan_executor,
+                contexts=[zero_mode],
             )
+            field_plus = values[0]
+            plan_executor = libewald.Executor(threads=1)
+            plan = libewald.PreparedPlan(
+                cell, [field_kernel], real_cutoff, reciprocal_cutoff, plan_executor
+            )
+            plan_workspace = plan.make_workspace(plan_executor)
             values = np.empty(
                 (
                     len(minus),
                     3,
                 )
             )
-            plan.evaluate(minus, charges, values, zero_mode_context=zero_mode)
+            plan.evaluate_into(
+                minus,
+                charges,
+                [values],
+                plan_workspace,
+                plan_executor,
+                contexts=[zero_mode],
+            )
             field_minus = values[0]
             finite_difference[:, derivative_axis] = (field_plus - field_minus) / (
                 2.0 * step

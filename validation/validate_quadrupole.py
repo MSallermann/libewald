@@ -14,7 +14,7 @@ import numpy as np
 
 
 def dipole_finite_difference(
-    cell: libewald.PeriodicCell,
+    cell: np.ndarray,
     alpha: float,
     observation: np.ndarray,
     source_position: np.ndarray,
@@ -44,22 +44,31 @@ def dipole_finite_difference(
         ]
     )
     zero_mode = libewald.MultipoleZeroModeContext(
-        total_dipole=np.sum(dipoles, axis=0),
-        volume=cell.volume,
+        total_dipole=np.sum(dipoles, axis=0), volume=abs(np.linalg.det(cell))
     )
-    fields_plan = libewald.PreparedEwald(
+    fields_plan_executor = libewald.Executor(threads=1)
+    fields_plan = libewald.PreparedPlan(
         cell,
-        libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0),
+        [libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0)],
         real_space_cutoff,
         reciprocal_space_cutoff,
+        fields_plan_executor,
     )
+    fields_plan_workspace = fields_plan.make_workspace(fields_plan_executor)
     fields = np.empty(
         (
             len(positions),
             3,
         )
     )
-    fields_plan.evaluate(positions, dipoles, fields, zero_mode_context=zero_mode)
+    fields_plan.evaluate_into(
+        positions,
+        dipoles,
+        [fields],
+        fields_plan_workspace,
+        fields_plan_executor,
+        contexts=[zero_mode],
+    )
     field_derivative = (fields[0] - fields[1]) / step
     return float(np.dot(test_left, field_derivative))
 
@@ -67,7 +76,7 @@ def dipole_finite_difference(
 def main() -> None:
     """Compare a quadrupole Ewald contraction with dipole-pair limits."""
     output = output_prefix(__doc__, "quadrupole")
-    cell = libewald.PeriodicCell(np.eye(3) * 5.0)
+    cell = np.asarray(np.eye(3) * 5.0)
     alpha = 0.8
     real_space_cutoff = 7.0
     reciprocal_space_cutoff = 7.0
@@ -83,17 +92,22 @@ def main() -> None:
     source_quadrupole = np.outer(source_left, source_right)
     positions = np.stack([observation, source_position])
     quadrupoles = np.stack([np.zeros((3, 3)), source_quadrupole])
-    gradients_plan = libewald.PreparedEwald(
+    gradients_plan_executor = libewald.Executor(threads=1)
+    gradients_plan = libewald.PreparedPlan(
         cell,
-        libewald.MultipoleKernel(
-            alpha,
-            multipole_order=2,
-            derivative_order=1,
-            convention=libewald.MultipoleKernelConvention.raw_derivative,
-        ),
+        [
+            libewald.MultipoleKernel(
+                alpha,
+                multipole_order=2,
+                derivative_order=1,
+                convention="raw_derivative",
+            )
+        ],
         real_space_cutoff,
         reciprocal_space_cutoff,
+        gradients_plan_executor,
     )
+    gradients_plan_workspace = gradients_plan.make_workspace(gradients_plan_executor)
     gradients = np.empty(
         (
             len(positions),
@@ -101,7 +115,16 @@ def main() -> None:
             3,
         )
     )
-    gradients_plan.evaluate(positions, quadrupoles, gradients)
+    gradients_plan.evaluate_into(
+        positions,
+        quadrupoles,
+        [gradients],
+        gradients_plan_workspace,
+        gradients_plan_executor,
+        contexts=[
+            libewald.MultipoleZeroModeContext([0, 0, 0], abs(np.linalg.det(cell)))
+        ],
+    )
     quadrupole_contraction = float(np.sum(test_quadrupole * gradients[0]))
 
     steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])
@@ -142,8 +165,13 @@ def main() -> None:
         )
 
     finite_difference_plot(
-        output, "Quadrupole Ewald validation", "Dipole-pair differences",
-        steps, differences, richardson, quadrupole_contraction,
+        output,
+        "Quadrupole Ewald validation",
+        "Dipole-pair differences",
+        steps,
+        differences,
+        richardson,
+        quadrupole_contraction,
     )
 
     error = abs(richardson[-1] - quadrupole_contraction)

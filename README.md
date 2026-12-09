@@ -33,6 +33,12 @@ python -m pip install -e '.[test]'
 python -m pytest
 ```
 
+The [Python API](docs/python.rst) calls the C library through a thin pybind11
+wrapper. Run `python examples/dipole_observables.py` for mixed charge/dipole
+energies, forces, torques, source gradients and virials. Matching
+[C](examples/dipole_observables.c) and [C++](examples/dipole_observables.cpp)
+examples use the same configuration.
+
 ## Validation
 
 ```sh

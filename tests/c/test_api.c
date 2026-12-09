@@ -28,8 +28,8 @@ static void run(ew_method method)
     ew_plan*      plan = NULL;
     ew_workspace* w    = NULL;
     OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e));
-    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, &k[0]));
-    OK(ew_multipole_kernel_create(.8, 1, 1, EW_FLOAT64, EW_OPENMP, &k[1]));
+    OK(ew_multipole_kernel_create(.8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[0]));
+    OK(ew_multipole_kernel_create(.8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[1]));
     const double dipole[3] = {.7, .3, 0};
     OK(ew_multipole_context_create(EW_FLOAT64, dipole, 216, 1, &c));
     const ew_cell   cell = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
@@ -100,7 +100,8 @@ int main(void)
     run(EW_PME);
 #endif
     ew_kernel* invalid = NULL;
-    CHECK(ew_yukawa_kernel_create(.7, -1, EW_FLOAT64, EW_OPENMP, &invalid) == EW_INVALID_ARGUMENT);
+    CHECK(ew_yukawa_kernel_create(.7, -1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &invalid) ==
+          EW_INVALID_ARGUMENT);
     CHECK(invalid == NULL);
     puts("C API stages, strides, ownership and validation passed");
     return 0;

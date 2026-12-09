@@ -8,109 +8,87 @@ import libewald
 
 
 LATTICE = np.array([[6.1, 0.4, 0.0], [0.0, 6.4, 0.3], [0.0, 0.0, 6.7]])
-CELL = libewald.PeriodicCell(LATTICE)
+CELL = LATTICE
 REAL_SPACE_CUTOFF = 2.0
 RECIPROCAL_SPACE_CUTOFF = 2.5
 ALPHA = 0.8
 
 
-def contexts(cell, positions, charges, dipoles, external_permittivity):
-    """Build the boundary data needed by the two Coulomb field kernels."""
-
-    charge_dipole = np.sum(charges[:, None] * positions, axis=0)
-    dipole_moment = np.sum(dipoles, axis=0)
-    return (
-        libewald.MultipoleZeroModeContext(
-            charge_dipole, cell.volume, external_permittivity=external_permittivity
-        ),
-        libewald.MultipoleZeroModeContext(
-            dipole_moment, cell.volume, external_permittivity=external_permittivity
-        ),
-    )
-
-
 class Fields:
-    """Prepare fields, spatial gradients, and strain responses with reusable buffers."""
+    """Two source lists: charges and dipoles, each sharing reciprocal work."""
 
     def __init__(self, particle_count: int, method: str = "direct"):
         self.cell = CELL
         self.external_permittivity = np.inf
-        kernels = (
+        self.executor = libewald.Executor(threads=2)
+        charge_kernels = [
             libewald.CoulombPotentialKernel(ALPHA),
-            libewald.MultipoleKernel(ALPHA, multipole_order=0, derivative_order=0),
-            libewald.MultipoleKernel(ALPHA, multipole_order=0, derivative_order=1),
-            libewald.MultipoleKernel(ALPHA, multipole_order=1, derivative_order=0),
-            libewald.MultipoleKernel(ALPHA, multipole_order=1, derivative_order=1),
+            libewald.MultipoleKernel(ALPHA, 0),
+            libewald.MultipoleKernel(ALPHA, 0, 1),
+            libewald.CoulombPotentialKernel(ALPHA, strain=True),
+            libewald.MultipoleKernel(ALPHA, 0, strain=True),
+        ]
+        dipole_kernels = [
+            libewald.MultipoleKernel(ALPHA, 1),
+            libewald.MultipoleKernel(ALPHA, 1, 1),
+            libewald.MultipoleKernel(ALPHA, 1, strain=True),
+        ]
+        options = (
+            {} if method == "direct" else {"grid": (24, 24, 24), "spline_order": 6}
         )
-        # Append strain responses of phi^q, E^q, and E^mu, in that order.
-        kernels += tuple(libewald.StrainDerivativeKernel(kernels[i]) for i in (0, 1, 3))
-        if method == "direct":
-            self.plans = [
-                libewald.PreparedEwald(
-                    CELL,
-                    kernel,
-                    REAL_SPACE_CUTOFF,
-                    RECIPROCAL_SPACE_CUTOFF,
-                    threads=2,
-                )
-                for kernel in kernels
-            ]
-        else:
-            # Python has single-channel plans. The C++ example shares the source
-            # FFT between fields and strain responses using a multi-channel plan.
-            self.plans = [
-                libewald.PreparedParticleMesh(
-                    CELL,
-                    kernel,
-                    REAL_SPACE_CUTOFF,
-                    RECIPROCAL_SPACE_CUTOFF,
-                    libewald.GridShape(24, 24, 24),
-                    spline_order=6,
-                    threads=2,
-                    fft_threads=1,
-                )
-                for kernel in kernels
-            ]
+        self.plans = [
+            libewald.PreparedPlan(
+                CELL,
+                kernels,
+                REAL_SPACE_CUTOFF,
+                RECIPROCAL_SPACE_CUTOFF,
+                self.executor,
+                **options,
+            )
+            for kernels in (charge_kernels, dipole_kernels)
+        ]
+        self.workspaces = [plan.make_workspace(self.executor) for plan in self.plans]
+        # The public order below is phi_q, E_q, grad E_q, E_mu, grad E_mu,
+        # followed by the three strain responses used for the energy.
         self.outputs = [
             np.empty((particle_count, *shape))
             for shape in ((), (3,), (3, 3), (3,), (3, 3), (3, 3), (3, 3, 3), (3, 3, 3))
         ]
+        self.charge_outputs = [self.outputs[i] for i in (0, 1, 2, 5, 6)]
+        self.dipole_outputs = [self.outputs[i] for i in (3, 4, 7)]
+        volume = abs(np.linalg.det(CELL))
+        self.charge_context = libewald.MultipoleZeroModeContext([0, 0, 0], volume)
+        self.dipole_context = libewald.MultipoleZeroModeContext([0, 0, 0], volume)
 
     def update_cell(self, cell):
-        """Refresh geometry while retaining plans and output buffers."""
+        """Replace geometry and explicitly recreate the invalidated workspaces."""
         self.cell = cell
         for plan in self.plans:
-            plan.update_cell(cell)
+            plan.update_cell(cell, self.executor)
+        self.workspaces = [plan.make_workspace(self.executor) for plan in self.plans]
 
-    def evaluate(self, positions, charges, dipoles, *, energy_only=False):
-        """Overwrite the retained arrays; energy differences need only three fields."""
-        charge_context, dipole_context = contexts(
-            self.cell, positions, charges, dipoles, self.external_permittivity
+    def evaluate(self, positions, charges, dipoles):
+        """Reuse output storage and native scratch; no numerical buffer conversion."""
+        volume = abs(np.linalg.det(self.cell))
+        qc, mc = self.charge_context, self.dipole_context
+        qc.update(charges @ positions, volume, self.external_permittivity)
+        mc.update(dipoles.sum(axis=0), volume, self.external_permittivity)
+        self.plans[0].evaluate_into(
+            positions,
+            charges,
+            self.charge_outputs,
+            self.workspaces[0],
+            self.executor,
+            contexts=[None, qc, qc, None, qc],
         )
-        sources = (
-            charges,
-            charges,
-            charges,
+        self.plans[1].evaluate_into(
+            positions,
             dipoles,
-            dipoles,
-            charges,
-            charges,
-            dipoles,
+            self.dipole_outputs,
+            self.workspaces[1],
+            self.executor,
+            contexts=[mc, mc, mc],
         )
-        zero_modes = (
-            None,
-            charge_context,
-            charge_context,
-            dipole_context,
-            dipole_context,
-            None,
-            charge_context,
-            dipole_context,
-        )
-        for i in (0, 1, 3) if energy_only else range(len(self.plans)):
-            self.plans[i].evaluate(
-                positions, sources[i], self.outputs[i], zero_mode_context=zero_modes[i]
-            )
         return self.outputs
 
 
@@ -119,14 +97,17 @@ def surface_coefficient(evaluation):
     return (
         2.0
         * np.pi
-        / ((2.0 * evaluation.external_permittivity + 1.0) * evaluation.cell.volume)
+        / (
+            (2.0 * evaluation.external_permittivity + 1.0)
+            * abs(np.linalg.det(evaluation.cell))
+        )
     )
 
 
 def energy_terms(evaluation, positions, charges, dipoles):
     """Return qq, q-mu, and mu-mu energies, counting the cross term once."""
     potential, charge_field, _, dipole_field, *_ = evaluation.evaluate(
-        positions, charges, dipoles, energy_only=True
+        positions, charges, dipoles
     )
     charge_moment = charges @ positions
     # CoulombPotentialKernel omits the charge surface potential. Supply its
@@ -180,9 +161,7 @@ def validate_virials(positions, charges, dipoles):
                     for sign in (1, -1):
                         deformation = np.eye(3)
                         deformation[a, b] += sign * step
-                        evaluation.update_cell(
-                            libewald.PeriodicCell(deformation @ LATTICE)
-                        )
+                        evaluation.update_cell(deformation @ LATTICE)
                         # Fractional positions and Cartesian dipoles are fixed.
                         shifted_energies.append(
                             energy_terms(
@@ -262,75 +241,99 @@ def main() -> None:
     charges = np.array([1.0, -1.0])
     dipoles = np.array([[1.0, 0.2, -0.4], [-0.3, 0.8, 0.5]])
 
-    evaluation = Fields(len(charges))
-    potential, charge_field, charge_gradient, dipole_field, dipole_gradient = (
-        evaluation.evaluate(positions, charges, dipoles)[:5]
-    )
-    electric_field = charge_field + dipole_field
-    field_gradient = charge_gradient + dipole_gradient
-    charge_energies = charges * potential
-    dipole_energies = -np.einsum("ni,ni->n", dipoles, electric_field)
-    forces = charges[:, None] * electric_field + np.einsum(
-        "ni,nij->nj", dipoles, field_gradient
-    )
-    torques = np.cross(dipoles, electric_field)
-    source_gradients = -electric_field  # dU/dp for U = -p dot E
+    for method in ("direct", "PME"):
+        evaluation = Fields(len(charges), method)
+        tolerance = 1.0e-8 if method == "direct" else 2.0e-6
+        (
+            potential,
+            charge_field,
+            charge_gradient,
+            dipole_field,
+            dipole_gradient,
+        ) = evaluation.evaluate(positions, charges, dipoles)[:5]
+        electric_field = charge_field + dipole_field
+        field_gradient = charge_gradient + dipole_gradient
+        charge_energies = charges * potential
+        dipole_energies = -np.einsum("ni,ni->n", dipoles, electric_field)
+        forces = charges[:, None] * electric_field + np.einsum(
+            "ni,nij->nj", dipoles, field_gradient
+        )
+        torques = np.cross(dipoles, electric_field)
+        source_gradients = (
+            -electric_field
+        )  # Derivative of the full mixed energy w.r.t. dipoles.
+        dipoles_component_plus = dipoles.copy()
+        dipoles_component_minus = dipoles.copy()
+        dipoles_component_plus[0, 0] += 1.0e-5
+        dipoles_component_minus[0, 0] -= 1.0e-5
+        source_fd = (
+            total_energy(evaluation, positions, charges, dipoles_component_plus)
+            - total_energy(evaluation, positions, charges, dipoles_component_minus)
+        ) / 2.0e-5
+        np.testing.assert_allclose(
+            source_gradients[0, 0], source_fd, rtol=0, atol=tolerance
+        )
 
-    step = 1.0e-5
-    positions_plus = positions.copy()
-    positions_minus = positions.copy()
-    positions_plus[0, 0] += step
-    positions_minus[0, 0] -= step
-    finite_difference_force = -(
-        total_energy(evaluation, positions_plus, charges, dipoles)
-        - total_energy(evaluation, positions_minus, charges, dipoles)
-    ) / (2.0 * step)
+        step = 1.0e-5
+        positions_plus = positions.copy()
+        positions_minus = positions.copy()
+        positions_plus[0, 0] += step
+        positions_minus[0, 0] -= step
+        finite_difference_force = -(
+            total_energy(evaluation, positions_plus, charges, dipoles)
+            - total_energy(evaluation, positions_minus, charges, dipoles)
+        ) / (2.0 * step)
 
-    dipoles_plus = dipoles.copy()
-    dipoles_minus = dipoles.copy()
-    cosine, sine = np.cos(step), np.sin(step)
-    x, y = dipoles[0, 0], dipoles[0, 1]
-    dipoles_plus[0, 0], dipoles_plus[0, 1] = (
-        cosine * x - sine * y,
-        sine * x + cosine * y,
-    )
-    cosine, sine = np.cos(-step), np.sin(-step)
-    dipoles_minus[0, 0], dipoles_minus[0, 1] = (
-        cosine * x - sine * y,
-        sine * x + cosine * y,
-    )
-    finite_difference_torque = -(
-        total_energy(evaluation, positions, charges, dipoles_plus)
-        - total_energy(evaluation, positions, charges, dipoles_minus)
-    ) / (2.0 * step)
+        dipoles_plus = dipoles.copy()
+        dipoles_minus = dipoles.copy()
+        cosine, sine = np.cos(step), np.sin(step)
+        x, y = dipoles[0, 0], dipoles[0, 1]
+        dipoles_plus[0, 0], dipoles_plus[0, 1] = (
+            cosine * x - sine * y,
+            sine * x + cosine * y,
+        )
+        cosine, sine = np.cos(-step), np.sin(-step)
+        dipoles_minus[0, 0], dipoles_minus[0, 1] = (
+            cosine * x - sine * y,
+            sine * x + cosine * y,
+        )
+        finite_difference_torque = -(
+            total_energy(evaluation, positions, charges, dipoles_plus)
+            - total_energy(evaluation, positions, charges, dipoles_minus)
+        ) / (2.0 * step)
 
-    np.set_printoptions(precision=12, suppress=False)
-    print("Mixed charge-dipole Ewald observables")
-    for particle in range(len(charges)):
-        print(f"particle {particle}:")
-        print(f"  charge energy = {charge_energies[particle]:.12e}")
-        print(f"  local dipole energy = {dipole_energies[particle]:.12e}")
-        print(f"  force = {forces[particle]}")
-        print(f"  torque = {torques[particle]}")
-        print(f"  dipole source gradient = {source_gradients[particle]}")
-    print(
-        f"total energy = {total_energy(evaluation, positions, charges, dipoles):.12e}"
-    )
-    print(
-        "particle 0 x force: "
-        f"analytic = {forces[0, 0]:.12e}, finite difference = {finite_difference_force:.12e}"
-    )
-    print(
-        "particle 0 z torque: "
-        f"analytic = {torques[0, 2]:.12e}, finite difference = {finite_difference_torque:.12e}"
-    )
+        np.set_printoptions(precision=12, suppress=False)
+        print(f"{method}: mixed charge-dipole Ewald observables")
+        for particle in range(len(charges)):
+            print(f"particle {particle}:")
+            print(f"  charge energy = {charge_energies[particle]:.12e}")
+            print(f"  local dipole energy = {dipole_energies[particle]:.12e}")
+            print(f"  force = {forces[particle]}")
+            print(f"  torque = {torques[particle]}")
+            print(f"  dipole source gradient = {source_gradients[particle]}")
+        print(
+            f"total energy = {total_energy(evaluation, positions, charges, dipoles):.12e}"
+        )
+        print(
+            "particle 0 x force: "
+            f"analytic = {forces[0, 0]:.12e}, finite difference = {finite_difference_force:.12e}"
+        )
+        print(
+            "particle 0 z torque: "
+            f"analytic = {torques[0, 2]:.12e}, finite difference = {finite_difference_torque:.12e}"
+        )
 
-    np.testing.assert_allclose(
-        forces[0, 0], finite_difference_force, rtol=0.0, atol=1.0e-8
-    )
-    np.testing.assert_allclose(
-        torques[0, 2], finite_difference_torque, rtol=0.0, atol=1.0e-8
-    )
+        print(
+            "particle 0 x dipole source gradient: "
+            f"analytic = {source_gradients[0, 0]:.12e}, finite difference = {source_fd:.12e}"
+        )
+
+        np.testing.assert_allclose(
+            forces[0, 0], finite_difference_force, rtol=0.0, atol=tolerance
+        )
+        np.testing.assert_allclose(
+            torques[0, 2], finite_difference_torque, rtol=0.0, atol=tolerance
+        )
     validate_virials(positions, charges, dipoles)
 
 

@@ -134,20 +134,19 @@ def measure(
 def run_sweep(args: argparse.Namespace) -> list[dict]:
     """Compare direct and mesh dipole fields over grids and spline orders."""
     positions, dipoles = make_configuration(args)
-    cell = libewald.PeriodicCell(np.eye(3) * args.cell_length)
+    cell = np.asarray(np.eye(3) * args.cell_length)
     kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
     zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
-        volume=cell.volume,
+        volume=abs(np.linalg.det(cell)),
         external_permittivity=args.external_permittivity,
     )
 
-    direct_plan = libewald.PreparedEwald(
-        cell,
-        kernel,
-        args.real_cutoff,
-        args.reciprocal_cutoff,
+    direct_plan_executor = libewald.Executor(threads=1)
+    direct_plan = libewald.PreparedPlan(
+        cell, [kernel], args.real_cutoff, args.reciprocal_cutoff, direct_plan_executor
     )
+    direct_plan_workspace = direct_plan.make_workspace(direct_plan_executor)
 
     def direct_sum(points: np.ndarray) -> np.ndarray:
         values = np.empty(
@@ -156,7 +155,14 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
                 3,
             )
         )
-        direct_plan.evaluate(points, dipoles, values, zero_mode_context=zero_mode)
+        direct_plan.evaluate_into(
+            points,
+            dipoles,
+            [values],
+            direct_plan_workspace,
+            direct_plan_executor,
+            contexts=[zero_mode],
+        )
         return values
 
     reference = direct_sum(positions)
@@ -183,7 +189,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
         flush=True,
     )
     for size in args.mesh_sizes:
-        grid = libewald.GridShape(size, size, size)
+        grid = (size, size, size)
         spacing = args.cell_length / size
         shifted_positions = [
             positions + fraction * spacing for fraction in args.shift_fractions
@@ -192,14 +198,17 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
             direct_sum(points) for points in shifted_positions[1:]
         ]
         for order in args.spline_orders:
-            mesh_plan = libewald.PreparedParticleMesh(
+            mesh_plan_executor = libewald.Executor(threads=1)
+            mesh_plan = libewald.PreparedPlan(
                 cell,
-                kernel,
+                [kernel],
                 args.real_cutoff,
                 args.reciprocal_cutoff,
-                grid,
+                mesh_plan_executor,
+                grid=grid,
                 spline_order=order,
             )
+            mesh_plan_workspace = mesh_plan.make_workspace(mesh_plan_executor)
             samples = []
             baseline_error = None
             for fraction, points, direct in zip(
@@ -211,7 +220,14 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
                         3,
                     )
                 )
-                mesh_plan.evaluate(points, dipoles, mesh, zero_mode_context=zero_mode)
+                mesh_plan.evaluate_into(
+                    points,
+                    dipoles,
+                    [mesh],
+                    mesh_plan_workspace,
+                    mesh_plan_executor,
+                    contexts=[zero_mode],
+                )
                 if baseline_error is None:
                     baseline_error = mesh - direct
                 samples.append(
