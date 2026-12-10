@@ -53,7 +53,9 @@ Built-in kernels
   ``binomial(l + 2, 2)`` components; tesseral sources have ``2*l + 1``
   components. The built-in Python factories support source orders from zero
   through the configured maximum (4 by default; set
-  ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake).
+  ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake). The maximum spatial
+  derivative order is controlled independently with
+  ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` in CMake.
   All representations return Cartesian fields with shape
   ``(3,) * (derivative_order + 1)``. Supply ``MultipoleZeroModeContext`` for
   multipole fields; its total dipole is ``charges @ positions`` for charge

@@ -348,6 +348,10 @@ built-in factories precompile ranks through the configured maximum, which is
 ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER``. Applications that need a higher rank
 can instantiate the C++ template directly. Include
 ``<libewald/kernels/multipole_conversion.hpp>`` for the conversion utilities.
+The built-in factories compile spatial derivative orders through 1 by default;
+set ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` to include higher orders. The C++
+templates themselves remain available for any explicitly instantiated
+derivative order.
 The compressed operators are evaluated directly; using these kernels does not
 expand every source into a ``3**M`` tensor inside the summation loops.
 

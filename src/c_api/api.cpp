@@ -91,9 +91,13 @@ ew_status kernel(unsigned       kind,
                     "Raw derivative convention applies only to multipoles");
             positive(alpha, p);
             if (kind == bridge::yukawa_kind) positive(kappa, p);
-            require(kind == bridge::coulomb_kind || kind == bridge::yukawa_kind ||
-                        (order <= bridge::maximum_builtin_multipole_order && derivative <= 1),
-                    "Unsupported multipole order");
+            if (kind != bridge::coulomb_kind && kind != bridge::yukawa_kind)
+            {
+                require(order <= bridge::maximum_builtin_multipole_order,
+                        "Unsupported multipole order");
+                require(derivative <= bridge::maximum_builtin_derivative_order,
+                        "Unsupported multipole derivative order");
+            }
             if (b == EW_OPENMP)
                 bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
 #ifdef LIBEWALD_C_API_CUDA

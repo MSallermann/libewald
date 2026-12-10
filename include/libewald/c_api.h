@@ -166,8 +166,8 @@ extern "C"
     void ew_kernel_destroy(ew_kernel* kernel);
     /** @brief Borrow precision, backend and tensor-shape metadata. */
     ew_status ew_kernel_get_info(const ew_kernel* kernel, ew_kernel_info* result);
-    /** @brief Built-in full Cartesian multipole field, with source order from
-     * zero through the configured built-in maximum and spatial order 0..1. */
+    /** @brief Built-in full Cartesian multipole field, with source and spatial
+     * derivative orders through their configured built-in maxima. */
     ew_status ew_cartesian_multipole_kernel_create(double         alpha,
                                                    unsigned       source_order,
                                                    unsigned       derivative_order,
@@ -176,8 +176,7 @@ extern "C"
                                                    unsigned       flags,
                                                    ew_kernel**    result);
     /** @brief Built-in packed symmetric Cartesian multipole field, with source
-     * order from zero through the configured built-in maximum and spatial order
-     * 0..1. */
+     * and spatial derivative orders through their configured built-in maxima. */
     ew_status ew_symmetric_multipole_kernel_create(double         alpha,
                                                    unsigned       source_order,
                                                    unsigned       derivative_order,
@@ -186,8 +185,8 @@ extern "C"
                                                    unsigned       flags,
                                                    ew_kernel**    result);
     /** @brief Built-in real tesseral multipole field with ``2*l+1`` source
-     * components, for source order from zero through the configured built-in
-     * maximum and spatial order 0..1. */
+     * components, for source and spatial derivative orders through their
+     * configured built-in maxima. */
     ew_status ew_tesseral_multipole_kernel_create(double         alpha,
                                                   unsigned       source_order,
                                                   unsigned       derivative_order,

@@ -16,11 +16,13 @@ ew_status cpu_symmetric_kernel(double         alpha,
                ? bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
                                            float,
                                            libewald::OpenMPExecutor,
-                                           bridge::maximum_builtin_multipole_order>(
+                                           bridge::maximum_builtin_multipole_order,
+                                           bridge::maximum_builtin_derivative_order>(
                      alpha, order, derivative, flags, out)
                : bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
                                            double,
                                            libewald::OpenMPExecutor,
-                                           bridge::maximum_builtin_multipole_order>(
+                                           bridge::maximum_builtin_multipole_order,
+                                           bridge::maximum_builtin_derivative_order>(
                      alpha, order, derivative, flags, out);
 }

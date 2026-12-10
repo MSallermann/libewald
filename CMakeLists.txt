@@ -8,6 +8,8 @@ option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
 option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
+option(LIBEWALD_BUILD_HIGH_RANK_TESTS
+    "Build the opt-in rank-3 and rank-4 multipole representation tests" OFF)
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 option(LIBEWALD_ENABLE_CUDA "Enable CUDA direct and particle-mesh Ewald evaluation" OFF)
@@ -15,6 +17,11 @@ set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
     "Maximum source rank compiled into the C and Python built-in multipole factories")
 if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER must be a nonnegative integer")
+endif()
+set(LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1 CACHE STRING
+    "Maximum spatial derivative order compiled into the C and Python built-in multipole factories")
+if(NOT LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER must be a nonnegative integer")
 endif()
 include(CTest)
 include(GNUInstallDirs)
@@ -98,7 +105,8 @@ set_target_properties(ewald_c PROPERTIES
     SOVERSION 0)
 target_link_libraries(ewald_c PRIVATE libewald::ewald)
 target_compile_definitions(ewald_c PRIVATE
-    LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER})
+    LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
+    LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
 target_include_directories(ewald_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -259,7 +267,8 @@ if(BUILD_TESTING)
     add_test(NAME libewald_c_api COMMAND test_c_api)
     add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
     target_compile_definitions(test_c_api PRIVATE
-        LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER})
+        LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
+        LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
     if(LIBEWALD_ENABLE_FFTW)
         target_compile_definitions(test_c_api PRIVATE LIBEWALD_HAS_FFTW=1)
     endif()
@@ -305,6 +314,13 @@ if(BUILD_TESTING)
     endif()
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
     add_test(NAME libewald_cpp COMMAND test_ewald)
+    if(LIBEWALD_BUILD_HIGH_RANK_TESTS)
+        add_executable(test_multipole_high_rank
+            tests/cpp/test_high_rank_multipole_representations.cpp)
+        target_link_libraries(test_multipole_high_rank
+            PRIVATE libewald::ewald Catch2::Catch2WithMain)
+        add_test(NAME libewald_cpp_high_rank COMMAND test_multipole_high_rank)
+    endif()
     if(LIBEWALD_ENABLE_CUDA)
         add_executable(test_cuda_c_api tests/cuda/test_c_api.cu)
         target_link_libraries(test_cuda_c_api PRIVATE libewald::c_api libewald::cuda)

@@ -21,8 +21,9 @@ Preparation and evaluation
    Coulomb potential, Yukawa potential, and the three built-in multipole
    representations through the configured maximum source order. The default
    maximum is 4; set ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake to change
-   it. All multipole factories support spatial derivative order 0–1, in float
-   or double precision.
+   it. The default maximum spatial derivative order is 1; set
+   ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` to compile additional derivative
+   orders. All supported orders are available in float or double precision.
    Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
    its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
    unsigned multipole derivatives. These factory flags require ABI version 3.

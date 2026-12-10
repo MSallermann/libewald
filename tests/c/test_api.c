@@ -7,6 +7,9 @@
 #ifndef LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER
 #define LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4
 #endif
+#ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
+#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1
+#endif
 #define CHECK(x)                                                                          \
     do                                                                                    \
     {                                                                                     \
@@ -120,7 +123,15 @@ int main(void)
         CHECK(info.source_rank == 1 &&
               info.source_shape[0] == (compressed_order + 1) * (compressed_order + 2) / 2);
     ew_kernel_destroy(compressed);
-    compressed = NULL;
+    ew_kernel*     derivative_kernel = NULL;
+    const unsigned derivative_order  = LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER;
+    OK(ew_cartesian_multipole_kernel_create(
+        .8, 0, derivative_order, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &derivative_kernel));
+    OK(ew_kernel_get_info(derivative_kernel, &info));
+    CHECK(info.source_rank == 0 && info.result_rank == derivative_order + 1);
+    ew_kernel_destroy(derivative_kernel);
+    derivative_kernel = NULL;
+    compressed        = NULL;
     OK(ew_tesseral_multipole_kernel_create(
         .8, compressed_order, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
     OK(ew_kernel_get_info(compressed, &info));
