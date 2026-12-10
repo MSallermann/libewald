@@ -181,6 +181,17 @@ sum_radial_derivative_pairings(const std::array<std::size_t, Rank>& indices,
 
 template <std::size_t Rank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE Real
+short_range_cartesian_component(const Tensor<Real, 3>&               displacement,
+                                const std::array<Real, Rank + 1>&    radial_derivatives,
+                                const std::array<std::size_t, Rank>& indices) noexcept
+{
+    std::array<bool, Rank> used{};
+    return sum_radial_derivative_pairings(
+        indices, displacement, radial_derivatives, used, 0, Real{1});
+}
+
+template <std::size_t Rank, std::floating_point Real>
+[[nodiscard]] LIBEWALD_HOST_DEVICE Real
 short_range_cartesian_component(Real                                 alpha,
                                 const Tensor<Real, 3>&               displacement,
                                 const std::array<std::size_t, Rank>& indices) noexcept
@@ -190,10 +201,8 @@ short_range_cartesian_component(Real                                 alpha,
         radius_squared += displacement(axis) * displacement(axis);
     assert(radius_squared > Real{0});
 
-    const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
-    std::array<bool, Rank> used{};
-    return sum_radial_derivative_pairings(
-        indices, displacement, radial_derivatives, used, 0, Real{1});
+    return short_range_cartesian_component<Rank>(
+        displacement, short_range_radial_derivatives<Rank>(alpha, radius_squared), indices);
 }
 
 template <std::size_t Rank, std::floating_point Real>
@@ -201,11 +210,14 @@ template <std::size_t Rank, std::floating_point Real>
     Real alpha, const Tensor<Real, 3>& displacement) noexcept
 {
     CartesianTensor<Rank, Real> result;
+    Real                        radius_squared = Real{0};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        radius_squared += displacement(axis) * displacement(axis);
+    assert(radius_squared > Real{0});
+    const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
     for (std::size_t component = 0; component < result.size; ++component)
-    {
         result.data()[component] = short_range_cartesian_component<Rank>(
-            alpha, displacement, cartesian_indices<Rank>(component));
-    }
+            displacement, radial_derivatives, cartesian_indices<Rank>(component));
     return result;
 }
 
