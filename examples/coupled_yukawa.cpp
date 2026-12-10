@@ -7,6 +7,9 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#ifdef LIBEWALD_HAS_FFTW
+#include <libewald/backends/fftw.hpp>
+#endif
 #include <libewald/ewald/strain.hpp>
 #include <vector>
 
