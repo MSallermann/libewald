@@ -320,6 +320,29 @@ LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
     return result;
 }
 
+/** @brief Evaluate one packed source component of a short-range operator. */
+template <std::size_t         FieldRank,
+          std::size_t         SourceRank,
+          std::floating_point Real,
+          class RadialDerivatives>
+LIBEWALD_HOST_DEVICE Real
+packed_short_range_component(const std::array<std::size_t, FieldRank>&  output_indices,
+                             const std::array<std::size_t, SourceRank>& source_indices,
+                             const Tensor<Real, 3>&                     displacement,
+                             const RadialDerivatives&                   radial_derivatives,
+                             Real                                       sign,
+                             std::size_t                                source_multiplicity)
+{
+    std::array<std::size_t, FieldRank + SourceRank> indices{};
+    for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
+    if constexpr (SourceRank > 0)
+        for (std::size_t i = 0; i < SourceRank; ++i) indices[FieldRank + i] = source_indices[i];
+    std::array<bool, FieldRank + SourceRank> used{};
+    const Real derivative = libewald::detail::sum_radial_derivative_pairings(
+        indices, displacement, radial_derivatives, used, 0, Real{1});
+    return sign * static_cast<Real>(source_multiplicity) * derivative;
+}
+
 /**
  * @brief Build a packed real-space operator without materializing Cartesian sources.
  *
@@ -349,16 +372,14 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alp
         for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
         {
             const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            std::array<std::size_t, FieldRank + SourceRank> indices{};
-            for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
-            if constexpr (SourceRank > 0)
-                for (std::size_t i = 0; i < SourceRank; ++i)
-                    indices[FieldRank + i] = source_indices[i];
-            std::array<bool, FieldRank + SourceRank> used{};
-            const Real derivative = libewald::detail::sum_radial_derivative_pairings(
-                indices, displacement, radial_derivatives, used, 0, Real{1});
             result.data()[output * symmetric_component_count<SourceRank> + packed] =
-                sign * static_cast<Real>(symmetric_multiplicity<SourceRank>(packed)) * derivative;
+                packed_short_range_component<FieldRank, SourceRank>(
+                    output_indices,
+                    source_indices,
+                    displacement,
+                    radial_derivatives,
+                    sign,
+                    symmetric_multiplicity<SourceRank>(packed));
         }
     }
     return result;
@@ -519,8 +540,43 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   a
                                                         Real                   sign)
     -> TesseralOperator<FieldRank, SourceRank, Real>
 {
-    return tesseral_from_packed_operator<FieldRank, SourceRank, Real>(
-        packed_short_range_operator<FieldRank, SourceRank>(alpha, displacement, sign));
+    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
+    Result                result{};
+    constexpr std::size_t basis_count  = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    constexpr auto        coefficients = tesseral_basis_coefficients<SourceRank, Real>();
+
+    Real radius_squared = Real{0};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        radius_squared += displacement(axis) * displacement(axis);
+    assert(radius_squared > Real{0});
+    const auto radial_derivatives =
+        libewald::detail::short_range_radial_derivatives<FieldRank + SourceRank>(alpha,
+                                                                                 radius_squared);
+
+    // Fuse packed-operator construction with the basis transform. The packed
+    // temporary used by the generic conversion is especially costly here,
+    // because this function is called for every real-space image pair.
+    for (std::size_t output = 0; output < libewald::detail::CartesianTensor<FieldRank, Real>::size;
+         ++output)
+    {
+        const auto output_indices = libewald::detail::cartesian_indices<FieldRank>(output);
+        auto*      output_data    = result.data() + output * basis_count;
+        for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
+        {
+            const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
+            const Real packed_value   = packed_short_range_component<FieldRank, SourceRank>(
+                output_indices,
+                source_indices,
+                displacement,
+                radial_derivatives,
+                sign,
+                symmetric_multiplicity<SourceRank>(packed));
+            const auto* basis_data = coefficients.data() + packed * basis_count;
+            for (std::size_t basis = 0; basis < basis_count; ++basis)
+                output_data[basis] += packed_value * basis_data[basis];
+        }
+    }
+    return result;
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
