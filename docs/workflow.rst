@@ -11,6 +11,10 @@ C++: prepare, then evaluate
 Use ``PreparedPlan`` with an ordered, runtime-sized kernel list. Pair each
 output with its boundary context in the same order:
 
+The smallest complete program is ``examples/prepared_plan.cpp``. It uses a
+direct Coulomb evaluation and is also registered as the
+``libewald_public_api`` CTest smoke test.
+
 .. code-block:: cpp
 
    #include <libewald/ewald/evaluation.hpp>

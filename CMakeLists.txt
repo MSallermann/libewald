@@ -215,6 +215,8 @@ if(LIBEWALD_BUILD_BENCHMARKS)
 endif()
 
 if(LIBEWALD_BUILD_EXAMPLES)
+    add_executable(example_prepared_plan examples/prepared_plan.cpp)
+    target_link_libraries(example_prepared_plan PRIVATE libewald::ewald)
     if(LIBEWALD_ENABLE_CUDA)
         add_executable(example_cuda_ewald examples/cuda_ewald.cu)
         target_link_libraries(example_cuda_ewald PRIVATE libewald::cuda)
@@ -235,6 +237,13 @@ if(LIBEWALD_BUILD_EXAMPLES)
     target_link_libraries(example_dipole_observables PRIVATE libewald::ewald)
     add_executable(example_coupled_yukawa examples/coupled_yukawa.cpp)
     target_link_libraries(example_coupled_yukawa PRIVATE libewald::ewald)
+endif()
+
+if(BUILD_TESTING AND NOT LIBEWALD_BUILD_EXAMPLES)
+    # Compile and run the canonical public C++ workflow even when examples are
+    # not otherwise requested. This is intentionally a small smoke test.
+    add_executable(example_prepared_plan examples/prepared_plan.cpp)
+    target_link_libraries(example_prepared_plan PRIVATE libewald::ewald)
 endif()
 
 if(LIBEWALD_BUILD_C_API AND (LIBEWALD_BUILD_EXAMPLES OR BUILD_TESTING))
@@ -283,6 +292,7 @@ if(NOT SKBUILD)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME libewald_public_api COMMAND example_prepared_plan)
     find_package(Catch2 3 CONFIG QUIET)
     if(NOT Catch2_FOUND)
         include(FetchContent)

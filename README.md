@@ -20,8 +20,8 @@ libraries, including their threaded variants. Configure with
 The optional [CUDA backend](docs/cuda.rst) supports direct and particle-mesh
 Ewald evaluation using cuFFT, with explicit device buffers and streams.
 
-Start with the [prepared evaluation guide](docs/workflow.rst) and the
-[charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
+Start with `examples/prepared_plan.cpp` and the [prepared evaluation guide](docs/workflow.rst),
+then see the [charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
 lists the information custom kernels provide and which calculations it enables.
 The [C interface](docs/c_api.rst) supports the same prepared workflow and
 compiled custom kernels; see [the C example](examples/prepared_fields.c).
