@@ -24,7 +24,9 @@ Start with `examples/prepared_plan.cpp` and the [prepared evaluation guide](docs
 then see the [charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
 lists the information custom kernels provide and which calculations it enables.
 The [C interface](docs/c_api.rst) supports the same prepared workflow and
-compiled custom kernels; see [the C example](examples/prepared_fields.c).
+compiled custom kernels; see [the minimal C example](examples/prepared_plan.c)
+and [the custom-kernel C example](examples/prepared_fields.c). The same minimal
+workflow is available in [Python](examples/prepared_plan.py).
 
 ## Build and test
 

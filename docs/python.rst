@@ -5,6 +5,28 @@ Python uses a thin pybind11 wrapper over :doc:`c_api`. Kernel dispatch,
 prepared data, neighbor lists and numerical workspaces live in the C library.
 There is one ``PreparedPlan`` for both direct and particle-mesh Ewald.
 
+The smallest complete program is ``examples/prepared_plan.py``:
+
+.. code-block:: python
+
+   import numpy as np
+   import libewald as ew
+
+   cell = np.eye(3) * 6.0
+   positions = np.array([[1.0, 1.0, 1.0], [3.0, 2.0, 2.0]])
+   charges = np.array([1.0, -1.0])
+   executor = ew.Executor(threads=2)
+   plan = ew.PreparedPlan(
+       cell, [ew.CoulombPotentialKernel(0.8)], 4.0, 5.0, executor
+   )
+   workspace = plan.make_workspace(executor)
+   potential = np.empty(2)
+   plan.evaluate_into(positions, charges, [potential], workspace, executor)
+
+The Python binding borrows these arrays for the call and synchronizes the
+selected executor before returning. ``contexts`` can be omitted for kernels
+with an empty zero-mode context, such as the Coulomb potential.
+
 Fields and spatial derivatives
 ------------------------------
 

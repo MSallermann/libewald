@@ -11,7 +11,10 @@ The C ABI is disabled by default. Configure
 build free of the type-erased factory layer and its built-in kernel
 instantiations.
 
-The complete executable example is ``examples/prepared_fields.c``. It evaluates
+The smallest executable example is ``examples/prepared_plan.c``. It evaluates a
+neutral scalar Coulomb system with one output field and mirrors
+``examples/prepared_plan.cpp``. ``examples/prepared_fields.c`` is the complete
+custom-kernel example: it evaluates
 a custom two-component Yukawa field, its spatial derivative, and its cell
 deformation derivative with one ordered kernel list. Its C++ factories live
 in ``examples/custom_kernel_c.cpp``.
