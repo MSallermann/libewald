@@ -42,7 +42,7 @@ if(LIBEWALD_ENABLE_CUDA)
     target_compile_features(ewald_cuda INTERFACE cuda_std_20)
     # std::array's constexpr indexing/storage API is shared with device code.
     target_compile_options(ewald_cuda INTERFACE
-        $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;--extended-lambda>)
+        $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;--extended-lambda;--diag-suppress=186>)
 endif()
 
 if(LIBEWALD_ENABLE_FFTW)
