@@ -6,10 +6,22 @@ is ``libewald_c``. A pure C CMake project can link ``libewald::c_api`` without
 enabling the C++ language. It uses the same prepared evaluator as C++; there is no
 second summation implementation.
 
+The C ABI is disabled by default. Configure
+``-DLIBEWALD_BUILD_C_API=ON`` when it is needed. This keeps the default C++
+build free of the type-erased factory layer and its built-in kernel
+instantiations.
+
 The complete executable example is ``examples/prepared_fields.c``. It evaluates
 a custom two-component Yukawa field, its spatial derivative, and its cell
 deformation derivative with one ordered kernel list. Its C++ factories live
 in ``examples/custom_kernel_c.cpp``.
+
+CUDA support in the C API is optional. Configure both
+``-DLIBEWALD_ENABLE_CUDA=ON`` and
+``-DLIBEWALD_ENABLE_CUDA_C_API=ON`` to compile the built-in CUDA factories.
+The second option has a substantial compile-time cost. If it is disabled, the
+C API remains available for CPU executors and reports ``EW_UNSUPPORTED`` for
+CUDA evaluation; the native C++ CUDA backend is unaffected.
 
 Preparation and evaluation
 --------------------------

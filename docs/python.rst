@@ -131,7 +131,11 @@ Device rows are not downloaded or scanned.
 CUDA
 ----
 
-Build the Python package with ``CMAKE_ARGS="-DLIBEWALD_ENABLE_CUDA=ON"``.
+Build the Python package with
+``CMAKE_ARGS="-DLIBEWALD_ENABLE_CUDA=ON -DLIBEWALD_ENABLE_CUDA_C_API=ON"``
+when Python CUDA evaluation is required. The second option compiles the
+built-in CUDA factories for the C/Python API and is separate because it adds a
+substantial compile-time cost.
 Select ``backend="cuda"`` on kernels and the neighbor-list owner, and use
 ``Executor("cuda", device=0, stream=stream.ptr)``. CUDA arrays must expose
 ``__cuda_array_interface__`` and either ``__dlpack_device__`` or ``device.id``;

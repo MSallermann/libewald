@@ -42,6 +42,14 @@ without a GPU; CTest reports them as **skipped** if no usable device or driver
 is present. CPU tests still run. CUDA is off by default and adds no dependency
 to CPU-only builds.
 
+The native C++ CUDA backend and the CUDA factories used by the C and Python
+APIs are separate build choices. The latter compile several built-in kernel
+instantiations and can substantially increase compile time. Enable them only
+when those APIs need CUDA by adding
+``-DLIBEWALD_ENABLE_CUDA_C_API=ON``. This option requires
+``-DLIBEWALD_ENABLE_CUDA=ON``; with it disabled, native C++ CUDA remains
+available while C and Python CUDA evaluation reports ``EW_UNSUPPORTED``.
+
 Consumers enable CUDA in their CMake project and link ``libewald::cuda``.
 Compile launch call sites as ``.cu`` files. The target supplies CUDA C++20,
 extended lambdas, and ``--expt-relaxed-constexpr`` for the shared ``std::array``

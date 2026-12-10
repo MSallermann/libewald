@@ -22,6 +22,7 @@ wheel.packages = ["python/libewald"]
 
 [tool.scikit-build.cmake.define]
 LIBEWALD_BUILD_PYTHON = "ON"
+LIBEWALD_BUILD_C_API = "ON"
 BUILD_TESTING = "OFF"
 BUILD_SHARED_LIBS = "OFF"
 

@@ -148,6 +148,12 @@ See :doc:`strain` for the prepared-plan workflow and field output conventions.
 .. doxygenclass:: libewald::StrainDerivativeKernel
    :members:
 
+Spatial derivative bundles
+--------------------------
+
+.. doxygenclass:: libewald::SpatialDerivativeBundle
+   :members:
+
 Kernel concept
 --------------
 

@@ -17,6 +17,7 @@
 #include <libewald/particle_mesh.hpp>
 #include <libewald/real_space.hpp>
 #include <libewald/reciprocal_space.hpp>
+#include <libewald/spatial_derivatives.hpp>
 #include <libewald/strain.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>

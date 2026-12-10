@@ -5,6 +5,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
     "${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}")
 
 option(LIBEWALD_BUILD_PYTHON "Build Python bindings" OFF)
+option(LIBEWALD_BUILD_C_API
+    "Build the C ABI shared library and its type-erased kernel factories" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
 option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
@@ -13,6 +15,20 @@ option(LIBEWALD_BUILD_HIGH_RANK_TESTS
 option(LIBEWALD_ENABLE_OPENMP "Enable the OpenMP execution backend" ON)
 option(LIBEWALD_ENABLE_FFTW "Enable the FFTW particle-mesh backend" ON)
 option(LIBEWALD_ENABLE_CUDA "Enable CUDA direct and particle-mesh Ewald evaluation" OFF)
+option(LIBEWALD_ENABLE_CUDA_C_API
+    "Compile the CUDA built-in kernels for the C and Python APIs (slow to compile)" OFF)
+if(LIBEWALD_BUILD_PYTHON AND NOT LIBEWALD_BUILD_C_API)
+    message(FATAL_ERROR
+        "LIBEWALD_BUILD_PYTHON requires LIBEWALD_BUILD_C_API=ON")
+endif()
+if(LIBEWALD_ENABLE_CUDA_C_API AND NOT LIBEWALD_BUILD_C_API)
+    message(FATAL_ERROR
+        "LIBEWALD_ENABLE_CUDA_C_API requires LIBEWALD_BUILD_C_API=ON")
+endif()
+if(LIBEWALD_ENABLE_CUDA_C_API AND NOT LIBEWALD_ENABLE_CUDA)
+    message(FATAL_ERROR
+        "LIBEWALD_ENABLE_CUDA_C_API requires LIBEWALD_ENABLE_CUDA=ON")
+endif()
 set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
     "Maximum source rank compiled into the C and Python built-in multipole factories")
 if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
@@ -88,38 +104,40 @@ if(LIBEWALD_ENABLE_OPENMP)
     endif()
 endif()
 
-# The C ABI uses the same prepared evaluator as C++ callers.
-add_library(ewald_c SHARED
-    src/c_api/api.cpp
-    src/c_api/cpu.cpp
-    src/c_api/cpu_kernel_cartesian.cpp
-    src/c_api/cpu_kernel_scalar.cpp
-    src/c_api/cpu_kernel_symmetric.cpp
-    src/c_api/cpu_kernel_tesseral.cpp
-)
-add_library(libewald::c_api ALIAS ewald_c)
-set_target_properties(ewald_c PROPERTIES
-    EXPORT_NAME c_api
-    POSITION_INDEPENDENT_CODE ON
-    VERSION ${PROJECT_VERSION}
-    SOVERSION 0)
-target_link_libraries(ewald_c PRIVATE libewald::ewald)
-target_compile_definitions(ewald_c PRIVATE
-    LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
-    LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
-target_include_directories(ewald_c PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-if(LIBEWALD_ENABLE_CUDA)
-    target_sources(ewald_c PRIVATE
-        src/c_api/cuda.cu
-        src/c_api/cuda_kernel_cartesian.cu
-        src/c_api/cuda_kernel_scalar.cu
-        src/c_api/cuda_kernel_symmetric.cu
-        src/c_api/cuda_kernel_tesseral.cu
+if(LIBEWALD_BUILD_C_API)
+    # The C ABI uses the same prepared evaluator as C++ callers.
+    add_library(ewald_c SHARED
+        src/c_api/api.cpp
+        src/c_api/cpu.cpp
+        src/c_api/cpu_kernel_cartesian.cpp
+        src/c_api/cpu_kernel_scalar.cpp
+        src/c_api/cpu_kernel_symmetric.cpp
+        src/c_api/cpu_kernel_tesseral.cpp
     )
-    target_compile_definitions(ewald_c PRIVATE LIBEWALD_C_API_CUDA=1)
-    target_link_libraries(ewald_c PRIVATE libewald::cuda)
+    add_library(libewald::c_api ALIAS ewald_c)
+    set_target_properties(ewald_c PROPERTIES
+        EXPORT_NAME c_api
+        POSITION_INDEPENDENT_CODE ON
+        VERSION ${PROJECT_VERSION}
+        SOVERSION 0)
+    target_link_libraries(ewald_c PRIVATE libewald::ewald)
+    target_compile_definitions(ewald_c PRIVATE
+        LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
+        LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
+    target_include_directories(ewald_c PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    if(LIBEWALD_ENABLE_CUDA_C_API)
+        target_sources(ewald_c PRIVATE
+            src/c_api/cuda.cu
+            src/c_api/cuda_kernel_cartesian.cu
+            src/c_api/cuda_kernel_scalar.cu
+            src/c_api/cuda_kernel_symmetric.cu
+            src/c_api/cuda_kernel_tesseral.cu
+        )
+        target_compile_definitions(ewald_c PRIVATE LIBEWALD_C_API_CUDA=1)
+        target_link_libraries(ewald_c PRIVATE libewald::cuda)
+    endif()
 endif()
 
 if(LIBEWALD_BUILD_DOCS)
@@ -203,13 +221,15 @@ if(LIBEWALD_BUILD_EXAMPLES)
         add_executable(example_cuda_particle_mesh examples/cuda_particle_mesh.cu)
         target_link_libraries(example_cuda_particle_mesh PRIVATE libewald::cuda)
     endif()
-    add_executable(example_dipole_observables_c examples/dipole_observables.c)
-    target_link_libraries(example_dipole_observables_c PRIVATE libewald::c_api)
-    if(UNIX)
-        target_link_libraries(example_dipole_observables_c PRIVATE m)
-    endif()
-    if(LIBEWALD_ENABLE_FFTW)
-        target_compile_definitions(example_dipole_observables_c PRIVATE LIBEWALD_HAS_FFTW=1)
+    if(LIBEWALD_BUILD_C_API)
+        add_executable(example_dipole_observables_c examples/dipole_observables.c)
+        target_link_libraries(example_dipole_observables_c PRIVATE libewald::c_api)
+        if(UNIX)
+            target_link_libraries(example_dipole_observables_c PRIVATE m)
+        endif()
+        if(LIBEWALD_ENABLE_FFTW)
+            target_compile_definitions(example_dipole_observables_c PRIVATE LIBEWALD_HAS_FFTW=1)
+        endif()
     endif()
     add_executable(example_dipole_observables examples/dipole_observables.cpp)
     target_link_libraries(example_dipole_observables PRIVATE libewald::ewald)
@@ -217,7 +237,7 @@ if(LIBEWALD_BUILD_EXAMPLES)
     target_link_libraries(example_coupled_yukawa PRIVATE libewald::ewald)
 endif()
 
-if(LIBEWALD_BUILD_EXAMPLES OR BUILD_TESTING)
+if(LIBEWALD_BUILD_C_API AND (LIBEWALD_BUILD_EXAMPLES OR BUILD_TESTING))
     # A separate shared module exercises the extension ABI and owns its kernel state.
     add_library(example_custom_kernel SHARED examples/custom_kernel_c.cpp)
     target_link_libraries(example_custom_kernel PRIVATE libewald::c_api libewald::ewald)
@@ -232,10 +252,16 @@ if(NOT SKBUILD)
     if(LIBEWALD_ENABLE_CUDA)
         install(TARGETS ewald_cuda EXPORT libewaldTargets)
     endif()
-    install(TARGETS ewald ewald_c EXPORT libewaldTargets
+    install(TARGETS ewald EXPORT libewaldTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    if(LIBEWALD_BUILD_C_API)
+        install(TARGETS ewald_c EXPORT libewaldTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
     install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(EXPORT libewaldTargets NAMESPACE libewald::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libewald)
@@ -259,18 +285,20 @@ if(BUILD_TESTING)
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(Catch2)
     endif()
-    add_executable(test_evaluation_allocations tests/cpp/test_evaluation_allocations.cpp)
-    target_link_libraries(test_evaluation_allocations PRIVATE libewald::c_api libewald::ewald)
-    add_test(NAME libewald_evaluation_allocations COMMAND test_evaluation_allocations)
-    add_executable(test_c_api tests/c/test_api.c)
-    target_link_libraries(test_c_api PRIVATE libewald::c_api)
-    add_test(NAME libewald_c_api COMMAND test_c_api)
-    add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
-    target_compile_definitions(test_c_api PRIVATE
-        LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
-        LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
-    if(LIBEWALD_ENABLE_FFTW)
-        target_compile_definitions(test_c_api PRIVATE LIBEWALD_HAS_FFTW=1)
+    if(LIBEWALD_BUILD_C_API)
+        add_executable(test_evaluation_allocations tests/cpp/test_evaluation_allocations.cpp)
+        target_link_libraries(test_evaluation_allocations PRIVATE libewald::c_api libewald::ewald)
+        add_test(NAME libewald_evaluation_allocations COMMAND test_evaluation_allocations)
+        add_executable(test_c_api tests/c/test_api.c)
+        target_link_libraries(test_c_api PRIVATE libewald::c_api)
+        add_test(NAME libewald_c_api COMMAND test_c_api)
+        add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
+        target_compile_definitions(test_c_api PRIVATE
+            LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
+            LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
+        if(LIBEWALD_ENABLE_FFTW)
+            target_compile_definitions(test_c_api PRIVATE LIBEWALD_HAS_FFTW=1)
+        endif()
     endif()
     add_executable(test_ewald
         tests/cpp/test_coulomb_kernel.cpp
@@ -321,11 +349,13 @@ if(BUILD_TESTING)
             PRIVATE libewald::ewald Catch2::Catch2WithMain)
         add_test(NAME libewald_cpp_high_rank COMMAND test_multipole_high_rank)
     endif()
-    if(LIBEWALD_ENABLE_CUDA)
+    if(LIBEWALD_ENABLE_CUDA_C_API)
         add_executable(test_cuda_c_api tests/cuda/test_c_api.cu)
         target_link_libraries(test_cuda_c_api PRIVATE libewald::c_api libewald::cuda)
         add_test(NAME libewald_cuda_c_api COMMAND test_cuda_c_api)
         set_tests_properties(libewald_cuda_c_api PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    if(LIBEWALD_ENABLE_CUDA)
         add_executable(test_cuda tests/cuda/test_real_space.cu)
         target_link_libraries(test_cuda PRIVATE libewald::cuda Catch2::Catch2)
         add_test(NAME libewald_cuda COMMAND test_cuda)

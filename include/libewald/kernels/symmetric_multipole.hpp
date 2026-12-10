@@ -49,7 +49,22 @@ class SymmetricMultipoleKernel
     static constexpr std::size_t multipole_order  = MultipoleOrder;
     static constexpr std::size_t derivative_order = DerivativeOrder;
 
+    /** @brief Kernel type for an additional spatial derivative order. */
+    template <std::size_t AdditionalOrder>
+    using spatial_derivative_kernel = SymmetricMultipoleKernel<MultipoleOrder,
+                                                               DerivativeOrder + AdditionalOrder,
+                                                               Convention,
+                                                               Real>;
+
     explicit SymmetricMultipoleKernel(Real alpha) noexcept : alpha_(alpha) { assert(alpha > 0); }
+
+    /** @brief Construct the kernel used for an additional spatial derivative. */
+    template <std::size_t AdditionalOrder>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE spatial_derivative_kernel<AdditionalOrder>
+                                       spatial_derivative() const noexcept
+    {
+        return spatial_derivative_kernel<AdditionalOrder>(alpha_);
+    }
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 

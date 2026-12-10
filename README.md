@@ -3,6 +3,10 @@
 C++20 library with C and Python interfaces for Ewald summation of long-range,
 tensor-valued functions using analytical kernels.
 
+The C and Python interfaces are optional. The default CMake build provides the
+typed C++ library; enable `-DLIBEWALD_BUILD_C_API=ON` for the C ABI. Python
+builds enable this option automatically.
+
 The C++ API supports `float` and `double`; see [scalar precision](docs/precision.rst).
 The CPU particle-mesh backend uses the single- and double-precision FFTW 3
 libraries, including their threaded variants. Configure with

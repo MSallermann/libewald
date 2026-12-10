@@ -379,12 +379,33 @@ class CartesianMultipoleKernel
     using zero_mode_context_type = MultipoleZeroModeContext<Real>;
 
     /**
+     * @brief Kernel type for an additional spatial derivative order.
+     *
+     * The derivative axes are appended to ``result_type``.  This alias is
+     * consumed by ``SpatialDerivativeBundle`` to evaluate several spatial
+     * derivatives from one reciprocal-space transform.
+     */
+    template <std::size_t AdditionalOrder>
+    using spatial_derivative_kernel = CartesianMultipoleKernel<MultipoleOrder,
+                                                               DerivativeOrder + AdditionalOrder,
+                                                               Convention,
+                                                               Real>;
+
+    /**
      * @brief Construct a Cartesian multipole kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      */
     explicit CartesianMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
     {
         assert(alpha > Real{0});
+    }
+
+    /** @brief Construct the kernel used for an additional spatial derivative. */
+    template <std::size_t AdditionalOrder>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE spatial_derivative_kernel<AdditionalOrder>
+                                       spatial_derivative() const noexcept
+    {
+        return spatial_derivative_kernel<AdditionalOrder>(alpha_);
     }
 
     /// @brief Return the Gaussian splitting parameter.
