@@ -77,14 +77,29 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
     if (!mesh)
     {
         const EwaldCutoffs<Real> cutoffs{Real{3.25}, Real{2.25}};
-        EwaldPlan                plan(cell, kernel, cutoffs, executor);
-        EwaldWorkspace<Kernel>   workspace(plan.reciprocal_vectors().size(), executor);
-        evaluate_into(
-            plan, positions, sources, field.view(), context, workspace, neighbors, executor);
+        using Interpolation = DynamicBSplineInterpolation<Real>;
+        using FieldKernel   = libewald::FieldKernel<Real, OpenMPExecutor, Interpolation>;
+        const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+        PreparedPlan                   plan(cell, cutoffs, kernels, executor);
+        auto                           workspace = plan.make_workspace(executor);
+        const EvaluationNeighbors      evaluation_neighbors{neighbors.view()};
+        const std::array               field_outputs{FieldOutput<Real>{field.view(), context}};
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           field_outputs,
+                           workspace,
+                           evaluation_neighbors,
+                           executor);
         // Reuse storage and rebuild cached geometry without changing precision.
         plan.update_cell(cell, executor);
-        evaluate_into(
-            plan, positions, sources, single.view(), context, workspace, neighbors, executor);
+        workspace = plan.make_workspace(executor);
+        const std::array single_outputs{FieldOutput<Real>{single.view(), context}};
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           single_outputs,
+                           workspace,
+                           evaluation_neighbors,
+                           executor);
     }
 #ifdef LIBEWALD_HAS_FFTW
     else
@@ -99,12 +114,13 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
                                plan_kernels{kernel};
         libewald::PreparedPlan plan(
             cell, parameters, plan_kernels, Backend(2), Interpolation{}, executor);
-        auto workspace = plan.make_workspace(executor);
+        auto                      workspace = plan.make_workspace(executor);
+        const EvaluationNeighbors evaluation_neighbors{neighbors.view()};
         plan.evaluate_into(positions.view(),
                            sources.view(),
                            std::array{libewald::FieldOutput<Real>{field.view(), context}},
                            workspace,
-                           neighbors.view(),
+                           evaluation_neighbors,
                            executor);
         plan.update_cell(cell, executor);
         workspace = plan.make_workspace(executor);
@@ -112,19 +128,17 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
                            sources.view(),
                            std::array{libewald::FieldOutput<Real>{field.view(), context}},
                            workspace,
-                           neighbors.view(),
+                           evaluation_neighbors,
                            executor);
-        ParticleMeshPlan single_plan(
-            cell, kernel, parameters, Backend(2), Interpolation{}, executor);
-        ParticleMeshWorkspace single_workspace(single_plan, executor);
-        evaluate_into(single_plan,
-                      positions,
-                      sources,
-                      single.view(),
-                      context,
-                      single_workspace,
-                      neighbors,
-                      executor);
+        plan.update_cell(cell, executor);
+        workspace = plan.make_workspace(executor);
+        const std::array single_outputs{FieldOutput<Real>{single.view(), context}};
+        plan.evaluate_into(positions.view(),
+                           sources.view(),
+                           single_outputs,
+                           workspace,
+                           evaluation_neighbors,
+                           executor);
     }
 #endif
     std::vector<double> values;

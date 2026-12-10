@@ -1,9 +1,25 @@
 #pragma once
-#include <libewald/ewald/direct.hpp>
-// Test fixtures create fresh plans to check prepared evaluations against a rebuild.
+
+// Test fixtures use the same runtime-sized prepared workflow as library users.
+// Keeping this helper here avoids reintroducing a typed plan just to construct
+// an independent reference evaluation.
+#include <array>
+#include <libewald/ewald/evaluation.hpp>
+#include <type_traits>
+
 namespace test_support
 {
 using namespace libewald;
+
+template <class Field>
+auto as_field_view(const Field& field)
+{
+    if constexpr (requires { field.view(); })
+        return FieldView<const std::remove_const_t<typename Field::value_type>>(field.view());
+    else
+        return FieldView<const std::remove_const_t<typename Field::value_type>>(field);
+}
+
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField>
@@ -17,99 +33,61 @@ template <detail::EwaldSummationKernel Kernel,
                           const typename Kernel::zero_mode_context_type& zero_mode_context)
     -> detail::field_for_tensor_t<typename Kernel::result_type>
 {
-    const OpenMPExecutor   executor;
-    const EwaldPlan        plan(cell, kernel, cutoffs, executor);
-    EwaldWorkspace<Kernel> workspace(plan.reciprocal_vectors().size(), executor);
+    using Real          = detail::kernel_scalar_t<Kernel>;
+    using Executor      = OpenMPExecutor;
+    using Interpolation = DynamicBSplineInterpolation<Real>;
+    const Executor                                          executor;
+    std::vector<FieldKernel<Real, Executor, Interpolation>> kernels{
+        FieldKernel<Real, Executor, Interpolation>(kernel)};
+    PreparedPlan<Real, Executor, NoFft, Interpolation> plan(cell, cutoffs, kernels, executor);
+    auto                                               workspace = plan.make_workspace(executor);
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
-    const AllPairsNeighborList                               neighbors(positions.size());
-    evaluate_into(plan,
-                  positions,
-                  sources,
-                  results.view(),
-                  zero_mode_context,
-                  workspace,
-                  neighbors,
-                  executor);
+    const EvaluationNeighbors neighbors{AllPairsNeighborList(positions.size())};
+    const std::array          outputs{FieldOutput<Real>{results.view(), zero_mode_context}};
+    plan.evaluate_into(
+        as_field_view(positions), as_field_view(sources), outputs, workspace, neighbors, executor);
     return results;
 }
 
-}  // namespace test_support
-
 #ifdef LIBEWALD_HAS_FFTW
-#include <libewald/ewald/particle_mesh.hpp>
-namespace test_support
-{
-// clang-format off
 template <detail::EwaldSummationKernel Kernel,
           detail::TensorFieldArgument  PositionField,
           detail::TensorFieldArgument  SourceField,
-          FftBackend                FftBackend,
-          MeshInterpolation             Interpolation = CubicBSplineMeshInterpolation<>>
-    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
+          class Backend,
+          MeshInterpolation Interpolation = CubicBSplineMeshInterpolation<>>
+    requires(FftBackendFor<Backend, OpenMPExecutor> &&
+             detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
              detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto mesh(
-    const PeriodicCell<>&                            cell,
-    const Kernel&                                  kernel,
-    const PositionField&                           positions,
-    const SourceField&                             sources,
-    EwaldCutoffs<>                                   cutoffs,
-    GridShape                                      grid,
-    const typename Kernel::zero_mode_context_type& zero_mode_context,
-    FftBackend                                     fft_backend,
-    Interpolation                                  interpolation = {})
+[[nodiscard]] auto mesh(const PeriodicCell<>&                          cell,
+                        const Kernel&                                  kernel,
+                        const PositionField&                           positions,
+                        const SourceField&                             sources,
+                        EwaldCutoffs<>                                 cutoffs,
+                        GridShape                                      grid,
+                        const typename Kernel::zero_mode_context_type& zero_mode_context,
+                        Backend                                        fft_backend,
+                        Interpolation                                  interpolation = {})
     -> detail::field_for_tensor_t<typename Kernel::result_type>
-// clang-format on
 {
-    detail::validate_cutoff(cutoffs.real_space);
-    const OpenMPExecutor executor;
-
-    const ParticleMeshPlan plan(cell,
-                                kernel,
-                                ParticleMeshParameters<>{
-                                    .grid                    = grid,
-                                    .reciprocal_space_cutoff = cutoffs.reciprocal_space,
-                                    .real_space_cutoff       = cutoffs.real_space,
-                                },
-                                std::move(fft_backend),
-                                std::move(interpolation),
-                                executor);
-
-    ParticleMeshWorkspace workspace(plan, executor);
-
+    using Real     = detail::kernel_scalar_t<Kernel>;
+    using Executor = OpenMPExecutor;
+    const Executor executor;
+    using I = std::remove_cvref_t<Interpolation>;
+    std::vector<FieldKernel<Real, Executor, I>> kernels{FieldKernel<Real, Executor, I>(kernel)};
+    PreparedPlan<Real, Executor, Backend, I>    plan(
+        cell,
+        ParticleMeshParameters<Real>{grid, cutoffs.reciprocal_space, cutoffs.real_space},
+        kernels,
+        std::move(fft_backend),
+        std::move(interpolation),
+        executor);
+    auto workspace = plan.make_workspace(executor);
     detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
-    const AllPairsNeighborList                               neighbors(positions.size());
-    evaluate_into(plan,
-                  positions,
-                  sources,
-                  results.view(),
-                  zero_mode_context,
-                  workspace,
-                  neighbors,
-                  executor);
+    const EvaluationNeighbors neighbors{AllPairsNeighborList(positions.size())};
+    const std::array          outputs{FieldOutput<Real>{results.view(), zero_mode_context}};
+    plan.evaluate_into(
+        as_field_view(positions), as_field_view(sources), outputs, workspace, neighbors, executor);
     return results;
 }
-
-// clang-format off
-template <detail::ReciprocalSpaceSummationKernel Kernel,
-          FftBackend                         FftBackend,
-          MeshInterpolation                      Interpolation,
-          detail::TensorFieldArgument            PositionField,
-          detail::TensorFieldArgument            SourceField>
-    requires(detail::field_matches_tensor<PositionField, typename Kernel::coordinate_type>() &&
-             detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-[[nodiscard]] auto mesh_reciprocal(
-    const ParticleMeshPlan<Kernel, FftBackend, Interpolation>& plan,
-    const PositionField&                                      positions,
-    const SourceField&                                        sources)
-    -> detail::field_for_tensor_t<typename Kernel::result_type>
-// clang-format on
-{
-    detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
-    ParticleMeshWorkspace workspace(plan, libewald::OpenMPExecutor{1});
-    particle_mesh_reciprocal_sum_into(
-        plan, positions, sources, results.view(), workspace, OpenMPExecutor{1});
-    return results;
-}
-
-}  // namespace test_support
 #endif
+}  // namespace test_support

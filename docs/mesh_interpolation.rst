@@ -68,18 +68,15 @@ work as :math:`\mathtt{Order}^3`.
 Selecting a policy
 ------------------
 
-The interpolation policy precedes the executor in the ``ParticleMeshPlan``
-constructor. Select trilinear interpolation explicitly:
+The interpolation policy is supplied to the ``PreparedPlan`` PME constructor.
+Select trilinear interpolation explicitly:
 
 .. code-block:: cpp
 
-   libewald::ParticleMeshPlan plan{
-       cell,
-       kernel,
-       parameters,
-       libewald::FftwBackend<>{},
-       libewald::TrilinearMeshInterpolation<>{}, executor,
-   };
+   std::vector<libewald::FieldKernel<>> kernels{kernel};
+   libewald::PreparedPlan plan(
+       cell, parameters, kernels, libewald::FftwBackend<>{},
+       libewald::TrilinearMeshInterpolation<>{}, executor);
 
 A higher-order policy can replace it without changing the FFT adapter or
 kernel. Its ``fourier_window`` must describe one application of its real-space
@@ -89,10 +86,7 @@ For example, select cubic B-spline interpolation with:
 
 .. code-block:: cpp
 
-   libewald::ParticleMeshPlan plan{
-       cell,
-       kernel,
-       parameters,
-       libewald::FftwBackend<>{},
-       libewald::CubicBSplineMeshInterpolation<>{}, executor,
-   };
+   std::vector<libewald::FieldKernel<>> kernels{kernel};
+   libewald::PreparedPlan plan(
+       cell, parameters, kernels, libewald::FftwBackend<>{},
+       libewald::CubicBSplineMeshInterpolation<>{}, executor);

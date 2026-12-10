@@ -18,8 +18,8 @@ two indices. The definition has no minus sign or energy factor of one half.
 Prepared plans
 --------------
 
-The adapter satisfies ``EwaldKernel``. Use the usual ``EwaldPlan`` or
-``ParticleMeshPlan`` with it and call ``evaluate_into``. For a vector field,
+The adapter satisfies ``EwaldKernel``. Use the usual ``PreparedPlan`` or
+``PreparedPlan`` with it and call ``evaluate_into``. For a vector field,
 the output is ``TensorField<double, 3, 3, 3>`` with indexing
 ``response(i, component, a, b)``. A scalar potential has output shape
 ``(N, 3, 3)``. Arbitrary tensor fields retain their original axes and append
@@ -29,7 +29,7 @@ To compute a vector field and its response together with a shared source FFT:
 
 .. code-block:: cpp
 
-   #include <libewald/ewald/particle_mesh.hpp>
+   #include <libewald/ewald/evaluation.hpp>
    #include <libewald/ewald/strain.hpp>
 
    const auto derivative = libewald::StrainDerivativeKernel{kernel};

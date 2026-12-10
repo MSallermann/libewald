@@ -1,9 +1,10 @@
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <libewald/core/execution.hpp>
 #include <libewald/core/neighbor_list.hpp>
-#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <vector>
 
@@ -17,7 +18,6 @@ libewald::PeriodicCell<> cubic_cell(double side_length)
     lattice(2, 2) = side_length;
     return libewald::PeriodicCell<>(lattice);
 }
-
 }  // namespace
 
 TEST_CASE("Common executor loops accept single-index callbacks", "[execution]")
@@ -62,19 +62,18 @@ TEST_CASE("Executors visit every loop index exactly once", "[execution]")
     }
 }
 
-TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors", "[execution]")
+TEST_CASE("Prepared Ewald evaluation agrees between executor counts", "[execution]")
 {
     const auto                               cell = cubic_cell(4.0);
     const libewald::CoulombPotentialKernel<> kernel(0.8);
-    const libewald::OpenMPExecutor           parallel(2);
-    const libewald::EwaldPlan                plan(cell,
-                                                  kernel,
-                                                  libewald::EwaldCutoffs<>{
-                                                      .real_space       = 5.0,
-                                                      .reciprocal_space = 6.0,
-                                                  },
-                                                  parallel);
-    const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
+    using Interpolation = libewald::DynamicBSplineInterpolation<double>;
+    using FieldKernel   = libewald::FieldKernel<double, libewald::OpenMPExecutor, Interpolation>;
+    const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+    const libewald::EwaldCutoffs<> cutoffs{5.0, 6.0};
+    const libewald::OpenMPExecutor serial(1), parallel(2);
+    const libewald::PreparedPlan   serial_plan(cell, cutoffs, kernels, serial);
+    const libewald::PreparedPlan   parallel_plan(cell, cutoffs, kernels, parallel);
+    const libewald::CoulombPotentialKernel<>::zero_mode_context_type context;
 
     libewald::TensorField<double, 3> positions(3);
     positions(0, 0) = 0.2;
@@ -87,53 +86,36 @@ TEST_CASE("Prepared Ewald evaluation agrees between serial and OpenMP executors"
     charges(0) = 1.0;
     charges(1) = -0.4;
     charges(2) = -0.6;
-    const libewald::AllPairsNeighborList all_pairs(positions.size());
+    const libewald::EvaluationNeighbors neighbors{libewald::AllPairsNeighborList(positions.size())};
 
-    const libewald::SerialExecutor serial;
-    const libewald::EwaldPlan      serial_plan(
-        cell,
-        kernel,
-        libewald::EwaldCutoffs<>{plan.real_space_cutoff(), plan.reciprocal_space_cutoff()},
-        serial);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>, libewald::SerialExecutor>
-                                  serial_workspace(plan.reciprocal_vectors().size(), serial);
-    libewald::TensorField<double> serial_result(positions.size());
-    libewald::evaluate_into(serial_plan,
-                            positions,
-                            charges,
-                            serial_result.view(),
-                            zero_mode_context,
-                            serial_workspace,
-                            all_pairs,
-                            serial);
-
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> parallel_workspace(
-        plan.reciprocal_vectors().size(), parallel);
-    libewald::TensorField<double> parallel_result(positions.size());
-    libewald::evaluate_into(plan,
-                            positions,
-                            charges,
-                            parallel_result.view(),
-                            zero_mode_context,
-                            parallel_workspace,
-                            all_pairs,
-                            parallel);
+    auto                          serial_workspace   = serial_plan.make_workspace(serial);
+    auto                          parallel_workspace = parallel_plan.make_workspace(parallel);
+    libewald::TensorField<double> serial_result(positions.size()),
+        parallel_result(positions.size());
+    const std::array serial_outputs{libewald::FieldOutput<double>{serial_result.view(), context}};
+    const std::array parallel_outputs{
+        libewald::FieldOutput<double>{parallel_result.view(), context}};
+    serial_plan.evaluate_into(
+        positions.view(), charges.view(), serial_outputs, serial_workspace, neighbors, serial);
+    parallel_plan.evaluate_into(positions.view(),
+                                charges.view(),
+                                parallel_outputs,
+                                parallel_workspace,
+                                neighbors,
+                                parallel);
 
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
-    {
         REQUIRE(parallel_result(particle) ==
                 Catch::Approx(serial_result(particle)).epsilon(2.0e-13));
-    }
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> small_workspace(0, parallel);
-    REQUIRE_THROWS_AS(libewald::evaluate_into(plan,
-                                              positions,
-                                              charges,
-                                              parallel_result.view(),
-                                              zero_mode_context,
-                                              small_workspace,
-                                              all_pairs,
-                                              parallel),
+    // A workspace is tied to its prepared plan and cannot be mixed with one
+    // prepared from the same kernel at a different executor configuration.
+    REQUIRE_THROWS_AS(serial_plan.evaluate_into(positions.view(),
+                                                charges.view(),
+                                                parallel_outputs,
+                                                parallel_workspace,
+                                                neighbors,
+                                                serial),
                       std::invalid_argument);
 }
 

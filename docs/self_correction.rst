@@ -32,7 +32,7 @@ address device-accessible memory. ``kernel.self()`` runs once on the host; its
 operator is captured by the device task, which contracts against each source.
 Evaluation overwrites the output and queues CUDA work without waiting.
 
-The complete ``EwaldPlan`` applies this correction automatically, fused with
+The complete ``PreparedPlan`` applies this correction automatically, fused with
 the zero-mode contribution in one particle loop. Standalone evaluation is for
 inspecting or assembling individual contributions; do not apply it again to a
 complete result.

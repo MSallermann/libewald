@@ -1,7 +1,9 @@
+#include <array>
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
-#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <vector>
 
 int main()
 {
@@ -25,13 +27,12 @@ int main()
 
         const libewald::CudaExecutor       executor(0);
         const libewald::PeriodicCell<Real> cell(lattice);
-        libewald::EwaldPlan                plan(
-            cell,
-            Kernel(Real{0.7}),
-            libewald::EwaldCutoffs<Real>{.real_space = Real{5}, .reciprocal_space = Real{6}},
-            executor);
-        libewald::EwaldWorkspace<Kernel, libewald::CudaExecutor> workspace(
-            plan.reciprocal_vectors().size(), executor);
+        using Interpolation = libewald::DynamicBSplineInterpolation<Real>;
+        using FieldKernel   = libewald::FieldKernel<Real, libewald::CudaExecutor, Interpolation>;
+        const std::vector<FieldKernel> kernels{FieldKernel(Kernel(Real{0.7}))};
+        libewald::PreparedPlan         plan(
+            cell, libewald::EwaldCutoffs<Real>{Real{5}, Real{6}}, kernels, executor);
+        auto workspace = plan.make_workspace(executor);
         // Boundary information is host data supplied explicitly by the caller.
         // A finite exterior permittivity also exercises the uniform boundary field.
         Kernel::zero_mode_context_type context;
@@ -53,14 +54,14 @@ int main()
 
         // Reuse the plan and buffers for subsequent steps. This call only enqueues
         // device work. The download is also queued; synchronize before reading on the host.
-        libewald::evaluate_into(plan,
-                                positions_view,
-                                dipoles_view,
-                                field_view,
-                                context,
-                                workspace,
-                                neighbors.view(),
-                                executor);
+        const libewald::EvaluationNeighbors evaluation_neighbors{neighbors.view()};
+        const std::array outputs{libewald::FieldOutput<Real>{field_view, context}};
+        plan.evaluate_into(libewald::FieldView<const Real>(positions_view),
+                           libewald::FieldView<const Real>(dipoles_view),
+                           outputs,
+                           workspace,
+                           evaluation_neighbors,
+                           executor);
         device_field.download_async({field.data(), 6}, executor);
         executor.synchronize();
         for (std::size_t particle = 0; particle < field.size(); ++particle)
@@ -73,3 +74,4 @@ int main()
         return 1;
     }
 }
+#include <vector>

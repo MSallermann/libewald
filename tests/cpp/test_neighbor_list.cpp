@@ -2,7 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/core/neighbor_list.hpp>
-#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/summation/real_space.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <numbers>
@@ -128,41 +128,26 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
 
     libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, cutoffs.real_space, 0.5, libewald::OpenMPExecutor{2});
-    const libewald::SerialExecutor executor;
-    libewald::EwaldPlan            plan(cell, kernel, cutoffs, executor);
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>, libewald::SerialExecutor>
-        workspace(plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
-    libewald::TensorField<double>                                    filtered(2);
-    libewald::TensorField<double>                                    direct(2);
+    using Interpolation = libewald::DynamicBSplineInterpolation<double>;
+    using FieldKernel   = libewald::FieldKernel<double, libewald::OpenMPExecutor, Interpolation>;
+    const libewald::OpenMPExecutor executor(1);
+    const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+    const libewald::PreparedPlan   plan(cell, cutoffs, kernels, executor);
+    auto                           workspace = plan.make_workspace(executor);
+    libewald::TensorField<double>  filtered(2), direct(2);
     const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode_context;
     const libewald::AllPairsNeighborList                             all_pairs(positions.size());
 
-    libewald::evaluate_into(plan,
-                            positions,
-                            charges,
-                            filtered.view(),
-                            zero_mode_context,
-                            workspace,
-                            neighbors,
-                            libewald::SerialExecutor{});
-    libewald::evaluate_into(plan,
-                            positions,
-                            charges,
-                            direct.view(),
-                            zero_mode_context,
-                            workspace,
-                            all_pairs,
-                            libewald::SerialExecutor{});
+    const std::array filtered_output{
+        libewald::FieldOutput<double>{filtered.view(), zero_mode_context}};
+    const std::array direct_output{libewald::FieldOutput<double>{direct.view(), zero_mode_context}};
+    const libewald::EvaluationNeighbors filtered_neighbors{neighbors.view()};
+    const libewald::EvaluationNeighbors all_neighbors{all_pairs};
+    plan.evaluate_into(
+        positions.view(), charges.view(), filtered_output, workspace, filtered_neighbors, executor);
+    plan.evaluate_into(
+        positions.view(), charges.view(), direct_output, workspace, all_neighbors, executor);
 
     REQUIRE(filtered(0) == Catch::Approx(direct(0)));
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
-}
-
-#include "../common/neighbor_workflow.hpp"
-
-TEST_CASE("Prepared real-space workflow uses the selected host executor", "[neighbor_list]")
-{
-    neighbor_tests::check_workflow<float>(libewald::OpenMPExecutor{2});
-    neighbor_tests::check_workflow<double>(libewald::OpenMPExecutor{2});
-    neighbor_tests::check_workflow<double>(libewald::SerialExecutor{});
 }

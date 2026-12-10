@@ -83,14 +83,16 @@ struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
  * Sources and zero-mode context retain their base types. The adapter owns a
  * copy of the kernel and applies its contraction to each strain operator.
  *
- * Use EwaldPlan or ParticleMeshPlan and evaluate_into as for any other kernel.
+ * Wrap the adapter in a FieldKernel and pass it to PreparedPlan, just like any
+ * other output field.
  * A PreparedPlan containing both kernel and StrainDerivativeKernel{kernel}
  * shares source assignment and forward FFTs and batches the inverse transforms.
  * Workspaces are prepared once; evaluation adds no dynamic allocation.
  *
  * @code{.cpp}
  * const auto derivative = libewald::StrainDerivativeKernel{kernel};
- * libewald::EwaldPlan plan(cell, derivative, cutoffs, executor);
+ * std::vector<libewald::FieldKernel<>> kernels{derivative};
+ * libewald::PreparedPlan plan(cell, cutoffs, kernels, executor);
  * // result(i, ..., a, b) = d field(i, ...) / d epsilon_ab
  * @endcode
  */

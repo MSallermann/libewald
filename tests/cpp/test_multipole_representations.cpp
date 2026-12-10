@@ -11,7 +11,8 @@
 
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
-#include <libewald/ewald/particle_mesh.hpp>
+
+#include "evaluate_reference.hpp"
 #endif
 
 namespace
@@ -63,34 +64,34 @@ TEST_CASE("Compressed multipole representations agree through PME", "[multipole]
     const libewald::PeriodicCell<double>     cell(lattice);
     constexpr libewald::EwaldCutoffs<double> cutoffs{.real_space = 2.0, .reciprocal_space = 2.01};
     constexpr libewald::GridShape            grid{.x = 8, .y = 8, .z = 8};
-    const libewald::AllPairsNeighborList     neighbors(positions.size());
 
-    const auto evaluate = [&](const auto& kernel, const auto& sources)
-    {
-        const libewald::OpenMPExecutor   executor(1);
-        const libewald::ParticleMeshPlan plan(
-            cell,
-            kernel,
-            libewald::ParticleMeshParameters<double>{
-                .grid                    = grid,
-                .reciprocal_space_cutoff = cutoffs.reciprocal_space,
-                .real_space_cutoff       = cutoffs.real_space},
-            libewald::FftwBackend<>{1},
-            libewald::CubicBSplineMeshInterpolation<>{},
-            executor);
-        libewald::ParticleMeshWorkspace workspace(plan, executor);
-        libewald::detail::field_for_tensor_t<
-            typename std::remove_cvref_t<decltype(kernel)>::result_type>
-            result(positions.size());
-        typename std::remove_cvref_t<decltype(kernel)>::zero_mode_context_type context;
-        libewald::evaluate_into(
-            plan, positions, sources, result.view(), context, workspace, neighbors, executor);
-        return result;
-    };
-
-    const auto cartesian = evaluate(Cartesian(0.7), cartesian_sources);
-    const auto symmetric = evaluate(Symmetric(0.7), symmetric_sources);
-    const auto tesseral  = evaluate(Tesseral(0.7), tesseral_sources);
+    typename Cartesian::zero_mode_context_type cartesian_context;
+    typename Symmetric::zero_mode_context_type symmetric_context;
+    typename Tesseral::zero_mode_context_type  tesseral_context;
+    const auto cartesian = test_support::mesh(cell,
+                                              Cartesian(0.7),
+                                              positions,
+                                              cartesian_sources,
+                                              cutoffs,
+                                              grid,
+                                              cartesian_context,
+                                              libewald::FftwBackend<>{1});
+    const auto symmetric = test_support::mesh(cell,
+                                              Symmetric(0.7),
+                                              positions,
+                                              symmetric_sources,
+                                              cutoffs,
+                                              grid,
+                                              symmetric_context,
+                                              libewald::FftwBackend<>{1});
+    const auto tesseral  = test_support::mesh(cell,
+                                              Tesseral(0.7),
+                                              positions,
+                                              tesseral_sources,
+                                              cutoffs,
+                                              grid,
+                                              tesseral_context,
+                                              libewald::FftwBackend<>{1});
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
         for (std::size_t component = 0; component < 3; ++component)
         {

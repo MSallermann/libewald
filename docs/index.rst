@@ -14,7 +14,6 @@ long-range, tensor-valued functions using analytical kernels.
    cuda
    ewald_sum
    field_convergence
-   particle_mesh_convergence
    performance
    python
    tensors

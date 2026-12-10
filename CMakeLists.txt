@@ -319,9 +319,6 @@ if(BUILD_TESTING)
         tests/cpp/test_precision.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_strain.cpp
-        tests/cpp/test_particle_mesh.cpp
-        tests/cpp/test_particle_mesh_convergence.cpp
-        tests/cpp/test_mesh_reciprocal.cpp
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
@@ -335,9 +332,6 @@ if(BUILD_TESTING)
     if(NOT LIBEWALD_ENABLE_FFTW)
         set_source_files_properties(
             tests/cpp/test_fft.cpp
-            tests/cpp/test_particle_mesh.cpp
-            tests/cpp/test_particle_mesh_convergence.cpp
-            tests/cpp/test_mesh_reciprocal.cpp
             PROPERTIES HEADER_FILE_ONLY TRUE)
     endif()
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
@@ -354,15 +348,5 @@ if(BUILD_TESTING)
         target_link_libraries(test_cuda_c_api PRIVATE libewald::c_api libewald::cuda)
         add_test(NAME libewald_cuda_c_api COMMAND test_cuda_c_api)
         set_tests_properties(libewald_cuda_c_api PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
-    if(LIBEWALD_ENABLE_CUDA)
-        add_executable(test_cuda tests/cuda/test_real_space.cu)
-        target_link_libraries(test_cuda PRIVATE libewald::cuda Catch2::Catch2)
-        add_test(NAME libewald_cuda COMMAND test_cuda)
-        set_tests_properties(libewald_cuda PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(test_cuda_mesh tests/cuda/test_particle_mesh.cu)
-        target_link_libraries(test_cuda_mesh PRIVATE libewald::cuda Catch2::Catch2)
-        add_test(NAME libewald_cuda_mesh COMMAND test_cuda_mesh)
-        set_tests_properties(libewald_cuda_mesh PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()

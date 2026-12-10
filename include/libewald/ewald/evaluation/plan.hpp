@@ -2,7 +2,10 @@
 /** @file ewald/evaluation/plan.hpp
  * @brief Runtime-sized field evaluation with shared reciprocal work.
  */
+#include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/detail/evaluation/kernel.hpp>
+#include <libewald/ewald/evaluation/config.hpp>
+#include <libewald/ewald/mesh/parameters.hpp>
 #include <limits>
 
 namespace libewald

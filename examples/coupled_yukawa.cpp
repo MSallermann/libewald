@@ -3,10 +3,12 @@
  * @brief Custom tensor kernel: fields, spatial/source/cell derivatives, and energy postprocessing.
  */
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <libewald/ewald.hpp>
+#include <vector>
 
 #include "coupled_yukawa.hpp"
 
@@ -57,41 +59,30 @@ int main()
     const AllPairsNeighborList                 neighbors(positions.size());
     const auto                                 context = context_for(cell, sources);
 
-    EwaldPlan              field_plan(cell, kernel, cutoffs, executor);
-    EwaldPlan              gradient_plan(cell, gradient_kernel, cutoffs, executor);
-    EwaldPlan              strain_plan(cell, strain_kernel, cutoffs, executor);
-    EwaldWorkspace<Kernel> field_workspace(field_plan.reciprocal_vectors().size(), executor);
-    EwaldWorkspace<example::CoupledYukawaGradientKernel> gradient_workspace(
-        gradient_plan.reciprocal_vectors().size(), executor);
-    EwaldWorkspace<StrainDerivativeKernel<Kernel>> strain_workspace(
-        strain_plan.reciprocal_vectors().size(), executor);
+    using Interpolation = DynamicBSplineInterpolation<double>;
+    using FieldKernel   = libewald::FieldKernel<double, OpenMPExecutor, Interpolation>;
+    const std::vector<FieldKernel> kernels{
+        FieldKernel(kernel), FieldKernel(gradient_kernel), FieldKernel(strain_kernel)};
+    PreparedPlan                 plan(cell, cutoffs, kernels, executor);
+    auto                         workspace = plan.make_workspace(executor);
     TensorField<double, 2>       field(2), plus(2), minus(2), source_response(2);
     TensorField<double, 2, 3>    gradient(2);
     TensorField<double, 2, 3, 3> strain(2);
-    evaluate_into(field_plan,
-                  positions,
-                  sources,
-                  field.view(),
-                  context,
-                  field_workspace,
-                  neighbors,
-                  executor);
-    evaluate_into(gradient_plan,
-                  positions,
-                  sources,
-                  gradient.view(),
-                  context,
-                  gradient_workspace,
-                  neighbors,
-                  executor);
-    evaluate_into(strain_plan,
-                  positions,
-                  sources,
-                  strain.view(),
-                  context,
-                  strain_workspace,
-                  neighbors,
-                  executor);
+    const auto                   evaluate =
+        [&](const auto& current_positions, const auto& current_sources, const auto& current_context)
+    {
+        plan.evaluate_into(current_positions.view(),
+                           current_sources.view(),
+                           std::array{FieldOutput<double>{field.view(), current_context},
+                                      FieldOutput<double>{gradient.view(), current_context},
+                                      FieldOutput<double>{strain.view(), current_context}},
+                           workspace,
+                           neighbors,
+                           executor);
+    };
+    evaluate(positions, sources, context);
+    const auto analytical_gradient = gradient;
+    const auto analytical_strain   = strain;
 
     constexpr double h             = 2.e-6;
     double           spatial_error = 0, source_error = 0, strain_error = 0;
@@ -101,59 +92,30 @@ int main()
     {
         auto shifted = positions;
         shifted(0, a) += h;
-        evaluate_into(field_plan,
-                      shifted,
-                      sources,
-                      plus.view(),
-                      context,
-                      field_workspace,
-                      neighbors,
-                      executor);
+        evaluate(shifted, sources, context);
+        plus = field;
         shifted(0, a) -= 2 * h;
-        evaluate_into(field_plan,
-                      shifted,
-                      sources,
-                      minus.view(),
-                      context,
-                      field_workspace,
-                      neighbors,
-                      executor);
+        evaluate(shifted, sources, context);
+        minus = field;
         for (std::size_t c = 0; c < 2; ++c)
             spatial_error = std::max(
-                spatial_error, std::abs(gradient(0, c, a) - (plus(0, c) - minus(0, c)) / (2 * h)));
+                spatial_error,
+                std::abs(analytical_gradient(0, c, a) - (plus(0, c) - minus(0, c)) / (2 * h)));
     }
 
     // Linearity gives J delta_s = F(delta_s). This basis perturbation selects
     // one column dF(i,c)/ds(1,0); arbitrary perturbations give general JVPs.
     TensorField<double, 2> delta_sources(2);
     delta_sources(1, 0) = 1.0;
-    evaluate_into(field_plan,
-                  positions,
-                  delta_sources,
-                  source_response.view(),
-                  context_for(cell, delta_sources),
-                  field_workspace,
-                  neighbors,
-                  executor);
-    auto perturbed = sources;
+    evaluate(positions, delta_sources, context_for(cell, delta_sources));
+    source_response = field;
+    auto perturbed  = sources;
     perturbed(1, 0) += h;
-    evaluate_into(field_plan,
-                  positions,
-                  perturbed,
-                  plus.view(),
-                  context_for(cell, perturbed),
-                  field_workspace,
-                  neighbors,
-                  executor);
+    evaluate(positions, perturbed, context_for(cell, perturbed));
+    plus = field;
     perturbed(1, 0) -= 2 * h;
-    evaluate_into(field_plan,
-                  positions,
-                  perturbed,
-                  minus.view(),
-                  context_for(cell, perturbed),
-                  field_workspace,
-                  neighbors,
-                  executor);
+    evaluate(positions, perturbed, context_for(cell, perturbed));
+    minus = field;
     for (std::size_t i = 0; i < 2; ++i)
         for (std::size_t c = 0; c < 2; ++c)
             source_error =
@@ -170,26 +132,21 @@ int main()
                 for (std::size_t c = 0; c < 3; ++c) deformed(a, c) += sign * h * lattice(b, c);
                 for (std::size_t i = 0; i < 2; ++i) shifted(i, a) += sign * h * positions(i, b);
                 const PeriodicCell<> strained_cell(deformed);
-                field_plan.update_cell(strained_cell, executor);
-                field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
+                plan.update_cell(strained_cell, executor);
+                workspace = plan.make_workspace(executor);
+                evaluate(shifted, sources, context_for(strained_cell, sources));
                 auto& output = sign > 0 ? plus : minus;
-                evaluate_into(field_plan,
-                              shifted,
-                              sources,
-                              output.view(),
-                              context_for(strained_cell, sources),
-                              field_workspace,
-                              neighbors,
-                              executor);
+                output       = field;
             }
             for (std::size_t i = 0; i < 2; ++i)
                 for (std::size_t c = 0; c < 2; ++c)
-                    strain_error = std::max(
-                        strain_error,
-                        std::abs(strain(i, c, a, b) - (plus(i, c) - minus(i, c)) / (2 * h)));
+                    strain_error = std::max(strain_error,
+                                            std::abs(analytical_strain(i, c, a, b) -
+                                                     (plus(i, c) - minus(i, c)) / (2 * h)));
         }
-    field_plan.update_cell(cell, executor);
-    field_workspace.prepare(field_plan.reciprocal_vectors().size(), executor);
+    plan.update_cell(cell, executor);
+    workspace = plan.make_workspace(executor);
+    workspace = plan.make_workspace(executor);
 
     // The energy convention belongs to this application: U = 1/2 sum(s . F).
     // M is symmetric, so dU/ds = F. The virial needs only this local contraction.
@@ -198,7 +155,7 @@ int main()
         for (std::size_t c = 0; c < 2; ++c)
             for (std::size_t a = 0; a < 3; ++a)
                 for (std::size_t b = 0; b < 3; ++b)
-                    virial(a, b) -= 0.5 * sources(i, c) * strain(i, c, a, b);
+                    virial(a, b) -= 0.5 * sources(i, c) * analytical_strain(i, c, a, b);
 
     std::cout << std::scientific << std::setprecision(6) << "Field at particle 0: " << field(0, 0)
               << ", " << field(0, 1) << '\n'

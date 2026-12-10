@@ -67,9 +67,9 @@ struct ZeroModeBroadcast
  * apply a regularization or boundary convention. A vanishing Fourier transform
  * at the origin gives a zero contribution.
  *
- * This contribution is separate from ``ReciprocalSpacePlan``, which includes
- * only nonzero reciprocal lattice vectors. This mechanical separation does not
- * imply that the zero mode is omitted from the complete Ewald sum.
+ * This contribution is separate from the nonzero reciprocal lattice vectors.
+ * ``PreparedPlan::evaluate_into`` includes it when the complete stage is
+ * requested; this separation does not imply that the zero mode is omitted.
  */
 template <detail::ZeroModeKernel Kernel, ExecutionPolicy Executor>
 void zero_mode_into(const Kernel&                                                 kernel,

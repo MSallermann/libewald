@@ -1,11 +1,13 @@
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <libewald/core/neighbor_list.hpp>
-#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <numbers>
+#include <vector>
 
 #include "evaluate_reference.hpp"
 
@@ -39,30 +41,23 @@ TEST_CASE("Prepared Ewald plan updates cell-dependent data", "[ewald_sum]")
     charges(0) = 1.0;
     charges(1) = -1.0;
 
-    const libewald::SerialExecutor executor;
-    libewald::EwaldPlan            plan(initial_cell, kernel, cutoffs, executor);
+    using Interpolation = libewald::DynamicBSplineInterpolation<double>;
+    using FieldKernel   = libewald::FieldKernel<double, libewald::OpenMPExecutor, Interpolation>;
+    const libewald::OpenMPExecutor executor(1);
+    const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+    libewald::PreparedPlan         plan(initial_cell, cutoffs, kernels, executor);
     plan.update_cell(updated_cell, executor);
 
-    libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>, libewald::SerialExecutor>
-        workspace(plan.reciprocal_vectors().size(), libewald::SerialExecutor{});
-    libewald::TensorField<double>        prepared_result(2);
-    const libewald::AllPairsNeighborList all_pairs(positions.size());
-    libewald::evaluate_into(plan,
-                            positions,
-                            charges,
-                            prepared_result.view(),
-                            zero_mode_context,
-                            workspace,
-                            all_pairs,
-                            libewald::SerialExecutor{});
+    auto                                workspace = plan.make_workspace(executor);
+    libewald::TensorField<double>       prepared_result(2);
+    const libewald::EvaluationNeighbors neighbors{libewald::AllPairsNeighborList(positions.size())};
+    const std::array                    outputs{
+        libewald::FieldOutput<double>{prepared_result.view(), zero_mode_context}};
+    plan.evaluate_into(positions.view(), charges.view(), outputs, workspace, neighbors, executor);
     const auto rebuilt_result =
         test_support::direct(updated_cell, kernel, positions, charges, cutoffs, zero_mode_context);
 
     REQUIRE(plan.cell().volume() == Catch::Approx(updated_cell.volume()));
-    REQUIRE(plan.reciprocal_vectors().size() ==
-            libewald::reciprocal_space_vectors(updated_cell, cutoffs.reciprocal_space).size());
-    REQUIRE(plan.real_space_translations().size() ==
-            libewald::real_space_lattice_translations(updated_cell, cutoffs.real_space).size());
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         REQUIRE(prepared_result(particle) ==

@@ -18,26 +18,22 @@ periodic images. Candidate ranges must not contain duplicate source indices.
 
 Use ``AllPairsNeighborList`` for an unfiltered direct calculation. For repeated
 evaluations, the built-in ``VerletNeighborList`` can be prepared once and
-passed to the ``*_into`` APIs:
+passed to ``PreparedPlan::evaluate_into``:
 
 .. code-block:: cpp
 
    libewald::VerletNeighborList<> neighbors;
    libewald::OpenMPExecutor executor;
-   neighbors.rebuild(plan.cell(), positions, plan.real_space_cutoff(), 0.5, executor);
+   neighbors.rebuild(plan.cell(), positions, cutoffs.real_space, 0.5, executor);
 
-   if (neighbors.needs_rebuild(plan.cell(), positions, plan.real_space_cutoff(), executor)) {
-       neighbors.rebuild(plan.cell(), positions, plan.real_space_cutoff(), 0.5, executor);
+   if (neighbors.needs_rebuild(plan.cell(), positions, cutoffs.real_space, executor)) {
+       neighbors.rebuild(plan.cell(), positions, cutoffs.real_space, 0.5, executor);
    }
 
-   libewald::evaluate_into(plan,
-                            positions,
-                            sources,
-                            results.view(),
-                            zero_mode_context,
-                            ewald_workspace,
-                            neighbors,
-                            executor);
+   libewald::FieldOutput<double> output{results.view(), zero_mode_context};
+   plan.evaluate_into(positions.view(), sources.view(),
+                      std::span<const libewald::FieldOutput<double>>(&output, 1),
+                      workspace, libewald::EvaluationNeighbors{neighbors.view()}, executor);
 
 The Verlet list is built with ``cutoff + skin``. It remains valid while every
 particle moves less than half the skin from its reference position. A changed

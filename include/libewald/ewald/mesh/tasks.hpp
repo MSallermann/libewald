@@ -5,7 +5,7 @@
  */
 #include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
-#include <libewald/ewald/mesh/plan.hpp>
+#include <libewald/ewald/summation/reciprocal_space.hpp>
 
 namespace libewald::detail
 {
@@ -88,23 +88,6 @@ struct ModeChannels
         tail.apply(point, points, scale, real, imaginary, output);
     }
 };
-template <std::size_t I = 0, class Plan>
-auto mode_channels(const Plan& plan)
-{
-    if constexpr (I == Plan::channel_count)
-        return EndModeChannels{};
-    else
-    {
-        using Kernel = std::remove_cvref_t<decltype(plan.template channel_kernel<I>())>;
-        auto tail    = mode_channels<I + 1>(plan);
-        return ModeChannels<Kernel, typename Plan::executor_type, decltype(tail)>{
-            plan.template channel_kernel<I>(),
-            plan.template operator_data<I>(),
-            Plan::template result_component_offset<I>(),
-            tail};
-    }
-}
-
 template <class Source, class Channels, class SourceMesh, class ResultMesh>
 struct ApplyMeshModes
 {
@@ -130,70 +113,4 @@ struct ApplyMeshModes
     }
 };
 
-// The caller validates every field and all storage before entering this pipeline.
-// One assignment and forward FFT feed every channel; one batched inverse follows.
-template <class Plan,
-          class Positions,
-          class Sources,
-          class Results,
-          class Workspace,
-          class Executor>
-void mesh_reciprocal(const Plan&      plan,
-                     const Positions& positions,
-                     const Sources&   sources,
-                     Results          results,
-                     Workspace&       workspace,
-                     const Executor&  executor)
-{
-    const auto p        = borrow_field(positions);
-    const auto s        = borrow_field(sources);
-    using Interpolation = std::remove_cvref_t<decltype(plan.interpolation())>;
-    auto& input         = workspace.source_grid();
-    auto& output        = workspace.result_grid();
-    ExecutionStorage<Executor>::scatter(
-        positions.size(),
-        ScatterParticles<Interpolation, decltype(p), decltype(s), Executor>{
-            plan.interpolation(), plan.cell(), plan.parameters().grid, plan.point_count(), p, s},
-        input.view(),
-        executor);
-    if (positions.empty()) return;
-    plan.forward_plan().execute(input, workspace.fft_scratch(), executor);
-    const auto channels = mode_channels(plan);
-    using Source        = typename Plan::source_type;
-    executor.for_each(
-        plan.point_count(),
-        ApplyMeshModes<Source, decltype(channels), decltype(input.view()), decltype(output.view())>{
-            plan.point_count(),
-            plan.correction_data(),
-            typename Plan::scalar_type{1} / plan.cell().volume(),
-            channels,
-            input.view(),
-            output.view()});
-    plan.backward_plan().execute(output, workspace.fft_scratch(), executor);
-    [&]<std::size_t... I>(std::index_sequence<I...>)
-    {
-        (
-            [&]
-            {
-                auto result     = std::get<I>(results);
-                using Kernel    = std::remove_cvref_t<decltype(plan.template channel_kernel<I>())>;
-                const auto view = output.view().subview(
-                    Plan::template result_component_offset<I>() * plan.point_count(),
-                    Kernel::result_type::size * plan.point_count());
-                executor.for_each(positions.size(),
-                                  GatherParticles<Interpolation,
-                                                  decltype(p),
-                                                  decltype(result),
-                                                  decltype(view),
-                                                  Executor>{plan.interpolation(),
-                                                            plan.cell(),
-                                                            plan.parameters().grid,
-                                                            plan.point_count(),
-                                                            p,
-                                                            result,
-                                                            view});
-            }(),
-            ...);
-    }(std::make_index_sequence<Plan::channel_count>{});
-}
 }  // namespace libewald::detail

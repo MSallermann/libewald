@@ -6,8 +6,8 @@ Complete Ewald sum
 
 See :doc:`workflow` for the canonical prepared evaluation interface.
 
-The ``evaluate_into`` entry point is documented in
-``include/libewald/ewald/direct.hpp`` and in :doc:`performance`.
+The ``PreparedPlan::evaluate_into`` entry point is documented in
+``include/libewald/ewald/evaluation/plan.hpp`` and in :doc:`performance`.
 
 Prepared evaluation
 -------------------
@@ -15,10 +15,19 @@ Prepared evaluation
 .. doxygenstruct:: libewald::EwaldCutoffs
    :members:
 
-.. doxygenclass:: libewald::EwaldPlan
+.. doxygenclass:: libewald::PreparedPlan
    :members:
 
-.. doxygenclass:: libewald::EwaldWorkspace
+.. doxygenclass:: libewald::FieldKernel
+   :members:
+
+.. doxygenclass:: libewald::FieldView
+   :members:
+
+.. doxygenstruct:: libewald::FieldOutput
+   :members:
+
+.. doxygenclass:: libewald::ContextView
    :members:
 
 .. doxygenclass:: libewald::SerialExecutor
@@ -53,9 +62,6 @@ Lattice-vector generation
 Real-space summation
 --------------------
 
-.. doxygenclass:: libewald::RealSpacePlan
-   :members:
-
 .. doxygenconcept:: libewald::RealSpaceNeighborList
 
 .. doxygenclass:: libewald::AllPairsNeighborList
@@ -66,9 +72,6 @@ Real-space summation
 
 Reciprocal-space summation
 --------------------------
-
-.. doxygenclass:: libewald::ReciprocalSpacePlan
-   :members:
 
 FFT particle-mesh summation
 ----------------------------
@@ -112,21 +115,9 @@ FFT particle-mesh summation
 .. doxygenstruct:: libewald::ParticleMeshParameters
    :members:
 
-.. doxygenclass:: libewald::ParticleMeshPlan
-   :members:
-
-.. doxygenclass:: libewald::ParticleMeshWorkspace
-   :members:
-
-
-.. doxygenfunction:: libewald::particle_mesh_reciprocal_sum_into
-
-
-
-
-
-The ``evaluate_into`` entry point is documented in
-``include/libewald/ewald/particle_mesh.hpp`` and in :doc:`particle_mesh_sum`.
+The particle-mesh path uses ``PreparedPlan`` with
+``ParticleMeshParameters``, an FFT backend, and an interpolation policy. See
+:doc:`particle_mesh_sum`.
 
 Self correction
 ---------------
@@ -230,24 +221,6 @@ Tensor contraction
 ------------------
 
 .. doxygenfunction:: libewald::contract
-
-Runtime-sized field evaluation
-------------------------------
-
-.. doxygenclass:: libewald::PreparedPlan
-   :members:
-
-.. doxygenclass:: libewald::FieldKernel
-   :members:
-
-.. doxygenclass:: libewald::FieldView
-   :members:
-
-.. doxygenclass:: libewald::ContextView
-   :members:
-
-.. doxygenstruct:: libewald::FieldOutput
-   :members:
 
 C interface
 -----------

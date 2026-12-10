@@ -89,10 +89,8 @@ Overwrite is the default; accumulation is explicit:
 Contexts are required only for complete and zero-mode evaluation. Neighbor rows
 are used only for complete and real-space evaluation. Pass ``neighbors.view()``
 for a built-in Verlet list or a caller-owned CSR list; rebuilding is explicit.
-See :doc:`neighbor_list`. Low-level typed plans in ``ewald/direct.hpp`` and
-``ewald/particle_mesh.hpp`` remain available for numerical building blocks and
-single-kernel validation. The former variadic field plans and tuple-based
-multi-output entry points have been removed.
+See :doc:`neighbor_list`. The prepared workflow is the public C++ entry point;
+low-level summation functions remain internal building blocks for validation.
 
 After ``plan.update_cell(new_cell, executor)``, update the context, rebuild
 neighbors and create a fresh workspace. Old workspaces are rejected before
@@ -146,14 +144,10 @@ Where the code lives
 
    * - Path under ``include/libewald/``
      - Responsibility
-   * - ``ewald/evaluation.hpp``, ``ewald/evaluation/``
-     - Runtime-sized prepared field lists and explicit contribution selection.
    * - ``c/api.h``, ``c/kernel_abi.h``, ``c/export.hpp``
      - C bindings and compiled custom-kernel exports.
-   * - ``ewald/direct.hpp``, ``ewald/particle_mesh.hpp``
-     - Low-level typed complete evaluations.
-   * - ``ewald/direct/``
-     - Direct-plan geometry and reusable workspace.
+   * - ``ewald/evaluation.hpp``, ``ewald/evaluation/``
+     - Runtime-sized prepared field lists and reusable workspaces.
    * - ``ewald/mesh/``
      - Mesh plans, shared field channels, interpolation, FFT interface, reciprocal stage.
    * - ``ewald/strain.hpp``, ``ewald/spatial_derivatives.hpp``
@@ -163,7 +157,7 @@ Where the code lives
    * - ``ewald/summation/``
      - Individual real, reciprocal, self, and zero-mode contributions for composition and validation.
    * - ``ewald/convergence/``
-     - Empirical field-error estimates and PME refinement studies.
+     - Empirical field-error estimates.
    * - ``core/``
      - Tensor storage, periodic cells, lattice vectors, neighbor lists, and execution policies.
    * - ``detail/``

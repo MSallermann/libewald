@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/ewald/direct.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <numbers>
 

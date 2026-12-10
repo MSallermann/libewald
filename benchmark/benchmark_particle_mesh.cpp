@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -22,9 +23,7 @@
 #include <libewald/core/execution.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/ewald/direct.hpp>
-#include <libewald/ewald/direct/plan.hpp>
-#include <libewald/ewald/particle_mesh.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <limits>
 #include <numeric>
@@ -433,32 +432,29 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell<>&           cell,
                             double                                    direct_median,
                             double                                    cell_length)
 {
-    using Interpolation = libewald::BSplineMeshInterpolation<Order>;
-    using Plan          = libewald::ParticleMeshPlan<libewald::CoulombPotentialKernel<>,
-                                                     libewald::FftwBackend<>,
-                                                     Interpolation>;
-    using Workspace     = libewald::ParticleMeshWorkspace<libewald::CoulombPotentialKernel<>,
-                                                          libewald::FftwBackend<>,
-                                                          Interpolation>;
-
-    const Plan                    plan(cell,
-                                       kernel,
-                                       libewald::ParticleMeshParameters<>{
-                                           .grid                    = grid,
-                                           .reciprocal_space_cutoff = cutoffs.reciprocal_space,
-                                           .real_space_cutoff       = cutoffs.real_space,
-                                       },
-                                       libewald::FftwBackend<>{executor.concurrency()},
-                                       Interpolation{},
-                                       executor);
-    Workspace                     workspace(plan, executor);
+    using Interpolation = libewald::DynamicBSplineInterpolation<>;
+    using FieldKernel   = libewald::FieldKernel<double, libewald::OpenMPExecutor, Interpolation>;
+    const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+    const libewald::PreparedPlan   plan(
+        cell,
+        libewald::ParticleMeshParameters<>{grid, cutoffs.reciprocal_space, cutoffs.real_space},
+        kernels,
+        libewald::FftwBackend<>{executor.concurrency()},
+        Interpolation(Order),
+        executor);
+    auto                          workspace = plan.make_workspace(executor);
     libewald::TensorField<double> result(positions.size());
     const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode{};
     const auto                                                       timing = time_call(
         [&]
         {
-            libewald::evaluate_into(
-                plan, positions, charges, result.view(), zero_mode, workspace, neighbors, executor);
+            const std::array outputs{libewald::FieldOutput<double>{result.view(), zero_mode}};
+            plan.evaluate_into(positions.view(),
+                               charges.view(),
+                               outputs,
+                               workspace,
+                               libewald::EvaluationNeighbors{neighbors.view()},
+                               executor);
         },
         warmups,
         repeats);
@@ -585,22 +581,24 @@ int run(const Options& options)
         const auto                     charges = make_charges(count, options.seed);
         libewald::VerletNeighborList<> neighbors;
         neighbors.rebuild(cell, positions, options.real_cutoff, options.neighbor_skin, executor);
-        const libewald::EwaldPlan direct_plan(cell, kernel, cutoffs, executor);
-        libewald::EwaldWorkspace<libewald::CoulombPotentialKernel<>> direct_workspace(
-            direct_plan.reciprocal_vectors().size(), executor);
-        libewald::TensorField<double>                                    direct_result(count);
+        using Interpolation = libewald::DynamicBSplineInterpolation<>;
+        using FieldKernel = libewald::FieldKernel<double, libewald::OpenMPExecutor, Interpolation>;
+        const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
+        const libewald::PreparedPlan   direct_plan(cell, cutoffs, kernels, executor);
+        auto                           direct_workspace = direct_plan.make_workspace(executor);
+        libewald::TensorField<double>  direct_result(count);
         const libewald::CoulombPotentialKernel<>::zero_mode_context_type zero_mode{};
         const auto                                                       direct_timing = time_call(
             [&]
             {
-                libewald::evaluate_into(direct_plan,
-                                        positions,
-                                        charges,
-                                        direct_result.view(),
-                                        zero_mode,
-                                        direct_workspace,
-                                        neighbors,
-                                        executor);
+                const std::array outputs{
+                    libewald::FieldOutput<double>{direct_result.view(), zero_mode}};
+                direct_plan.evaluate_into(positions.view(),
+                                          charges.view(),
+                                          outputs,
+                                          direct_workspace,
+                                          libewald::EvaluationNeighbors{neighbors.view()},
+                                          executor);
             },
             options.warmups,
             options.repeats);
