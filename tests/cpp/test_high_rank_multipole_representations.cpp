@@ -1,10 +1,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <libewald/core/tensor_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
-#include <libewald/tensor_contraction.hpp>
 
 namespace
 {

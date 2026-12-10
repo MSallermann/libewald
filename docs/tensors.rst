@@ -13,7 +13,7 @@ are value-initialized, so arithmetic tensors initially contain zero.
 
 .. code-block:: cpp
 
-   #include <libewald/tensor.hpp>
+   #include <libewald/core/tensor.hpp>
 
    libewald::Tensor<double, 3> dipole;
    dipole(0) = 1.0;
@@ -84,7 +84,7 @@ of the type.
 
 .. code-block:: cpp
 
-   #include <libewald/tensor_field.hpp>
+   #include <libewald/core/tensor_field.hpp>
 
    libewald::TensorField<double, 3> positions(100);
    positions(7, 2) = 4.0;        // Component 2 of particle 7.
@@ -121,7 +121,7 @@ offsets are calculated once before the contraction loop.
 
 .. code-block:: cpp
 
-   #include <libewald/tensor_contraction.hpp>
+   #include <libewald/core/tensor_contraction.hpp>
 
    libewald::Tensor<double, 3, 3> tensor_operator;
    libewald::Tensor<double, 3> source;

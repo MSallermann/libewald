@@ -3,8 +3,8 @@
 /** @file coupled_yukawa.hpp
  * @brief Example of a custom two-component interaction, unrelated to multipoles.
  */
+#include <libewald/core/tensor.hpp>
 #include <libewald/kernels/yukawa.hpp>
-#include <libewald/tensor.hpp>
 
 namespace example
 {

@@ -1,5 +1,5 @@
 #include <cstring>
-#include <libewald/c_api/export.hpp>
+#include <libewald/c/export.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <limits>

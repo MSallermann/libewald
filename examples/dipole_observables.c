@@ -3,7 +3,7 @@
  * Two prepared lists share Fourier work within each source shape. Contractions
  * are application code; libewald returns fields and their analytical derivatives.
  */
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

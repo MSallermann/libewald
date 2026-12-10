@@ -1,6 +1,6 @@
 #pragma once
 
-#include <libewald/summation/reciprocal_space.hpp>
+#include <libewald/ewald/summation/reciprocal_space.hpp>
 
 namespace test_support
 {

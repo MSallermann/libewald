@@ -13,7 +13,7 @@ For example, an orthorhombic cell can be constructed as follows:
 
 .. code-block:: cpp
 
-   #include <libewald/periodic_cell.hpp>
+   #include <libewald/core/periodic_cell.hpp>
 
    libewald::PeriodicCell<>::matrix_type lattice;
    lattice(0, 0) = 2.0;

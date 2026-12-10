@@ -1,5 +1,5 @@
 #pragma once
-#include <libewald/direct.hpp>
+#include <libewald/ewald/direct.hpp>
 // Test fixtures create fresh plans to check prepared evaluations against a rebuild.
 namespace test_support
 {
@@ -36,7 +36,7 @@ template <detail::EwaldSummationKernel Kernel,
 }  // namespace test_support
 
 #ifdef LIBEWALD_HAS_FFTW
-#include <libewald/particle_mesh.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
 namespace test_support
 {
 // clang-format off

@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file cartesian_multipole.hpp
+ * @file kernels/cartesian_multipole.hpp
  * @brief Ewald kernels for Cartesian multipoles and their field derivatives.
  */
 
@@ -9,8 +9,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <libewald/kernel.hpp>
-#include <libewald/tensor.hpp>
+#include <libewald/core/kernel.hpp>
+#include <libewald/core/tensor.hpp>
 #include <limits>
 #include <numbers>
 #include <type_traits>

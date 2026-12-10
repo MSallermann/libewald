@@ -1,11 +1,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/core/neighbor_list.hpp>
+#include <libewald/ewald/summation/real_space.hpp>
+#include <libewald/ewald/summation/reciprocal_space.hpp>
+#include <libewald/ewald/summation/self_correction.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/neighbor_list.hpp>
-#include <libewald/summation/real_space.hpp>
-#include <libewald/summation/reciprocal_space.hpp>
-#include <libewald/summation/self_correction.hpp>
 #include <numbers>
 
 #include "../common/real_space_reference.hpp"

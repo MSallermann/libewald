@@ -1,13 +1,13 @@
 #pragma once
 
 /**
- * @file kernel_contraction.hpp
+ * @file detail/kernel_contraction.hpp
  * @brief Customizable application of Ewald operators to source values.
  */
 
 #include <concepts>
-#include <libewald/kernel.hpp>
-#include <libewald/tensor_contraction.hpp>
+#include <libewald/core/kernel.hpp>
+#include <libewald/core/tensor_contraction.hpp>
 
 namespace libewald
 {

@@ -1,15 +1,15 @@
 #pragma once
 
 /**
- * @file symmetric_multipole.hpp
+ * @file kernels/symmetric_multipole.hpp
  * @brief Ewald kernels using packed symmetric Cartesian multipoles.
  */
 
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/kernel.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
-#include <libewald/kernel.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <numbers>

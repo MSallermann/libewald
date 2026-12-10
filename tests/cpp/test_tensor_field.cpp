@@ -1,5 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/tensor_field.hpp>
+#include <libewald/core/tensor_field.hpp>
 #include <type_traits>
 #include <utility>
 

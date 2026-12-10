@@ -1,13 +1,13 @@
 #pragma once
 
 /**
- * @file multipole_observables.hpp
+ * @file kernels/multipole_observables.hpp
  * @brief Observable contractions for Cartesian multipole sources.
  */
 
 #include <cstddef>
+#include <libewald/core/tensor_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/tensor_contraction.hpp>
 #include <type_traits>
 #include <utility>
 

@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file yukawa.hpp
+ * @file kernels/yukawa.hpp
  * @brief Ewald kernel for the screened Coulomb, or Yukawa, interaction.
  */
 
@@ -9,8 +9,8 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/kernel.hpp>
-#include <libewald/tensor.hpp>
+#include <libewald/core/kernel.hpp>
+#include <libewald/core/tensor.hpp>
 #include <limits>
 #include <numbers>
 

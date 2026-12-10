@@ -3,7 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
-#include <libewald/mesh/interpolation.hpp>
+#include <libewald/ewald/mesh/interpolation.hpp>
 #include <numbers>
 #include <vector>
 

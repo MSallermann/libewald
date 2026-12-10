@@ -1,0 +1,192 @@
+#pragma once
+
+/**
+ * @file core/tensor_contraction.hpp
+ * @brief Contraction of tensor operators with tensor-valued sources.
+ */
+
+#include <array>
+#include <cstddef>
+#include <libewald/core/tensor.hpp>
+#include <type_traits>
+#include <utility>
+
+namespace libewald
+{
+
+namespace detail
+{
+/// @brief Identify owning tensors and tensor views accepted by contraction.
+template <class T>
+struct IsTensorArgument : std::false_type
+{
+};
+
+template <class T, std::size_t Alignment, std::size_t... Extents>
+struct IsTensorArgument<AlignedTensor<T, Alignment, Extents...>> : std::true_type
+{
+};
+
+template <class T, std::size_t... Extents>
+struct IsTensorArgument<TensorView<T, Extents...>> : std::true_type
+{
+};
+
+/// @brief Owning tensor or tensor view accepted by tensor algorithms.
+template <class T>
+concept TensorArgument = IsTensorArgument<std::remove_cvref_t<T>>::value;
+
+/// @brief Check that a source shape matches an operator's trailing axes.
+template <class Operator, class Source>
+consteval bool contraction_extents_match()
+{
+    constexpr std::size_t result_rank = Operator::rank - Source::rank;
+    for (std::size_t axis = 0; axis != Source::rank; ++axis)
+    {
+        if (Operator::extents[result_rank + axis] != Source::extents[axis])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Form a naturally aligned tensor from the leading operator extents.
+template <class Element, class Operator, std::size_t... Axes>
+auto contraction_result_type(std::index_sequence<Axes...>)
+    -> Tensor<Element, Operator::extents[Axes]...>;
+
+/// @brief Return whether a tensor uses contiguous row-major strides.
+template <TensorArgument TensorType>
+LIBEWALD_HOST_DEVICE bool is_contiguous(const TensorType& tensor) noexcept
+{
+    constexpr auto shape           = TensorType::extents;
+    std::ptrdiff_t expected_stride = 1;
+    for (std::size_t axis = TensorType::rank; axis > 0; --axis)
+    {
+        const std::size_t current_axis = axis - 1;
+        if (tensor.strides()[current_axis] != expected_stride)
+        {
+            return false;
+        }
+        expected_stride *= static_cast<std::ptrdiff_t>(shape[current_axis]);
+    }
+    return true;
+}
+
+/// @brief Compute the component count of a consecutive group of tensor axes.
+template <class TensorType, std::size_t FirstAxis, std::size_t AxisCount>
+consteval std::size_t axis_product()
+{
+    static_assert(FirstAxis + AxisCount <= TensorType::rank);
+    std::size_t result = 1;
+    for (std::size_t axis = FirstAxis; axis != FirstAxis + AxisCount; ++axis)
+    {
+        result *= TensorType::extents[axis];
+    }
+    return result;
+}
+
+/// @brief Precompute storage offsets for a consecutive group of logical axes.
+template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorType>
+LIBEWALD_HOST_DEVICE auto logical_offsets(const TensorType& tensor) noexcept
+    -> std::array<std::ptrdiff_t, axis_product<TensorType, FirstAxis, AxisCount>()>
+{
+    constexpr auto        shape           = TensorType::extents;
+    constexpr std::size_t component_count = axis_product<TensorType, FirstAxis, AxisCount>();
+    std::array<std::ptrdiff_t, component_count> offsets{};
+    const auto                                  strides = tensor.strides();
+
+    for (std::size_t linear_index = 0; linear_index < component_count; ++linear_index)
+    {
+        std::size_t    remainder = linear_index;
+        std::ptrdiff_t offset    = 0;
+        for (std::size_t axis = FirstAxis + AxisCount; axis > FirstAxis; --axis)
+        {
+            const std::size_t current_axis = axis - 1;
+            const std::size_t coordinate   = remainder % shape[current_axis];
+            remainder /= shape[current_axis];
+            offset += static_cast<std::ptrdiff_t>(coordinate) * strides[current_axis];
+        }
+        offsets[linear_index] = offset;
+    }
+    return offsets;
+}
+}  // namespace detail
+
+/**
+ * @brief Contract a tensor operator with all axes of a tensor-valued source.
+ *
+ * The source axes must match the trailing axes of the operator. They are all
+ * contracted, while the operator's leading axes become the result shape. For
+ * example, contracting an operator with shape ``(2, 3)`` and a source with
+ * shape ``(3)`` produces a result with shape ``(2)``. Scalar tensors have no
+ * axes, so contracting two scalars is ordinary multiplication.
+ *
+ * Both arguments may independently be owning ``Tensor`` or ``AlignedTensor``
+ * values, or possibly strided ``TensorView`` values. The result always owns
+ * naturally aligned, contiguous storage. The inputs are only read and may
+ * refer to overlapping storage; the newly created result cannot alias them.
+ *
+ * @tparam Operator Owning tensor or tensor view representing the operator.
+ * @tparam Source Owning tensor or tensor view representing the source.
+ * @param tensor_operator Tensor-like object representing a linear operator.
+ * @param source Tensor-like object to which the operator is applied.
+ * @return Naturally aligned tensor containing the contracted result.
+ *
+ * The result element type is the product type of the two input element types.
+ * This permits, for example, a real operator to act on a complex source.
+ */
+template <detail::TensorArgument Operator, detail::TensorArgument Source>
+    requires(Operator::rank >= Source::rank)
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto contract(const Operator& tensor_operator,
+                                                 const Source&   source)
+{
+    using operator_type = std::remove_cvref_t<Operator>;
+    using source_type   = std::remove_cvref_t<Source>;
+    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+                  "The source shape must match the operator's trailing axes");
+
+    using result_element =
+        std::remove_cvref_t<decltype(std::declval<typename operator_type::value_type>() *
+                                     std::declval<typename source_type::value_type>())>;
+    constexpr std::size_t result_rank = operator_type::rank - source_type::rank;
+    using result_type = decltype(detail::contraction_result_type<result_element, operator_type>(
+        std::make_index_sequence<result_rank>{}));
+
+    result_type result;
+    const auto* operator_data = tensor_operator.data();
+    const auto* source_data   = source.data();
+    auto*       result_data   = result.data();
+
+    if (detail::is_contiguous(tensor_operator) && detail::is_contiguous(source))
+    {
+        for (std::size_t output = 0; output < result_type::size; ++output)
+        {
+            for (std::size_t input = 0; input < source_type::size; ++input)
+            {
+                result_data[output] +=
+                    operator_data[output * source_type::size + input] * source_data[input];
+            }
+        }
+        return result;
+    }
+
+    const auto operator_output_offsets = detail::logical_offsets<0, result_rank>(tensor_operator);
+    const auto operator_input_offsets =
+        detail::logical_offsets<result_rank, source_type::rank>(tensor_operator);
+    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(source);
+
+    for (std::size_t output = 0; output < result_type::size; ++output)
+    {
+        for (std::size_t input = 0; input < source_type::size; ++input)
+        {
+            result_data[output] +=
+                operator_data[operator_output_offsets[output] + operator_input_offsets[input]] *
+                source_data[source_offsets[input]];
+        }
+    }
+    return result;
+}
+
+}  // namespace libewald

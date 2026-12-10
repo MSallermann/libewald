@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/convergence/particle_mesh.hpp>
+#include <libewald/ewald/convergence/particle_mesh.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <numbers>
 

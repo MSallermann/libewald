@@ -1,9 +1,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/evaluation.hpp>
+#include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
+#include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/particle_mesh.hpp>
-#include <libewald/strain.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif

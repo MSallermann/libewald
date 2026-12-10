@@ -1,10 +1,10 @@
 // A standalone process keeps allocation instrumentation out of Catch and other tests.
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include <libewald/evaluation.hpp>
+#include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <new>
 #ifdef LIBEWALD_HAS_FFTW

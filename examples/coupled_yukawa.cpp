@@ -1,4 +1,4 @@
-#include <libewald/evaluation.hpp>
+#include <libewald/ewald/evaluation.hpp>
 /** @file coupled_yukawa.cpp
  * @brief Custom tensor kernel: fields, spatial/source/cell derivatives, and energy postprocessing.
  */

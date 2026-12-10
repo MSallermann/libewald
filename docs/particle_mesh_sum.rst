@@ -17,7 +17,7 @@ Complete particle-mesh sum
 
 .. code-block:: cpp
 
-   #include <libewald/particle_mesh.hpp>
+   #include <libewald/ewald/particle_mesh.hpp>
    #include <libewald/backends/fftw.hpp>
    #include <libewald/kernels/coulomb_potential.hpp>
 
@@ -72,7 +72,7 @@ particle-mesh plan:
 
    #include <libewald/backends/fftw.hpp>
    #include <libewald/kernels/coulomb_potential.hpp>
-   #include <libewald/mesh/reciprocal.hpp>
+   #include <libewald/ewald/mesh/reciprocal.hpp>
 
    libewald::OpenMPExecutor executor{8};
    libewald::ParticleMeshPlan plan{

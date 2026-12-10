@@ -1,17 +1,17 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/core/tensor_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
-#include <libewald/tensor_contraction.hpp>
 #include <numbers>
 #include <type_traits>
 
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
-#include <libewald/particle_mesh.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
 #endif
 
 namespace

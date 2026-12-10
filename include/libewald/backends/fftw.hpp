@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file fftw.hpp
+ * @file backends/fftw.hpp
  * @brief FFTW adapter for the libewald host FFT interface.
  */
 
@@ -10,7 +10,7 @@
 #endif
 
 #include <cstddef>
-#include <libewald/mesh/fft.hpp>
+#include <libewald/ewald/mesh/fft.hpp>
 
 namespace libewald
 {

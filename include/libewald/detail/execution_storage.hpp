@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <libewald/device.hpp>
-#include <libewald/execution.hpp>
+#include <libewald/core/device.hpp>
+#include <libewald/core/execution.hpp>
 #include <span>
 #include <utility>
 #include <vector>

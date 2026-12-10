@@ -2,13 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/direct.hpp>
-#include <libewald/execution.hpp>
+#include <libewald/core/execution.hpp>
+#include <libewald/core/neighbor_list.hpp>
+#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
-#include <libewald/neighbor_list.hpp>
-#include <libewald/particle_mesh.hpp>
 #include <numbers>
 
 #include "evaluate_reference.hpp"

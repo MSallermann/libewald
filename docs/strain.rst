@@ -29,8 +29,8 @@ To compute a vector field and its response together with a shared source FFT:
 
 .. code-block:: cpp
 
-   #include <libewald/particle_mesh.hpp>
-   #include <libewald/strain.hpp>
+   #include <libewald/ewald/particle_mesh.hpp>
+   #include <libewald/ewald/strain.hpp>
 
    const auto derivative = libewald::StrainDerivativeKernel{kernel};
    std::vector<libewald::FieldKernel<>> kernels{kernel, derivative};

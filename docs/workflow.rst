@@ -13,7 +13,7 @@ output with its boundary context in the same order:
 
 .. code-block:: cpp
 
-   #include <libewald/evaluation.hpp>
+   #include <libewald/ewald/evaluation.hpp>
    #include <libewald/kernels/cartesian_multipole.hpp>
 
    libewald::OpenMPExecutor executor{4};
@@ -89,8 +89,8 @@ Overwrite is the default; accumulation is explicit:
 Contexts are required only for complete and zero-mode evaluation. Neighbor rows
 are used only for complete and real-space evaluation. Pass ``neighbors.view()``
 for a built-in Verlet list or a caller-owned CSR list; rebuilding is explicit.
-See :doc:`neighbor_list`. Low-level typed plans in ``direct.hpp`` and
-``particle_mesh.hpp`` remain available for numerical building blocks and
+See :doc:`neighbor_list`. Low-level typed plans in ``ewald/direct.hpp`` and
+``ewald/particle_mesh.hpp`` remain available for numerical building blocks and
 single-kernel validation. The former variadic field plans and tuple-based
 multi-output entry points have been removed.
 
@@ -146,28 +146,30 @@ Where the code lives
 
    * - Path under ``include/libewald/``
      - Responsibility
-   * - ``evaluation.hpp``, ``evaluation/``
+   * - ``ewald/evaluation.hpp``, ``ewald/evaluation/``
      - Runtime-sized prepared field lists and explicit contribution selection.
-   * - ``c_api.h``, ``c_api/``
+   * - ``c/api.h``, ``c/kernel_abi.h``, ``c/export.hpp``
      - C bindings and compiled custom-kernel exports.
-   * - ``direct.hpp``, ``particle_mesh.hpp``
+   * - ``ewald/direct.hpp``, ``ewald/particle_mesh.hpp``
      - Low-level typed complete evaluations.
-   * - ``direct/``
+   * - ``ewald/direct/``
      - Direct-plan geometry and reusable workspace.
-   * - ``mesh/``
+   * - ``ewald/mesh/``
      - Mesh plans, shared field channels, interpolation, FFT interface, reciprocal stage.
-   * - ``strain.hpp``
+   * - ``ewald/strain.hpp``, ``ewald/spatial_derivatives.hpp``
      - Analytical field derivatives under cell deformation.
-   * - ``kernel.hpp``, ``kernels/``
+   * - ``core/kernel.hpp``, ``kernels/``
      - Kernel contract, analytical kernels, and multipole contractions.
-   * - ``summation/``
+   * - ``ewald/summation/``
      - Individual real, reciprocal, self, and zero-mode contributions for composition and validation.
-   * - ``convergence/``
+   * - ``ewald/convergence/``
      - Empirical field-error estimates and PME refinement studies.
+   * - ``core/``
+     - Tensor storage, periodic cells, lattice vectors, neighbor lists, and execution policies.
    * - ``detail/``
      - Internal implementation; not an application interface.
    * - ``backends/``
      - FFT adapters. FFTW implementation lives in ``src/backends/fftw.cpp``.
 
-Tensor storage, periodic cells, neighbor lists, and execution policies remain
-small independent headers at the root. ``ewald.hpp`` is the umbrella include.
+``core.hpp`` is the dependency-light template-layer umbrella. ``ewald.hpp`` is
+the complete C++ umbrella include.

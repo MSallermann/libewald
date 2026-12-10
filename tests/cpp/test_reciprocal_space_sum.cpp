@@ -1,10 +1,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <libewald/evaluation.hpp>
+#include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/summation/reciprocal_space.hpp>
 #include <numbers>
 #include <stdexcept>
 

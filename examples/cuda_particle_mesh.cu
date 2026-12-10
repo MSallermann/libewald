@@ -1,8 +1,8 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
 #include <libewald/backends/cufft.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/particle_mesh.hpp>
 
 int main()
 {

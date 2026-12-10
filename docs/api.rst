@@ -7,7 +7,7 @@ Complete Ewald sum
 See :doc:`workflow` for the canonical prepared evaluation interface.
 
 The ``evaluate_into`` entry point is documented in
-``include/libewald/direct.hpp`` and in :doc:`performance`.
+``include/libewald/ewald/direct.hpp`` and in :doc:`performance`.
 
 Prepared evaluation
 -------------------
@@ -126,7 +126,7 @@ FFT particle-mesh summation
 
 
 The ``evaluate_into`` entry point is documented in
-``include/libewald/particle_mesh.hpp`` and in :doc:`particle_mesh_sum`.
+``include/libewald/ewald/particle_mesh.hpp`` and in :doc:`particle_mesh_sum`.
 
 Self correction
 ---------------
@@ -254,6 +254,6 @@ C interface
 
 See :doc:`c_api` for the workflow and extension ABI.
 
-.. doxygenfile:: c_api.h
+.. doxygenfile:: c/api.h
 
-.. doxygenfile:: export.hpp
+.. doxygenfile:: c/export.hpp

@@ -1,10 +1,10 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/direct.hpp>
+#include <libewald/core/neighbor_list.hpp>
+#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/summation/real_space.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/neighbor_list.hpp>
-#include <libewald/summation/real_space.hpp>
 #include <numbers>
 #include <vector>
 

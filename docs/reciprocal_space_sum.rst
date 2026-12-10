@@ -8,7 +8,7 @@ Use the same plan, views, and explicit executor for either backend:
 
 .. code-block:: cpp
 
-   #include <libewald/reciprocal_space.hpp>
+   #include <libewald/ewald/reciprocal_space.hpp>
 
    libewald::OpenMPExecutor executor{4}; // Or CudaExecutor executor(0).
    using Executor = decltype(executor);

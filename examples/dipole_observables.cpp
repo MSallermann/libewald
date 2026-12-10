@@ -3,8 +3,8 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <libewald/evaluation.hpp>
-#include <libewald/strain.hpp>
+#include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/strain.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif

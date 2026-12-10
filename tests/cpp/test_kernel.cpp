@@ -1,9 +1,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/kernel.hpp>
+#include <libewald/core/kernel.hpp>
+#include <libewald/core/tensor.hpp>
+#include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/spatial_derivatives.hpp>
-#include <libewald/tensor.hpp>
 
 namespace
 {

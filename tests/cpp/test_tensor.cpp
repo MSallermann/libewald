@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <complex>
 #include <cstdint>
-#include <libewald/tensor.hpp>
+#include <libewald/core/tensor.hpp>
 #include <type_traits>
 #include <utility>
 

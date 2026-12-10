@@ -2,7 +2,7 @@
  * @brief Runtime field, spatial derivative and cell derivative from a custom C++ kernel.
  * Compile as C; link with custom_kernel_c.cpp and libewald::c_api.
  */
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -8,6 +8,8 @@ typed C++ library; enable `-DLIBEWALD_BUILD_C_API=ON` for the C ABI. Python
 builds enable this option automatically.
 
 The C++ API supports `float` and `double`; see [scalar precision](docs/precision.rst).
+Include `<libewald/core.hpp>` for the dependency-light tensor, execution, and
+kernel building blocks, or `<libewald/ewald.hpp>` for the complete C++ API.
 The CPU particle-mesh backend uses the single- and double-precision FFTW 3
 libraries, including their threaded variants. Configure with
 `-DLIBEWALD_ENABLE_FFTW=OFF` to build without that adapter.

@@ -8,7 +8,7 @@ integer search bounds.
 
 .. code-block:: cpp
 
-   #include <libewald/lattice_vectors.hpp>
+   #include <libewald/core/lattice_vectors.hpp>
 
    libewald::PeriodicCell<>::vector_type displacement;
    displacement(0) = 9.0;

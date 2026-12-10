@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <complex>
-#include <libewald/tensor.hpp>
-#include <libewald/tensor_contraction.hpp>
+#include <libewald/core/tensor.hpp>
+#include <libewald/core/tensor_contraction.hpp>
 #include <type_traits>
 
 using libewald::contract;

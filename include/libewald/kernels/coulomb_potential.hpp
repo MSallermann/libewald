@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file coulomb_potential.hpp
+ * @file kernels/coulomb_potential.hpp
  * @brief Ewald kernel for Coulomb interactions between scalar charges.
  */
 
@@ -9,8 +9,8 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/kernel.hpp>
-#include <libewald/tensor.hpp>
+#include <libewald/core/kernel.hpp>
+#include <libewald/core/tensor.hpp>
 #include <numbers>
 
 namespace libewald

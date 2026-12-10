@@ -1,5 +1,5 @@
 /* This file is compiled as C, including the public and extension ABI headers. */
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

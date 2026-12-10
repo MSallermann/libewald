@@ -3,8 +3,8 @@
  * Link this translation unit with the application or put it in a shared library.
  * The numerical implementation remains ordinary C++ with inlined contraction.
  */
-#include <libewald/c_api/export.hpp>
-#include <libewald/strain.hpp>
+#include <libewald/c/export.hpp>
+#include <libewald/ewald/strain.hpp>
 
 #include "coupled_yukawa.hpp"
 

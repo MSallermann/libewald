@@ -1,7 +1,7 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/convergence/field.hpp>
+#include <libewald/ewald/convergence/field.hpp>
 
 namespace
 {

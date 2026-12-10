@@ -127,7 +127,7 @@ and also value-initializes its elements.
 One workflow on CPU and GPU
 ---------------------------
 
-Include ``libewald/direct.hpp`` and, for CUDA, ``libewald/backends/cuda.hpp``.
+Include ``libewald/ewald/direct.hpp`` and, for CUDA, ``libewald/backends/cuda.hpp``.
 The executor selects the backend without changing the calculation. Plans and
 neighbor lists receive it on each operation; neither retains an executor or stream:
 
@@ -178,7 +178,7 @@ Reciprocal-space contribution
        reciprocal.mode_count(), executor);
    reciprocal.evaluate_into(positions, sources, reciprocal_field, workspace, executor);
 
-Include ``libewald/reciprocal_space.hpp``. Inputs and outputs are device field
+Include ``libewald/ewald/reciprocal_space.hpp``. Inputs and outputs are device field
 views; execution, transfers, and lifetime rules match the real-space plan.
 Workspace capacity counts reciprocal vectors. After ``update_cell(cell, executor)``,
 call ``workspace.prepare(reciprocal.mode_count(), executor)``. See
@@ -192,7 +192,7 @@ and strain derivative kernels support this path in float and double precision.
 Particle-mesh evaluation
 ------------------------
 
-Include ``libewald/backends/cufft.hpp`` and ``libewald/particle_mesh.hpp``.
+Include ``libewald/backends/cufft.hpp`` and ``libewald/ewald/particle_mesh.hpp``.
 Prepare the plan and workspace with an explicit executor:
 
 .. code-block:: cpp
@@ -316,7 +316,7 @@ The kernel must be trivially copyable, and its ``real_space`` and ``reciprocal_s
    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
    real_space(const coordinate_type& r) const noexcept;
 
-Use ``LIBEWALD_HOST_DEVICE`` from ``libewald/device.hpp``; it expands to nothing
+Use ``LIBEWALD_HOST_DEVICE`` from ``libewald/core/device.hpp``; it expands to nothing
 in ordinary C++. Do not capture host-owned containers or host pointers in kernel
 state. C++ concepts check shapes and signatures; CUDA compilation checks whether
 the called functions are valid device code.

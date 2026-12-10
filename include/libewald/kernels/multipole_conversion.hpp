@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file multipole_conversion.hpp
+ * @file kernels/multipole_conversion.hpp
  * @brief Conversions between Cartesian, packed-symmetric, and tesseral moments.
  *
  * The packed-symmetric representation stores one value for each unordered
@@ -16,8 +16,8 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/tensor_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/tensor_contraction.hpp>
 #include <type_traits>
 
 namespace libewald::multipole

@@ -1,6 +1,6 @@
 #pragma once
 
-/** @file cuda.hpp
+/** @file backends/cuda.hpp
  * @brief Explicit CUDA storage, transfers, and asynchronous indexed execution.
  */
 

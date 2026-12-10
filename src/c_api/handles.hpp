@@ -1,5 +1,5 @@
 #pragma once
-#include <libewald/c_api/kernel_abi.h>
+#include <libewald/c/kernel_abi.h>
 
 #include <atomic>
 #include <memory>

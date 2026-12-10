@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <libewald/ewald/real_space.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/real_space.hpp>
 #include <vector>
 
 namespace neighbor_tests

@@ -1,7 +1,7 @@
 C interface
 ===========
 
-Include ``<libewald/c_api.h>`` and link ``libewald::c_api``. The shared library
+Include ``<libewald/c/api.h>`` and link ``libewald::c_api``. The shared library
 is ``libewald_c``. A pure C CMake project can link ``libewald::c_api`` without
 enabling the C++ language. It uses the same prepared evaluator as C++; there is no
 second summation implementation.
@@ -99,7 +99,7 @@ Write an ordinary C++ kernel satisfying :doc:`kernels`, then export a C factory:
 
 .. code-block:: cpp
 
-   #include <libewald/c_api/export.hpp>
+   #include <libewald/c/export.hpp>
 
    extern "C" ew_status make_my_kernel(double alpha, ew_kernel** out) {
        return libewald::c_api::export_kernel<libewald::OpenMPExecutor>(
@@ -113,7 +113,7 @@ updates, ``ew_context_data`` checks the schema name and object size before
 returning the borrowed context pointer to the originating module. Context
 schema names must distinguish precision, layout, and version.
 
-The extension ABI in ``<libewald/c_api/kernel_abi.h>`` contains only C records,
+The extension ABI in ``<libewald/c/kernel_abi.h>`` contains only C records,
 opaque pointers, and function pointers. The helper generates callbacks for
 preparation and **whole numerical stages**. Dispatch occurs once per requested
 field/stage; particle-pair and Fourier-mode loops retain the concrete kernel

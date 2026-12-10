@@ -1,15 +1,15 @@
 #pragma once
 
 /**
- * @file tesseral_multipole.hpp
+ * @file kernels/tesseral_multipole.hpp
  * @brief Ewald kernels using real tesseral multipole moments.
  */
 
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/kernel.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
-#include <libewald/kernel.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <numbers>

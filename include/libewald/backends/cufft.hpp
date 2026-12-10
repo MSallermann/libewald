@@ -1,13 +1,13 @@
 #pragma once
 
-/** @file cufft.hpp
+/** @file backends/cufft.hpp
  * @brief cuFFT adapter with explicit streams and caller-owned transform scratch.
  */
 #include <cufft.h>
 
 #include <climits>
 #include <libewald/backends/cuda.hpp>
-#include <libewald/mesh/fft.hpp>
+#include <libewald/ewald/mesh/fft.hpp>
 #include <memory>
 #include <mutex>
 #include <string>

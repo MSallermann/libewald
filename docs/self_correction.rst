@@ -15,7 +15,7 @@ The kernel's ``self()`` method returns the analytical operator
 .. code-block:: cpp
 
    #include <libewald/kernels/coulomb_potential.hpp>
-   #include <libewald/summation/self_correction.hpp>
+   #include <libewald/ewald/summation/self_correction.hpp>
 
    libewald::CoulombPotentialKernel<> kernel(0.7);
    libewald::TensorField<double> charges(2);

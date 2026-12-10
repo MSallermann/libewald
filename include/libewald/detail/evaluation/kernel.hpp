@@ -1,8 +1,8 @@
 #pragma once
-#include <libewald/direct.hpp>
-#include <libewald/evaluation/field.hpp>
-#include <libewald/mesh/dynamic_interpolation.hpp>
-#include <libewald/mesh/tasks.hpp>
+#include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/evaluation/field.hpp>
+#include <libewald/ewald/mesh/dynamic_interpolation.hpp>
+#include <libewald/ewald/mesh/tasks.hpp>
 #include <memory>
 #include <variant>
 namespace libewald

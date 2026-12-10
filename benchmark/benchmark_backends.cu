@@ -17,8 +17,8 @@
 #include <iostream>
 #include <libewald/backends/cufft.hpp>
 #include <libewald/backends/fftw.hpp>
+#include <libewald/ewald/particle_mesh.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/particle_mesh.hpp>
 #include <numeric>
 #include <random>
 

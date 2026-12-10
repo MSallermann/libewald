@@ -3,7 +3,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <libewald/lattice_vectors.hpp>
+#include <libewald/core/lattice_vectors.hpp>
 #include <limits>
 #include <numbers>
 #include <stdexcept>

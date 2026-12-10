@@ -38,7 +38,7 @@ it contains the total dipole, cell volume, and exterior relative permittivity:
 .. code-block:: cpp
 
    #include <libewald/kernels/cartesian_multipole.hpp>
-   #include <libewald/summation/zero_mode.hpp>
+   #include <libewald/ewald/summation/zero_mode.hpp>
 
    libewald::CartesianMultipoleKernel<1, 0> kernel(0.7);
    libewald::CartesianMultipoleKernel<1, 0>::zero_mode_context_type context;

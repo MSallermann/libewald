@@ -2,10 +2,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
-#include <libewald/direct.hpp>
+#include <libewald/core/lattice_vectors.hpp>
+#include <libewald/core/tensor_field.hpp>
+#include <libewald/ewald/direct.hpp>
 #include <libewald/kernels/yukawa.hpp>
-#include <libewald/lattice_vectors.hpp>
-#include <libewald/tensor_field.hpp>
 #include <numbers>
 
 #include "evaluate_reference.hpp"

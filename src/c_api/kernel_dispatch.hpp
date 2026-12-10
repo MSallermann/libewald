@@ -1,7 +1,7 @@
 #pragma once
 
-#include <libewald/c_api/export.hpp>
-#include <libewald/strain.hpp>
+#include <libewald/c/export.hpp>
+#include <libewald/ewald/strain.hpp>
 
 #include "kernel_ids.hpp"
 

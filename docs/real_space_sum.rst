@@ -6,7 +6,7 @@ interface for CPU and CUDA. The executor selects storage and execution:
 
 .. code-block:: cpp
 
-   #include <libewald/real_space.hpp>
+   #include <libewald/ewald/real_space.hpp>
 
    using Real = double;
    using Executor = libewald::OpenMPExecutor;

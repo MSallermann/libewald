@@ -2,7 +2,7 @@
  * @brief Python ownership and buffer conversion over the public C API.
  * No numerical C++ implementation headers or kernel templates belong here.
  */
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>

@@ -1,5 +1,5 @@
 #include <cuda_runtime.h>
-#include <libewald/c_api.h>
+#include <libewald/c/api.h>
 
 #include <cmath>
 #include <cstdio>

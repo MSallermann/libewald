@@ -1,5 +1,5 @@
 #pragma once
-#include <libewald/detail/c_api/import.hpp>
+#include <libewald/detail/c_bridge/import.hpp>
 
 #include "handles.hpp"
 namespace libewald::detail::c_api

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <libewald/summation/real_space.hpp>
+#include <libewald/ewald/summation/real_space.hpp>
 
 namespace test_support
 {

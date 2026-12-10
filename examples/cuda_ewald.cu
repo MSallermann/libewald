@@ -1,6 +1,6 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
-#include <libewald/direct.hpp>
+#include <libewald/ewald/direct.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 
 int main()
