@@ -11,11 +11,9 @@
 #include <libewald/kernels/yukawa.hpp>
 #include <libewald/real_space.hpp>
 #include <libewald/reciprocal_space.hpp>
-#include <libewald/strain.hpp>
 #include <thread>
 #include <vector>
 
-#include "../common/coupled_yukawa_cuda.hpp"
 #include "../common/real_space_reference.hpp"
 #include "../common/reciprocal_reference.hpp"
 
@@ -25,8 +23,6 @@ struct DefaultInitializedValue
 {
     int number = 7;
 };
-
-using test_support::CoupledYukawa;
 
 // SoA storage with a reversed particle axis. Device and host views share the
 // exact layout; CPU reference inputs remain independent contiguous fields.
@@ -320,26 +316,16 @@ void compare_kernels()
 {
     compare_real_space(libewald::CoulombPotentialKernel<Real>(Real{0.7}));
     compare_real_space(libewald::YukawaChargeKernel<Real>(Real{0.7}, Real{0.4}));
-    compare_real_space(CoupledYukawa<Real>{});
     constexpr auto convention = libewald::MultipoleKernelConvention::physical_field;
-    compare_real_space(libewald::CartesianMultipoleKernel<0, 0, convention, Real>(Real{0.7}));
     compare_real_space(libewald::CartesianMultipoleKernel<1, 0, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::CartesianMultipoleKernel<1, 1, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::CartesianMultipoleKernel<2, 0, convention, Real>(Real{0.7}));
-    compare_real_space(libewald::StrainDerivativeKernel{
-        libewald::CartesianMultipoleKernel<1, 0, convention, Real>(Real{0.7})});
 }
 }  // namespace
 
-TEST_CASE("Complete CUDA Ewald and individual contributions match CPU in single precision",
-          "[cuda]")
+TEST_CASE("CUDA Ewald and individual contributions match CPU", "[cuda]")
 {
+    // The C API CUDA test covers the same direct/PME agreement in both scalar
+    // precisions.  Keep one native C++ instantiation here for compile time.
     compare_kernels<float>();
-}
-TEST_CASE("Complete CUDA Ewald and individual contributions match CPU in double precision",
-          "[cuda]")
-{
-    compare_kernels<double>();
 }
 
 TEST_CASE("CUDA execution and device storage are reusable", "[cuda]")

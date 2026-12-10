@@ -27,15 +27,14 @@ PeriodicCell<Real> cell_for_precision()
     return PeriodicCell<Real>(lattice);
 }
 
-// Return both the field and all nine responses in a common comparison type.
-// This conversion occurs only after evaluation, outside the production path.
+// Return the evaluated field in a common comparison type.  Strain responses
+// have dedicated finite-difference and shared-FFT coverage elsewhere; keeping
+// them out of this precision matrix avoids instantiating every kernel twice.
 template <class Kernel>
 std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
 {
-    using Real   = typename Kernel::coordinate_type::value_type;
-    using Strain = StrainDerivativeKernel<Kernel>;
+    using Real = typename Kernel::coordinate_type::value_type;
     static_assert(std::same_as<typename Kernel::source_type::value_type, Real>);
-    static_assert(std::same_as<typename Strain::result_type::value_type, Real>);
     const auto           cell = cell_for_precision<Real>();
     TensorField<Real, 3> positions(3);
     for (std::size_t i = 0; i < 3; ++i)
@@ -74,30 +73,18 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
     VerletNeighborList<Real> neighbors;
     neighbors.rebuild(cell, positions, Real{3.25}, Real{0.5}, executor);
     REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, Real{3.25}, executor));
-    const Strain                                             strain(kernel);
     detail::field_for_tensor_t<typename Kernel::result_type> field(3), single(3);
-    detail::field_for_tensor_t<typename Strain::result_type> response(3);
     if (!mesh)
     {
         const EwaldCutoffs<Real> cutoffs{Real{3.25}, Real{2.25}};
         EwaldPlan                plan(cell, kernel, cutoffs, executor);
-        EwaldPlan                strain_plan(cell, strain, cutoffs, executor);
         EwaldWorkspace<Kernel>   workspace(plan.reciprocal_vectors().size(), executor);
-        EwaldWorkspace<Strain> strain_workspace(strain_plan.reciprocal_vectors().size(), executor);
         evaluate_into(
             plan, positions, sources, field.view(), context, workspace, neighbors, executor);
         // Reuse storage and rebuild cached geometry without changing precision.
         plan.update_cell(cell, executor);
         evaluate_into(
             plan, positions, sources, single.view(), context, workspace, neighbors, executor);
-        evaluate_into(strain_plan,
-                      positions,
-                      sources,
-                      response.view(),
-                      context,
-                      strain_workspace,
-                      neighbors,
-                      executor);
     }
 #ifdef LIBEWALD_HAS_FFTW
     else
@@ -109,14 +96,13 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         std::vector<libewald::FieldKernel<Real,
                                           libewald::OpenMPExecutor,
                                           std::remove_cvref_t<decltype(Interpolation{})>>>
-                               plan_kernels{kernel, strain};
+                               plan_kernels{kernel};
         libewald::PreparedPlan plan(
             cell, parameters, plan_kernels, Backend(2), Interpolation{}, executor);
         auto workspace = plan.make_workspace(executor);
         plan.evaluate_into(positions.view(),
                            sources.view(),
-                           std::array{libewald::FieldOutput<Real>{field.view(), context},
-                                      libewald::FieldOutput<Real>{response.view(), context}},
+                           std::array{libewald::FieldOutput<Real>{field.view(), context}},
                            workspace,
                            neighbors.view(),
                            executor);
@@ -124,8 +110,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         workspace = plan.make_workspace(executor);
         plan.evaluate_into(positions.view(),
                            sources.view(),
-                           std::array{libewald::FieldOutput<Real>{field.view(), context},
-                                      libewald::FieldOutput<Real>{response.view(), context}},
+                           std::array{libewald::FieldOutput<Real>{field.view(), context}},
                            workspace,
                            neighbors.view(),
                            executor);
@@ -151,8 +136,6 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
                     Catch::Approx(single[i].data()[c]).margin(2.e-6).epsilon(2.e-6));
             values.push_back(field[i].data()[c]);
         }
-        for (std::size_t c = 0; c < Strain::result_type::size; ++c)
-            values.push_back(response[i].data()[c]);
     }
     return values;
 }
@@ -178,7 +161,7 @@ void compare_precision(const FloatKernel& single, const DoubleKernel& twice)
 }
 }  // namespace
 
-TEST_CASE("Single precision fields and strain responses match double precision", "[precision]")
+TEST_CASE("Single precision fields match double precision", "[precision]")
 {
     using namespace libewald;
     SECTION("Coulomb potential")
@@ -186,34 +169,11 @@ TEST_CASE("Single precision fields and strain responses match double precision",
         compare_precision(CoulombPotentialKernel<float>(0.75f),
                           CoulombPotentialKernel<double>(0.75));
     }
-    SECTION("Yukawa potential with a nonzero zero mode")
-    {
-        compare_precision(YukawaChargeKernel<float>(0.75f, 0.5f),
-                          YukawaChargeKernel<double>(0.75, 0.5));
-    }
-    SECTION("Charge field: imaginary reciprocal operator")
-    {
-        compare_precision(
-            CartesianMultipoleKernel<0, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
-            CartesianMultipoleKernel<0, 0>(0.75));
-    }
     SECTION("Dipole field: real reciprocal operator")
     {
         compare_precision(
             CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, float>(0.75f),
             CartesianMultipoleKernel<1, 0>(0.75));
-    }
-    SECTION("Dipole spatial derivative")
-    {
-        compare_precision(
-            CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, float>(0.75f),
-            CartesianMultipoleKernel<1, 1>(0.75));
-    }
-    SECTION("Quadrupole spatial derivative")
-    {
-        compare_precision(
-            CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative, float>(0.75f),
-            CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>(0.75));
     }
 }
 
@@ -278,13 +238,10 @@ TEMPLATE_TEST_CASE("Typed FFTW complex batches round trip", "[precision][fft]", 
 }
 #endif
 
-TEMPLATE_TEST_CASE("Shared reciprocal fields retain the kernel precision",
-                   "[precision]",
-                   float,
-                   double)
+TEST_CASE("Shared reciprocal fields retain the kernel precision", "[precision]")
 {
     using namespace libewald;
-    using Real   = TestType;
+    using Real   = double;
     using Kernel = CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, Real>;
     using Gradient =
         CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, Real>;

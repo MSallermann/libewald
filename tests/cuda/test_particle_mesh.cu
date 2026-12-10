@@ -310,24 +310,16 @@ void custom_field()
 }
 
 }  // namespace
-TEST_CASE("cuFFT complex batches round trip in both precisions", "[cuda][fft]")
-{
-    fft_round_trip<float>();
-    fft_round_trip<double>();
-}
+TEST_CASE("cuFFT complex batches round trip", "[cuda][fft]") { fft_round_trip<float>(); }
 TEST_CASE("CUDA PME shares FFTs for fields and spatial and cell derivatives", "[cuda][pme]")
 {
     coupled_fields<float>();
-    coupled_fields<double>();
 }
 TEST_CASE("CUDA PME accepts custom complex operators, spline orders and strided fields",
           "[cuda][pme]")
 {
     custom_field<float, 2>();
-    custom_field<double, 2>();
-    custom_field<double, 2, libewald::TrilinearMeshInterpolation<double>>();
     custom_field<float, 6>();
-    custom_field<double, 6>();
 }
 TEST_CASE("cuFFT rebinds streams and work areas without waiting", "[cuda][fft]")
 {

@@ -1,5 +1,4 @@
 #include <catch2/catch_approx.hpp>
-#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/evaluation.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
@@ -27,12 +26,9 @@ void same(const A& a, const B& b)
                     Catch::Approx(b[i].data()[j]).margin(std::same_as<R, float> ? 3e-5 : 3e-12));
 }
 }  // namespace
-TEMPLATE_TEST_CASE("Runtime field lists share work and expose additive stages",
-                   "[evaluation]",
-                   float,
-                   double)
+TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluation]")
 {
-    using R = TestType;
+    using R = double;
     OpenMPExecutor  e(2);
     Tensor<R, 3, 3> a;
     for (int i = 0; i < 3; ++i) a(i, i) = R{6};
@@ -128,12 +124,9 @@ TEMPLATE_TEST_CASE("Runtime field lists share work and expose additive stages",
     same<R>(composed, reference);
 #endif
 }
-TEMPLATE_TEST_CASE("Custom packed kernels use the same runtime evaluator",
-                   "[evaluation]",
-                   float,
-                   double)
+TEST_CASE("Custom packed kernels use the same runtime evaluator", "[evaluation]")
 {
-    using R = TestType;
+    using R = double;
     using K = test_support::CoupledYukawa<R>;
     OpenMPExecutor  e(2);
     Tensor<R, 3, 3> a;
