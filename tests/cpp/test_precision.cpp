@@ -1,8 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/ewald.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/kernels/yukawa.hpp>

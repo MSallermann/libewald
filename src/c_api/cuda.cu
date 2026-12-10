@@ -3,7 +3,7 @@
 
 #include "kernel_ids.hpp"
 #include "neighbors.hpp"
-#include "plan.hpp"
+#include "prepared_plan.hpp"
 using namespace libewald;
 namespace bridge = libewald::detail::c_api;
 std::unique_ptr<ew_plan> make_cuda_plan(const ew_cell&         c,
@@ -13,9 +13,9 @@ std::unique_ptr<ew_plan> make_cuda_plan(const ew_cell&         c,
                                         const ew_execution&    e)
 {
     if (o.scalar_type == EW_FLOAT32)
-        return std::make_unique<bridge::Plan<float, CudaExecutor, CufftBackend<float>>>(
+        return std::make_unique<bridge::PreparedPlan<float, CudaExecutor, CufftBackend<float>>>(
             c, o, k, n, e, CufftBackend<float>{});
-    return std::make_unique<bridge::Plan<double, CudaExecutor, CufftBackend<double>>>(
+    return std::make_unique<bridge::PreparedPlan<double, CudaExecutor, CufftBackend<double>>>(
         c, o, k, n, e, CufftBackend<double>{});
 }
 ew_status cuda_kernel(unsigned       kind,

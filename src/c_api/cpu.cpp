@@ -1,6 +1,6 @@
 #include "kernel_ids.hpp"
 #include "neighbors.hpp"
-#include "plan.hpp"
+#include "prepared_plan.hpp"
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
@@ -15,10 +15,11 @@ std::unique_ptr<ew_plan> make_cpu_plan(const ew_cell&         c,
     const auto make = [&]<class R>() -> std::unique_ptr<ew_plan>
     {
 #ifdef LIBEWALD_HAS_FFTW
-        return std::make_unique<bridge::Plan<R, OpenMPExecutor, FftwBackend<R>>>(
+        return std::make_unique<bridge::PreparedPlan<R, OpenMPExecutor, FftwBackend<R>>>(
             c, o, k, n, e, FftwBackend<R>(o.method == EW_PME ? o.fft_threads : 1));
 #else
-        return std::make_unique<bridge::Plan<R, OpenMPExecutor, NoFft>>(c, o, k, n, e, NoFft{});
+        return std::make_unique<bridge::PreparedPlan<R, OpenMPExecutor, NoFft>>(
+            c, o, k, n, e, NoFft{});
 #endif
     };
     return o.scalar_type == EW_FLOAT32 ? make.template operator()<float>()

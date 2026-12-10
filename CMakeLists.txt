@@ -262,7 +262,14 @@ if(NOT SKBUILD)
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
-    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    # Keep the supported headers and implementation dependencies as separate
+    # install operations. Public templates include detail headers, so the
+    # latter must remain installed, but they are not an application interface.
+    install(DIRECTORY include/libewald/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libewald
+        PATTERN detail EXCLUDE)
+    install(DIRECTORY include/libewald/detail/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libewald/detail)
     install(EXPORT libewaldTargets NAMESPACE libewald::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libewald)
     configure_package_config_file(cmake/libewaldConfig.cmake.in

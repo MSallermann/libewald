@@ -1,7 +1,10 @@
 #pragma once
 
-/** @file ewald/mesh/tasks.hpp
- * @brief Shared mesh tasks; memory placement and scatter races are handled by executors.
+/** @file detail/mesh/tasks.hpp
+ * @brief Internal mesh tasks used by the prepared evaluator.
+ *
+ * Memory placement and scatter races are handled by the selected executor.
+ * This is not an application-facing mesh API.
  */
 #include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>

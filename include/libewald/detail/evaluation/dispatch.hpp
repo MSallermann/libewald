@@ -1,10 +1,17 @@
 #pragma once
+/** @file detail/evaluation/dispatch.hpp
+ * @brief Type-erased stage dispatch used by the prepared evaluator.
+ *
+ * This header is an implementation dependency of ``PreparedPlan``. Numerical
+ * work remains instantiated for each concrete kernel model; only the coarse
+ * stage boundary is type-erased.
+ */
+#include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
-#include <libewald/ewald/mesh/tasks.hpp>
 #include <libewald/ewald/summation/concepts.hpp>
 #include <memory>
 #include <variant>

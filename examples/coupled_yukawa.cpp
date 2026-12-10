@@ -7,7 +7,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <libewald/ewald.hpp>
+#include <libewald/ewald/strain.hpp>
 #include <vector>
 
 #include "coupled_yukawa.hpp"

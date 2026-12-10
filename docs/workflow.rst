@@ -149,7 +149,7 @@ Where the code lives
    * - ``ewald/evaluation.hpp``, ``ewald/evaluation/``
      - Runtime-sized prepared field lists and reusable workspaces.
    * - ``ewald/mesh/``
-     - Mesh plans, shared field channels, interpolation, FFT interface, reciprocal stage.
+     - Public mesh geometry, interpolation, FFT interfaces, and mesh parameters.
    * - ``ewald/strain.hpp``, ``ewald/spatial_derivatives.hpp``
      - Analytical field derivatives under cell deformation.
    * - ``core/kernel.hpp``, ``kernels/``
@@ -161,9 +161,15 @@ Where the code lives
    * - ``core/``
      - Tensor storage, periodic cells, lattice vectors, neighbor lists, and execution policies.
    * - ``detail/``
-     - Internal implementation; not an application interface.
+     - Installed implementation dependencies for public templates; not an application interface.
    * - ``backends/``
      - FFT adapters. FFTW implementation lives in ``src/backends/fftw.cpp``.
 
-``core.hpp`` is the dependency-light template-layer umbrella. ``ewald.hpp`` is
-the complete C++ umbrella include.
+``core.hpp`` is the dependency-light template-layer umbrella. ``ewald/evaluation.hpp``
+is the focused prepared-evaluation include, while ``ewald.hpp`` is the complete
+C++ umbrella include. Empirical convergence helpers are opt-in through
+``ewald/convergence.hpp``.
+
+Headers below ``detail/`` are installed because public templates require their
+definitions, but they are implementation dependencies rather than application
+interfaces and may change without API guarantees.

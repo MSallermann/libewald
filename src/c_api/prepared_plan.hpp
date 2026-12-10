@@ -1,27 +1,21 @@
 #pragma once
-#include <libewald/detail/c_bridge/import.hpp>
-
-#include "handles.hpp"
+/** @file prepared_plan.hpp
+ * @brief C-API bridge for the runtime-sized C++ prepared evaluator.
+ */
+#include "common.hpp"
 namespace libewald::detail::c_api
 {
-inline void memory(ew_memory_space space, int device, const ew_execution& e)
-{
-    if (e.backend == EW_OPENMP ? space != EW_HOST_MEMORY
-                               : (space != EW_DEVICE_MEMORY || device != e.device_id))
-        throw std::invalid_argument("Storage memory space/device does not match executor");
-}
-
 template <class R, class E, class B>
-class Plan final : public ew_plan
+class PreparedPlan final : public ew_plan
 {
-    using Core = PreparedPlan<R, E, B>;
+    using Core = libewald::PreparedPlan<R, E, B>;
     struct Work final : ew_workspace
     {
         typename Core::Workspace                 core;
         std::vector<std::vector<std::ptrdiff_t>> strides;
         std::vector<ContextPayload>              contexts;
         std::vector<FieldOutput<R>>              outputs;
-        Work(const Plan& p, const E& e)
+        Work(const PreparedPlan& p, const E& e)
             : core(p.core_.make_workspace(e)), contexts(p.shapes_.size())
         {
             strides.emplace_back(2);
@@ -96,12 +90,12 @@ class Plan final : public ew_plan
     }
 
    public:
-    Plan(const ew_cell&         c,
-         const ew_plan_options& o,
-         ew_kernel* const*      k,
-         std::size_t            n,
-         const ew_execution&    e,
-         B                      backend)
+    PreparedPlan(const ew_cell&         c,
+                 const ew_plan_options& o,
+                 ew_kernel* const*      k,
+                 std::size_t            n,
+                 const ew_execution&    e,
+                 B                      backend)
         : core_(prepare(c, o, k, n, e, std::move(backend)))
     {
         const auto& info = k[0]->implementation.info;

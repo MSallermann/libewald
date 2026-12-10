@@ -318,18 +318,19 @@ struct Workspace
     std::vector<std::shared_ptr<Kernel>> kernels;
     std::shared_ptr<ew_workspace>        handle;
 };
-struct Plan
+/** Owns one C-API prepared plan and keeps its kernel owners alive. */
+struct PreparedPlanHandle
 {
     std::vector<std::shared_ptr<Kernel>> kernels;
     std::shared_ptr<ew_plan>             handle;
-    Plan(const py::object&                    lattice,
-         std::vector<std::shared_ptr<Kernel>> fields,
-         double                               real_cutoff,
-         double                               reciprocal_cutoff,
-         const Executor&                      executor,
-         const py::object&                    grid,
-         std::size_t                          order,
-         std::size_t                          fft_threads)
+    PreparedPlanHandle(const py::object&                    lattice,
+                       std::vector<std::shared_ptr<Kernel>> fields,
+                       double                               real_cutoff,
+                       double                               reciprocal_cutoff,
+                       const Executor&                      executor,
+                       const py::object&                    grid,
+                       std::size_t                          order,
+                       std::size_t                          fft_threads)
         : kernels(std::move(fields))
     {
         if (kernels.empty()) throw py::value_error("kernel list is empty");
@@ -661,7 +662,7 @@ PYBIND11_MODULE(_core, m)
              py::arg("executor"));
     py::class_<Workspace>(
         m, "Workspace", "Reusable scratch; create with plan.make_workspace(executor).");
-    py::class_<Plan>(m, "PreparedPlan")
+    py::class_<PreparedPlanHandle>(m, "PreparedPlan")
         .def(py::init<const py::object&,
                       std::vector<std::shared_ptr<Kernel>>,
                       double,
@@ -679,10 +680,10 @@ PYBIND11_MODULE(_core, m)
              py::arg("grid")         = py::none(),
              py::arg("spline_order") = 4,
              py::arg("fft_threads")  = 1)
-        .def("make_workspace", &Plan::make_workspace, py::arg("executor"))
-        .def("update_cell", &Plan::update_cell, py::arg("cell"), py::arg("executor"))
+        .def("make_workspace", &PreparedPlanHandle::make_workspace, py::arg("executor"))
+        .def("update_cell", &PreparedPlanHandle::update_cell, py::arg("cell"), py::arg("executor"))
         .def("evaluate_into",
-             &Plan::evaluate,
+             &PreparedPlanHandle::evaluate,
              py::arg("positions"),
              py::arg("sources"),
              py::arg("outputs"),
@@ -694,16 +695,17 @@ PYBIND11_MODULE(_core, m)
              py::arg("stage")     = EW_COMPLETE,
              py::arg("write")     = EW_OVERWRITE,
              "Borrow buffers and evaluate ordered fields. CUDA is synchronized before returning.")
-        .def_property_readonly(
-            "dtype", [](const Plan& p) { return dtype(p.kernels.front()->info.scalar_type); })
+        .def_property_readonly("dtype",
+                               [](const PreparedPlanHandle& p)
+                               { return dtype(p.kernels.front()->info.scalar_type); })
         .def_property_readonly("source_shape",
-                               [](const Plan& p)
+                               [](const PreparedPlanHandle& p)
                                {
                                    const auto& i = p.kernels.front()->info;
                                    return shape(i.source_rank, i.source_shape);
                                })
         .def_property_readonly("result_shapes",
-                               [](const Plan& p)
+                               [](const PreparedPlanHandle& p)
                                {
                                    py::tuple result(p.kernels.size());
                                    for (std::size_t n = 0; n < p.kernels.size(); ++n)

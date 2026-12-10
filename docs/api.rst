@@ -175,8 +175,6 @@ specializations and sign conventions.
 .. doxygenclass:: libewald::TesseralMultipoleKernel
    :members:
 
-.. doxygennamespace:: libewald::multipole
-
 .. doxygenenum:: libewald::MultipoleKernelConvention
 
 .. doxygenstruct:: libewald::MultipoleZeroModeContext

@@ -1,7 +1,14 @@
 #pragma once
 
+/** @file ewald.hpp
+ * @brief Complete public C++ API umbrella.
+ *
+ * Include ``core.hpp`` or ``ewald/evaluation.hpp`` when a narrower dependency
+ * boundary is preferable. Validation-only convergence utilities are available
+ * separately from ``ewald/convergence.hpp``.
+ */
+
 #include <libewald/core.hpp>
-#include <libewald/ewald/convergence/field.hpp>
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
