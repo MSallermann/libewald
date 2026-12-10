@@ -178,7 +178,7 @@ Reciprocal-space contribution
        reciprocal.mode_count(), executor);
    reciprocal.evaluate_into(positions, sources, reciprocal_field, workspace, executor);
 
-Include ``libewald/ewald/reciprocal_space.hpp``. Inputs and outputs are device field
+Include ``libewald/ewald/direct/reciprocal_space.hpp``. Inputs and outputs are device field
 views; execution, transfers, and lifetime rules match the real-space plan.
 Workspace capacity counts reciprocal vectors. After ``update_cell(cell, executor)``,
 call ``workspace.prepare(reciprocal.mode_count(), executor)``. See

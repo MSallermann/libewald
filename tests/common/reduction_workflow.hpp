@@ -4,7 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/direct.hpp>
-#include <libewald/ewald/reciprocal_space.hpp>
+#include <libewald/ewald/direct/reciprocal_space.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <vector>
 

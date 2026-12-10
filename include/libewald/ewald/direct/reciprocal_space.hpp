@@ -1,6 +1,6 @@
 #pragma once
 
-/** @file ewald/reciprocal_space.hpp
+/** @file ewald/direct/reciprocal_space.hpp
  * @brief Prepared CPU/CUDA nonzero reciprocal-space evaluation.
  */
 

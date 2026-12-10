@@ -6,8 +6,8 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
 #include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/direct/reciprocal_space.hpp>
 #include <libewald/ewald/real_space.hpp>
-#include <libewald/ewald/reciprocal_space.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/yukawa.hpp>

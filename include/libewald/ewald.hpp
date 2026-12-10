@@ -4,6 +4,7 @@
 #include <libewald/ewald/convergence/field.hpp>
 #include <libewald/ewald/convergence/particle_mesh.hpp>
 #include <libewald/ewald/direct.hpp>
+#include <libewald/ewald/direct/reciprocal_space.hpp>
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
@@ -11,7 +12,6 @@
 #include <libewald/ewald/mesh/reciprocal.hpp>
 #include <libewald/ewald/particle_mesh.hpp>
 #include <libewald/ewald/real_space.hpp>
-#include <libewald/ewald/reciprocal_space.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
