@@ -19,6 +19,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,39 +31,28 @@ template <class NeighborList>
 using neighbor_range_t = decltype(std::declval<const NeighborList&>().neighbors(std::size_t{}));
 }
 
-/**
- * @brief Concept for a real-space candidate-neighbor provider.
- *
- * A provider contains one duplicate-free source-index range for each target
- * particle. The indices identify particles, not periodic images. libewald
- * performs periodic-image enumeration and the exact cutoff test after the
- * provider returns its candidates.
- */
-template <class NeighborList>
-concept RealSpaceNeighborList =
-    requires(const NeighborList& list, std::size_t target) {
-        { list.particle_count() } -> std::convertible_to<std::size_t>;
-        { list.neighbors(target) };
-    } && std::ranges::input_range<detail::neighbor_range_t<NeighborList>> &&
-    std::convertible_to<std::ranges::range_reference_t<detail::neighbor_range_t<NeighborList>>,
-                        std::size_t>;
+/** @brief One source particle and one candidate Cartesian lattice translation. */
+struct NeighborImage
+{
+    std::size_t source;
+    std::size_t translation;
+};
 
 namespace detail
 {
-// One range serves explicit CSR indices and implicit all-pairs rows. Unlike
-// std::span/std::views::iota, its iteration is callable from CUDA device code.
-struct NeighborRange
+struct AllPairsNeighborImageRange
 {
     struct Iterator
     {
-        using value_type             = std::size_t;
-        using difference_type        = std::ptrdiff_t;
-        using iterator_concept       = std::forward_iterator_tag;
-        const std::size_t*   indices = nullptr;
-        std::size_t          index   = 0;
-        LIBEWALD_HOST_DEVICE std::size_t operator*() const
+        using value_type       = NeighborImage;
+        using difference_type  = std::ptrdiff_t;
+        using iterator_concept = std::forward_iterator_tag;
+        std::size_t                        particle_count;
+        std::size_t                        translation_count;
+        std::size_t                        index;
+        LIBEWALD_HOST_DEVICE NeighborImage operator*() const
         {
-            return indices ? indices[index] : index;
+            return {index / translation_count, index % translation_count};
         }
         LIBEWALD_HOST_DEVICE Iterator& operator++()
         {
@@ -77,81 +67,266 @@ struct NeighborRange
         }
         LIBEWALD_HOST_DEVICE bool operator==(const Iterator& other) const = default;
     };
-    const std::size_t*            indices;
+    std::size_t                   particle_count, translation_count;
+    LIBEWALD_HOST_DEVICE Iterator begin() const { return {particle_count, translation_count, 0}; }
+    LIBEWALD_HOST_DEVICE Iterator end() const
+    {
+        return {particle_count, translation_count, particle_count * translation_count};
+    }
+    LIBEWALD_HOST_DEVICE std::size_t size() const { return particle_count * translation_count; }
+};
+
+struct StridedNeighborImageRange
+{
+    struct Iterator
+    {
+        using value_type                                       = NeighborImage;
+        using difference_type                                  = std::ptrdiff_t;
+        using iterator_concept                                 = std::forward_iterator_tag;
+        const std::size_t*                 source_indices      = nullptr;
+        const std::size_t*                 translation_indices = nullptr;
+        std::ptrdiff_t                     source_stride       = 1;
+        std::ptrdiff_t                     translation_stride  = 1;
+        std::size_t                        index               = 0;
+        LIBEWALD_HOST_DEVICE NeighborImage operator*() const
+        {
+            const auto offset = static_cast<std::ptrdiff_t>(index);
+            return {source_indices[offset * source_stride],
+                    translation_indices[offset * translation_stride]};
+        }
+        LIBEWALD_HOST_DEVICE Iterator& operator++()
+        {
+            ++index;
+            return *this;
+        }
+        LIBEWALD_HOST_DEVICE Iterator operator++(int)
+        {
+            auto previous = *this;
+            ++*this;
+            return previous;
+        }
+        LIBEWALD_HOST_DEVICE bool operator==(const Iterator& other) const = default;
+    };
+    const std::size_t*            source_indices;
+    const std::size_t*            translation_indices;
+    std::ptrdiff_t                source_stride, translation_stride;
     std::size_t                   first, last;
-    LIBEWALD_HOST_DEVICE Iterator begin() const { return {indices, first}; }
-    LIBEWALD_HOST_DEVICE Iterator end() const { return {indices, last}; }
+    LIBEWALD_HOST_DEVICE Iterator begin() const
+    {
+        return {source_indices, translation_indices, source_stride, translation_stride, first};
+    }
+    LIBEWALD_HOST_DEVICE Iterator end() const
+    {
+        return {source_indices, translation_indices, source_stride, translation_stride, last};
+    }
     LIBEWALD_HOST_DEVICE std::size_t size() const { return last - first; }
 };
 }  // namespace detail
 
 /**
- * @brief Borrowed CSR neighbor rows, usable on CPU or GPU.
+ * @brief Borrowed image-aware neighbor rows with configurable index strides.
  *
- * Offsets has particle_count + 1 entries, starts at zero, and is nondecreasing.
- * Indices contains offsets[particle_count] valid source indices. Each row is a
- * full directed candidate list with no duplicates, not a half list. Include
- * the target itself whenever periodic self images can contribute.
- * Pointers must be accessible to the selected executor. No copies or validation
- * of individual indices are performed. Owners must outlive queued evaluations.
+ * The translation table is generated for the neighbor-list candidate cutoff,
+ * normally ``real_cutoff + skin``. Entries identify a source particle and an
+ * index into that table. All pointers must be accessible to the selected
+ * executor and remain valid for the evaluation.
  */
-class NeighborListView
+class ExternalNeighborList
 {
    public:
-    /// @brief Borrow CSR storage; even an empty list has one zero offset.
-    LIBEWALD_HOST_DEVICE NeighborListView(const std::size_t* offsets,
-                                          const std::size_t* indices,
-                                          std::size_t        particle_count) noexcept
-        : offsets_(offsets), indices_(indices), count_(particle_count)
+    /**
+     * @brief Borrow caller-owned row, source, and translation buffers.
+     *
+     * All index strides are measured in ``std::size_t`` elements. They may be
+     * negative, which permits a view into a reversed or interleaved buffer.
+     * The translation vectors themselves are packed ``Tensor<Real, 3>``
+     * objects and have the scalar size supplied by the constructor.
+     *
+     * The buffers remain owned by the caller and must stay alive and accessible
+     * to the selected executor until all evaluations using this object finish.
+     */
+    LIBEWALD_HOST_DEVICE ExternalNeighborList(const std::size_t* offsets,
+                                              std::ptrdiff_t     offset_stride,
+                                              const std::size_t* source_indices,
+                                              std::ptrdiff_t     source_stride,
+                                              const std::size_t* translation_indices,
+                                              std::ptrdiff_t     translation_stride,
+                                              std::size_t        particle_count,
+                                              const void*        translations,
+                                              std::size_t        translation_count,
+                                              std::size_t        translation_scalar_size) noexcept
+        : offsets_(offsets),
+          offset_stride_(offset_stride),
+          source_indices_(source_indices),
+          source_stride_(source_stride),
+          translation_indices_(translation_indices),
+          translation_stride_(translation_stride),
+          count_(particle_count),
+          translations_(translations),
+          translation_count_(translation_count),
+          translation_scalar_size_(translation_scalar_size)
     {
     }
-    /// @brief Return the number of target rows.
+
+    template <std::floating_point Real>
+    LIBEWALD_HOST_DEVICE ExternalNeighborList(const std::size_t*     offsets,
+                                              std::ptrdiff_t         offset_stride,
+                                              const std::size_t*     source_indices,
+                                              std::ptrdiff_t         source_stride,
+                                              const std::size_t*     translation_indices,
+                                              std::ptrdiff_t         translation_stride,
+                                              std::size_t            particle_count,
+                                              const Tensor<Real, 3>* translations,
+                                              std::size_t            translation_count) noexcept
+        : ExternalNeighborList(offsets,
+                               offset_stride,
+                               source_indices,
+                               source_stride,
+                               translation_indices,
+                               translation_stride,
+                               particle_count,
+                               static_cast<const void*>(translations),
+                               translation_count,
+                               sizeof(Real))
+    {
+    }
+
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t particle_count() const noexcept
     {
         return count_;
     }
-    /// @brief Return a device-callable range of source indices for a target.
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto neighbors(std::size_t target) const noexcept
     {
         assert(target < count_);
-        return detail::NeighborRange{indices_, offsets_[target], offsets_[target + 1]};
+        const auto row   = static_cast<std::ptrdiff_t>(target) * offset_stride_;
+        const auto first = offsets_[row];
+        const auto last  = offsets_[row + offset_stride_];
+        return detail::StridedNeighborImageRange{source_indices_,
+                                                 translation_indices_,
+                                                 source_stride_,
+                                                 translation_stride_,
+                                                 first,
+                                                 last};
     }
-
-    /// @brief Borrow CSR row offsets in executor-accessible memory.
-    const std::size_t* offsets() const noexcept { return offsets_; }
-    /// @brief Borrow CSR source indices in executor-accessible memory.
-    const std::size_t* indices() const noexcept { return indices_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const void* translations() const noexcept
+    {
+        return translations_;
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t translation_count() const noexcept
+    {
+        return translation_count_;
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t translation_scalar_size() const noexcept
+    {
+        return translation_scalar_size_;
+    }
+    [[nodiscard]] const std::size_t* offsets() const noexcept { return offsets_; }
+    [[nodiscard]] std::ptrdiff_t     offset_stride() const noexcept { return offset_stride_; }
+    [[nodiscard]] const std::size_t* source_indices() const noexcept { return source_indices_; }
+    [[nodiscard]] std::ptrdiff_t     source_stride() const noexcept { return source_stride_; }
+    [[nodiscard]] const std::size_t* translation_indices() const noexcept
+    {
+        return translation_indices_;
+    }
+    [[nodiscard]] std::ptrdiff_t translation_stride() const noexcept { return translation_stride_; }
 
    private:
     const std::size_t* offsets_;
-    const std::size_t* indices_;
+    std::ptrdiff_t     offset_stride_;
+    const std::size_t* source_indices_;
+    std::ptrdiff_t     source_stride_;
+    const std::size_t* translation_indices_;
+    std::ptrdiff_t     translation_stride_;
     std::size_t        count_;
+    const void*        translations_;
+    std::size_t        translation_count_;
+    std::size_t        translation_scalar_size_;
 };
 
-/** @brief Allocation-free unfiltered neighbor provider for either executor. */
+/**
+ * @brief Allocation-free all-pairs provider bound to a translation table at evaluation time.
+ *
+ * The one-argument constructor is an unbound token used by ``PreparedPlan``.
+ * Before launching a real-space stage, the plan binds its candidate translation
+ * table with ``with_translations``. This keeps the public all-pairs call site
+ * allocation-free while ensuring every real-space provider exposes image-aware
+ * rows to the summation kernel.
+ */
 class AllPairsNeighborList
 {
    public:
-    /// @brief Construct a provider representing particle_count targets and sources.
+    /// @brief Construct an unbound provider representing particle_count targets and sources.
     LIBEWALD_HOST_DEVICE explicit AllPairsNeighborList(std::size_t particle_count) noexcept
         : count_(particle_count)
     {
     }
-    /// @brief Return the number of target rows.
+    /// @brief Bind the translation table used by a real-space evaluation.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE AllPairsNeighborList
+    with_translations(const void* translations,
+                      std::size_t translation_count,
+                      std::size_t scalar_size) const noexcept
+    {
+        return {count_, translations, translation_count, scalar_size};
+    }
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t particle_count() const noexcept
     {
         return count_;
     }
-    /// @brief Return all source indices for a target, including the target itself.
+    /// @brief Return every source and bound periodic image for a target.
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto neighbors(std::size_t target) const noexcept
     {
         assert(target < count_);
-        return detail::NeighborRange{nullptr, 0, count_};
+        return detail::AllPairsNeighborImageRange{count_, translation_count_};
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const void* translations() const noexcept
+    {
+        return translations_;
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t translation_count() const noexcept
+    {
+        return translation_count_;
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t translation_scalar_size() const noexcept
+    {
+        return translation_scalar_size_;
     }
 
    private:
+    LIBEWALD_HOST_DEVICE AllPairsNeighborList(std::size_t particle_count,
+                                              const void* translations,
+                                              std::size_t translation_count,
+                                              std::size_t scalar_size) noexcept
+        : count_(particle_count),
+          translations_(translations),
+          translation_count_(translation_count),
+          translation_scalar_size_(scalar_size)
+    {
+    }
     std::size_t count_;
+    const void* translations_            = nullptr;
+    std::size_t translation_count_       = 0;
+    std::size_t translation_scalar_size_ = 0;
 };
+
+/**
+ * @brief Concept for the image-aware real-space neighbor-list interface.
+ *
+ * Every accepted provider returns source/translation pairs and supplies the
+ * translation table used by those pairs. This is the only neighbor-list
+ * protocol supported by the real-space summation layer.
+ */
+template <class NeighborList>
+concept RealSpaceNeighborList =
+    requires(const NeighborList& list, std::size_t target) {
+        { list.particle_count() } -> std::convertible_to<std::size_t>;
+        { list.neighbors(target) };
+        { list.translations() } -> std::same_as<const void*>;
+        { list.translation_count() } -> std::convertible_to<std::size_t>;
+        { list.translation_scalar_size() } -> std::convertible_to<std::size_t>;
+    } && std::ranges::input_range<detail::neighbor_range_t<NeighborList>> &&
+    std::same_as<
+        std::remove_cvref_t<std::ranges::range_reference_t<detail::neighbor_range_t<NeighborList>>>,
+        NeighborImage>;
 
 namespace detail
 {
@@ -166,7 +341,7 @@ struct BuildVerletRow
     Real                   cutoff;
     std::size_t*           counts;
     const std::size_t*     offsets;
-    std::size_t*           indices;
+    NeighborImage*         images;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t target) const
     {
@@ -177,15 +352,17 @@ struct BuildVerletRow
             Tensor<Real, 3> displacement;
             for (std::size_t axis = 0; axis < 3; ++axis)
                 displacement(axis) = positions(target, axis) - positions(source, axis);
-            if (visit_cached_images(cell,
-                                    displacement,
-                                    translations,
-                                    translation_count,
-                                    cutoff,
-                                    [](const auto&) { return true; }))
+            const auto centered = centered_displacement(cell, displacement);
+            for (std::size_t image = 0; image < translation_count; ++image)
             {
-                if constexpr (Fill) indices[output] = source;
-                ++output;
+                auto vector = centered;
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    vector(axis) += translations[image](axis);
+                if (vector_norm(vector) <= cutoff)
+                {
+                    if constexpr (Fill) images[output] = {source, image};
+                    ++output;
+                }
             }
         }
         if constexpr (!Fill) counts[target] = output;
@@ -227,10 +404,11 @@ struct CheckVerletMovement
  * @tparam Real Floating-point precision of positions and geometry.
  * @tparam Executor OpenMPExecutor, SerialExecutor, or CudaExecutor.
  *
- * Both backends count and fill the same full directed CSR rows. A pair is a
- * candidate if any periodic image lies within cutoff + skin. Construction is
- * currently O(N^2); evaluation visits only the stored candidates. Self indices
- * are retained to support noncentral periodic images.
+ * Both backends count and fill the same full directed row ranges. Each row stores
+ * every source/image candidate within cutoff + skin, so evaluation does not
+ * rescan the translation table. Construction is currently O(N^2) in particles
+ * and candidate translations. Self images are retained; the real-space loop
+ * removes only the zero-displacement self term.
  *
  * Rebuilding is explicit and may allocate. Evaluation through view() and
  * needs_rebuild() reuse storage. CUDA checks synchronize to return a host bool;
@@ -275,7 +453,7 @@ class VerletNeighborList
         const Real candidate_cutoff = cutoff + skin;
         detail::validate_cutoff(candidate_cutoff);
         const auto count = positions.size();
-        // Bound both worst-case CSR size and component storage before allocation.
+        // Bound both worst-case row storage and component storage before allocation.
         if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()) - 1 ||
             (count != 0 && count > std::numeric_limits<std::size_t>::max() / count))
             throw std::length_error("Verlet neighbor-list particle count exceeds supported size");
@@ -303,7 +481,7 @@ class VerletNeighborList
                                                                     nullptr},
             executor);
         const auto index_count = Backend::scan(counts, offsets, executor);
-        auto       indices     = Backend::template allocate<std::size_t>(index_count, executor);
+        auto       images      = Backend::template allocate<NeighborImage>(index_count, executor);
         Backend::for_each(
             count,
             detail::BuildVerletRow<true, Real, decltype(borrowed)>{cell,
@@ -313,19 +491,20 @@ class VerletNeighborList
                                                                    candidate_cutoff,
                                                                    nullptr,
                                                                    offsets.data(),
-                                                                   indices.data()},
+                                                                   images.data()},
             executor);
         typename Backend::MovementCheck movement(count, executor);
         Backend::synchronize(executor);
         // Commit only after all preparation succeeds; old views are now invalidated.
-        reference_ = std::move(reference);
-        offsets_   = std::move(offsets);
-        indices_   = std::move(indices);
-        movement_  = std::move(movement);
-        cell_      = cell;
-        cutoff_    = cutoff;
-        skin_      = skin;
-        count_     = count;
+        reference_    = std::move(reference);
+        offsets_      = std::move(offsets);
+        images_       = std::move(images);
+        translations_ = std::move(translations);
+        movement_     = std::move(movement);
+        cell_         = cell;
+        cutoff_       = cutoff;
+        skin_         = skin;
+        count_        = count;
     }
 
     /** @brief Check cell, count, cutoff, and maximum displacement against half the skin.
@@ -361,10 +540,25 @@ class VerletNeighborList
         return Backend::any_flag(*movement_, executor);
     }
 
-    /// @brief Borrow CSR rows in the executor's memory space; invalidated by rebuild.
-    [[nodiscard]] NeighborListView view() const noexcept
+    /// @brief Borrow image-aware rows in the executor's memory space; invalidated by rebuild.
+    [[nodiscard]] ExternalNeighborList view() const noexcept
     {
-        return {offsets_.data(), indices_.data(), count_};
+        static_assert(sizeof(NeighborImage) == 2 * sizeof(std::size_t));
+        const auto*    image               = images_.data();
+        const auto*    source_indices      = image ? &image->source : nullptr;
+        const auto*    translation_indices = image ? &image->translation : nullptr;
+        constexpr auto translation_stride =
+            static_cast<std::ptrdiff_t>(sizeof(NeighborImage) / sizeof(std::size_t));
+        return {offsets_.data(),
+                1,
+                source_indices,
+                translation_stride,
+                translation_indices,
+                translation_stride,
+                count_,
+                translations_.data(),
+                translations_.size(),
+                sizeof(Real)};
     }
     /// @brief Return the number of particles represented by this list.
     [[nodiscard]] std::size_t particle_count() const noexcept { return count_; }
@@ -375,16 +569,28 @@ class VerletNeighborList
     {
         return view().neighbors(target);
     }
+    /// @brief Borrow the candidate translation table in executor-accessible storage.
+    [[nodiscard]] const void* translations() const noexcept { return translations_.data(); }
+    /// @brief Return the number of candidate translations.
+    [[nodiscard]] std::size_t translation_count() const noexcept { return translations_.size(); }
+    /// @brief Return the scalar size of entries in the translation table.
+    [[nodiscard]] constexpr std::size_t translation_scalar_size() const noexcept
+    {
+        return sizeof(Real);
+    }
 
    private:
     std::optional<PeriodicCell<Real>>                      cell_;
     Buffer<Real>                                           reference_;
-    Buffer<std::size_t>                                    offsets_, indices_;
+    Buffer<std::size_t>                                    offsets_;
+    Buffer<NeighborImage>                                  images_;
+    Buffer<Tensor<Real, 3>>                                translations_;
     mutable std::optional<typename Backend::MovementCheck> movement_;
     Real                                                   cutoff_ = Real{0}, skin_ = Real{0};
     std::size_t                                            count_ = 0;
 };
 
 static_assert(RealSpaceNeighborList<AllPairsNeighborList>);
-static_assert(RealSpaceNeighborList<NeighborListView>);
+static_assert(RealSpaceNeighborList<ExternalNeighborList>);
+static_assert(RealSpaceNeighborList<VerletNeighborList<>>);
 }  // namespace libewald

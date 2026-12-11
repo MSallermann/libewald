@@ -259,7 +259,7 @@ class PreparedPlan
     /** @brief Evaluate a selected contribution without allocations or synchronization.
      * All bindings and workspace state are checked before output writes. Contexts
      * are required only for complete/zero-mode evaluation. Neighbor rows are used
-     * only for complete/real-space evaluation. Explicit CSR and all-pairs lists
+     * only for complete/real-space evaluation. Explicit image-aware and all-pairs lists
      * are supported; no neighbor list is rebuilt implicitly. CUDA output/storage
      * must outlive queued work. Input/output aliasing is not supported.
      */

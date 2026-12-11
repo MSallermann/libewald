@@ -14,7 +14,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 4u
+#define EW_ABI_VERSION 5u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -65,8 +65,8 @@ extern "C"
     /** @brief Candidate-row representation. */
     typedef enum
     {
-        EW_ALL_PAIRS     = 0,
-        EW_CSR_NEIGHBORS = 1
+        EW_ALL_PAIRS           = 0,
+        EW_CSR_IMAGE_NEIGHBORS = 1
     } ew_neighbor_kind;
     /** @brief Reference-counted immutable compiled kernel. */
     typedef struct ew_kernel ew_kernel;
@@ -106,18 +106,27 @@ extern "C"
         ew_tensor_view    field;    ///< Writable output descriptor.
         const ew_context* context;  ///< Borrowed host zero-mode context.
     } ew_output;
-    /** @brief Explicit all-pairs or full directed CSR candidate rows, including self images.
-     * CSR offsets has particle_count+1 entries; indices are source particle indices.
-     * Rows must be duplicate-free and contain every candidate required by the cutoff.
-     * Device CSR data is not downloaded or scanned. Storage is borrowed.
+    /** @brief Explicit all-pairs or full directed image-aware candidate rows.
+     * Row offsets has particle_count+1 entries. Source and translation indices
+     * are separate borrowed buffers and their signed strides are measured in
+     * bytes, so interleaved or reversed caller-owned layouts are supported. The
+     * translation table must cover the candidate cutoff used to build the list,
+     * normally real cutoff plus skin. Device data is not downloaded or scanned.
      */
     typedef struct
     {
-        ew_neighbor_kind kind;            ///< All-pairs enumeration or explicit CSR rows.
+        ew_neighbor_kind kind;            ///< All-pairs or image-aware rows.
         size_t           particle_count;  ///< Number of particles and target rows.
-        const size_t*    offsets;         ///< Borrowed CSR row offsets; particle_count + 1 entries.
-        const size_t*    indices;  ///< Borrowed source indices; offsets[particle_count] entries.
-        ew_memory_space  memory_space;  ///< Address space containing the numerical values.
+        const size_t*    offsets;         ///< Borrowed row offsets at offsets[i*offsets_stride].
+        ptrdiff_t        offsets_stride;  ///< Signed byte stride between row offsets.
+        const size_t*    source_indices;  ///< Borrowed source indices for each image entry.
+        ptrdiff_t        source_stride;   ///< Signed byte stride between source indices.
+        const size_t*    translation_indices;  ///< Borrowed translation index for each entry.
+        ptrdiff_t        translation_stride;   ///< Signed byte stride between translation indices.
+        const void*      translations;         ///< Packed xyz Cartesian translations.
+        size_t           translation_count;
+        ew_scalar_type   translation_scalar_type;
+        ew_memory_space  memory_space;  ///< Address space containing numerical values.
         int              device_id;     ///< CUDA device ordinal; -1 for host storage.
     } ew_neighbor_view;
     /** @brief Precision, cutoffs, and reciprocal algorithm fixed during preparation. */

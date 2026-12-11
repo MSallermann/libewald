@@ -151,8 +151,38 @@ ew_kernel_mesh describe(ComplexView<R> m)
 inline EvaluationNeighbors neighbors(const ew_neighbor_view& n)
 {
     if (n.kind == EW_ALL_PAIRS) return AllPairsNeighborList(n.particle_count);
-    if (n.kind != EW_CSR_NEIGHBORS) throw std::invalid_argument("Invalid neighbor kind");
-    return NeighborListView(n.offsets, n.indices, n.particle_count);
+    if (n.kind != EW_CSR_IMAGE_NEIGHBORS) throw std::invalid_argument("Invalid neighbor kind");
+    const auto stride = [](std::ptrdiff_t bytes)
+    {
+        if (bytes % static_cast<std::ptrdiff_t>(sizeof(std::size_t)) != 0)
+            throw std::invalid_argument("Neighbor index stride is not a size_t multiple");
+        return bytes / static_cast<std::ptrdiff_t>(sizeof(std::size_t));
+    };
+    if (n.offsets_stride == 0 || n.source_stride == 0 || n.translation_stride == 0)
+        throw std::invalid_argument("Neighbor index strides must be nonzero");
+    if (n.translation_scalar_type == EW_FLOAT32)
+        return ExternalNeighborList(n.offsets,
+                                    stride(n.offsets_stride),
+                                    n.source_indices,
+                                    stride(n.source_stride),
+                                    n.translation_indices,
+                                    stride(n.translation_stride),
+                                    n.particle_count,
+                                    n.translations,
+                                    n.translation_count,
+                                    sizeof(float));
+    if (n.translation_scalar_type == EW_FLOAT64)
+        return ExternalNeighborList(n.offsets,
+                                    stride(n.offsets_stride),
+                                    n.source_indices,
+                                    stride(n.source_stride),
+                                    n.translation_indices,
+                                    stride(n.translation_stride),
+                                    n.particle_count,
+                                    n.translations,
+                                    n.translation_count,
+                                    sizeof(double));
+    throw std::invalid_argument("Invalid neighbor translation precision");
 }
 inline ew_neighbor_view describe(const EvaluationNeighbors& neighbors, const ew_execution& e)
 {
@@ -163,14 +193,28 @@ inline ew_neighbor_view describe(const EvaluationNeighbors& neighbors, const ew_
         [&](const auto& n)
         {
             result.particle_count = n.particle_count();
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(n)>, NeighborListView>)
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(n)>, ExternalNeighborList>)
             {
-                result.kind    = EW_CSR_NEIGHBORS;
+                result.kind    = EW_CSR_IMAGE_NEIGHBORS;
                 result.offsets = n.offsets();
-                result.indices = n.indices();
+                result.offsets_stride =
+                    n.offset_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t));
+                result.source_indices = n.source_indices();
+                result.source_stride =
+                    n.source_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t));
+                result.translation_indices = n.translation_indices();
+                result.translation_stride =
+                    n.translation_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t));
+                result.translations      = n.translations();
+                result.translation_count = n.translation_count();
+                result.translation_scalar_type =
+                    n.translation_scalar_size() == sizeof(float) ? EW_FLOAT32 : EW_FLOAT64;
             }
             else
-                result.kind = EW_ALL_PAIRS;
+            {
+                result.kind                    = EW_ALL_PAIRS;
+                result.translation_scalar_type = EW_FLOAT64;
+            }
         },
         neighbors);
     return result;

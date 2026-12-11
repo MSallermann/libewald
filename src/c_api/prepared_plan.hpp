@@ -146,10 +146,14 @@ class PreparedPlan final : public ew_plan
         {
             if (!neighbors || neighbors->particle_count != positions.size())
                 throw std::invalid_argument("Explicit matching neighbors required");
-            if (neighbors->kind == EW_CSR_NEIGHBORS)
+            if (neighbors->kind == EW_CSR_IMAGE_NEIGHBORS)
             {
                 memory(neighbors->memory_space, neighbors->device_id, x);
                 if (!neighbors->offsets) throw std::invalid_argument("Null CSR storage");
+                if (!neighbors->source_indices || !neighbors->translation_indices)
+                    throw std::invalid_argument("Null image index storage");
+                if (!neighbors->translations && neighbors->translation_count != 0)
+                    throw std::invalid_argument("Null translation storage");
             }
             rows = c_api::neighbors(*neighbors);
         }

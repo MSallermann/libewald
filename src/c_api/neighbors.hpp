@@ -53,10 +53,17 @@ class Neighbors final : public ew_neighbor_list
     {
         if (!built_) throw std::invalid_argument("Neighbor list has not been rebuilt");
         const auto v = list_.view();
-        return {EW_CSR_NEIGHBORS,
+        return {EW_CSR_IMAGE_NEIGHBORS,
                 list_.particle_count(),
                 v.offsets(),
-                v.indices(),
+                v.offset_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t)),
+                v.source_indices(),
+                v.source_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t)),
+                v.translation_indices(),
+                v.translation_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t)),
+                v.translations(),
+                v.translation_count(),
+                precision<R>,
                 std::same_as<E, OpenMPExecutor> ? EW_HOST_MEMORY : EW_DEVICE_MEMORY,
                 device_};
     }

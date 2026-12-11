@@ -93,12 +93,16 @@ The caller must describe actual pointer ownership correctly. Context objects
 and descriptor metadata always live on the host. Contexts are needed only for
 complete and zero-mode evaluation.
 
-Real-space evaluation requires an explicit all-pairs or full directed CSR
-neighbor descriptor. CSR candidates contain source particle indices, including
-self indices when periodic self images can contribute. Custom lists use the
-same representation; no rebuild happens inside evaluation. The built-in
+Real-space evaluation requires an explicit all-pairs or full directed
+image-aware neighbor descriptor. Rows contain offsets and separate
+source-index and translation-index buffers. Their signed byte strides are part
+of the descriptor, so interleaved caller-owned buffers can be passed without a
+copy. Entries include self images when periodic self images can contribute.
+Custom lists use the same representation; no rebuild happens inside evaluation.
+The built-in
 ``ew_neighbor_list_create/rebuild/needs_rebuild/get_view`` functions expose the
-executor-specific Verlet implementation through the same CSR representation.
+executor-specific image-aware Verlet implementation through the same row
+representation.
 Both rebuild and motion checks require an explicit executor. Borrowed rows are
 invalidated by rebuilding or destroying the owner. Device indices are
 not downloaded or validated element by element.

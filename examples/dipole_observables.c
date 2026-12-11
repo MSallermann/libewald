@@ -197,7 +197,8 @@ static Observables evaluate(Evaluation* e, const double positions[2][3], const d
     OK(ew_multipole_context_update(e->charge_context, mq, volume(&e->cell), e->permittivity));
     OK(ew_multipole_context_update(e->dipole_context, mm, volume(&e->cell), e->permittivity));
     const ew_tensor_view   p = view(positions, 2), q = view(CHARGES, 1), m = view(dipoles, 2);
-    const ew_neighbor_view neighbors = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
+    const ew_neighbor_view neighbors = {
+        EW_ALL_PAIRS, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, EW_FLOAT64, EW_HOST_MEMORY, -1};
     OK(ew_evaluate(e->charge_plan,
                    EW_COMPLETE,
                    &p,

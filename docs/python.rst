@@ -150,11 +150,12 @@ Neighbor lists
                       contexts=[context, context], neighbors=neighbors)
 
 Rebuilding is explicit and uses the selected executor. Alternatively pass
-``neighbors=(offsets, indices)``: contiguous native ``np.uintp`` arrays for a
-full directed CSR list. Include self candidates for periodic self images.
-Rows must be duplicate-free and cover the real-space cutoff; the caller owns
-that geometric responsibility. CPU offsets and index bounds are checked.
-Device rows are not downloaded or scanned.
+``neighbors=(offsets, images, translations)``. ``offsets`` is a contiguous
+native ``np.uintp`` row-offset array, ``images`` has shape ``(M, 2)`` and contains
+``(source, translation_index)`` pairs, and ``translations`` has shape ``(T, 3)``
+in the plan precision. The translation table should cover ``cutoff + skin``.
+CPU offsets and image bounds are checked; device rows are not downloaded or
+scanned.
 
 CUDA
 ----
@@ -167,7 +168,7 @@ is separate because it adds a substantial compile-time cost.
 Select ``backend="cuda"`` on kernels and the neighbor-list owner, and use
 ``Executor("cuda", device=0, stream=stream.ptr)``. CUDA arrays must expose
 ``__cuda_array_interface__`` and either ``__dlpack_device__`` or ``device.id``;
-CuPy supports both. Numerical arrays and custom CSR rows stay on the device.
+CuPy supports both. Numerical arrays and custom neighbor rows stay on the device.
 Contexts and cell matrices stay on the host.
 
 The producer stream declared by each array must match the executor stream.

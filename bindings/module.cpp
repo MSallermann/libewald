@@ -184,7 +184,11 @@ struct Buffer
     int                              device;
     std::size_t                      itemsize;
 
-    Buffer(py::object object, const Executor& executor, bool writable = false, bool indices = false)
+    Buffer(py::object      object,
+           const Executor& executor,
+           bool            writable         = false,
+           bool            indices          = false,
+           std::size_t     index_components = 1)
         : owner(std::move(object)),
           memory(executor.backend == EW_CUDA ? EW_DEVICE_MEMORY : EW_HOST_MEMORY),
           device(executor.device)
@@ -251,10 +255,13 @@ struct Buffer
         if (shape.size() != strides.size()) throw py::value_error("shape/stride rank mismatch");
         if (indices)
         {
-            if (!type.is(py::dtype::of<std::size_t>()) || shape.size() != 1)
-                throw py::type_error("CSR arrays must be one-dimensional native uintp");
-            if (strides[0] != static_cast<std::ptrdiff_t>(itemsize))
-                throw py::value_error("CSR arrays must be contiguous");
+            if (!type.is(py::dtype::of<std::size_t>()) || shape.size() != index_components)
+                throw py::type_error("neighbor index arrays must use native uintp");
+            for (std::size_t axis = 0; axis < shape.size(); ++axis)
+                if (strides[axis] !=
+                    static_cast<std::ptrdiff_t>(itemsize) *
+                        static_cast<std::ptrdiff_t>(axis + 1 == shape.size() ? 1 : shape[axis + 1]))
+                    throw py::value_error("neighbor index arrays must be contiguous");
         }
         else
             scalar = precision(type);
@@ -442,8 +449,20 @@ struct PreparedPlanHandle
         for (std::size_t i = 0; i < buffers.size(); ++i)
             outputs.push_back(
                 {buffers[i].view(), contexts[i] ? contexts[i]->handle.get() : nullptr});
-        ew_neighbor_view rows{EW_ALL_PAIRS, p.shape[0], nullptr, nullptr, p.memory, p.device};
-        std::unique_ptr<Buffer> offsets, indices;
+        ew_neighbor_view        rows{EW_ALL_PAIRS,
+                                     p.shape[0],
+                                     nullptr,
+                                     0,
+                                     nullptr,
+                                     0,
+                                     nullptr,
+                                     0,
+                                     nullptr,
+                                     0,
+                                     EW_FLOAT64,
+                                     p.memory,
+                                     p.device};
+        std::unique_ptr<Buffer> offsets, images, translations;
         if (py::isinstance<VerletNeighbors>(neighbors))
         {
             check(ew_neighbor_list_get_view(neighbors.cast<const VerletNeighbors&>().handle.get(),
@@ -451,22 +470,43 @@ struct PreparedPlanHandle
         }
         else if (!neighbors.is_none())
         {
-            const auto pair = neighbors.cast<std::array<py::object, 2>>();
-            offsets         = std::make_unique<Buffer>(pair[0], executor, false, true);
-            indices         = std::make_unique<Buffer>(pair[1], executor, false, true);
+            const auto triple = neighbors.cast<std::array<py::object, 3>>();
+            offsets           = std::make_unique<Buffer>(triple[0], executor, false, true);
+            images            = std::make_unique<Buffer>(triple[1], executor, false, true, 2);
+            translations      = std::make_unique<Buffer>(triple[2], executor);
             if (offsets->shape[0] != p.shape[0] + 1)
                 throw py::value_error("CSR offsets must have particle_count+1 entries");
-            rows.kind    = EW_CSR_NEIGHBORS;
-            rows.offsets = static_cast<const std::size_t*>(offsets->data);
-            rows.indices = static_cast<const std::size_t*>(indices->data);
+            if (images->shape[1] != 2)
+                throw py::value_error("neighbor images must have shape (M,2)");
+            if (translations->shape.size() != 2 || translations->shape[1] != 3)
+                throw py::value_error("neighbor translations must have shape (T,3)");
+            if (translations->scalar != p.scalar)
+                throw py::value_error("neighbor translations must match the field dtype");
+            rows.kind           = EW_CSR_IMAGE_NEIGHBORS;
+            rows.offsets        = static_cast<const std::size_t*>(offsets->data);
+            rows.offsets_stride = offsets->strides[0];
+            rows.source_indices = static_cast<const std::size_t*>(images->data);
+            rows.source_stride  = images->strides[0];
+            rows.translation_indices =
+                images->data ? static_cast<const std::size_t*>(images->data) + 1 : nullptr;
+            rows.translation_stride      = images->strides[0];
+            rows.translations            = translations->data;
+            rows.translation_count       = translations->shape[0];
+            rows.translation_scalar_type = translations->scalar;
             if (p.memory == EW_HOST_MEMORY)
             {
-                if (rows.offsets[0] != 0 || rows.offsets[p.shape[0]] != indices->shape[0] ||
-                    !std::is_sorted(rows.offsets, rows.offsets + p.shape[0] + 1))
+                const auto offset_stride = offsets->strides[0] / sizeof(std::size_t);
+                bool       valid_offsets = rows.offsets[0] == 0;
+                for (std::size_t i = 0; i < p.shape[0] && valid_offsets; ++i)
+                    valid_offsets =
+                        rows.offsets[i * offset_stride] <= rows.offsets[(i + 1) * offset_stride];
+                if (!valid_offsets || rows.offsets[p.shape[0] * offset_stride] != images->shape[0])
                     throw py::value_error("invalid CSR offsets");
-                for (std::size_t i = 0; i < indices->shape[0]; ++i)
-                    if (rows.indices[i] >= p.shape[0])
-                        throw py::value_error("invalid CSR source index");
+                const auto translation_stride = images->strides[0] / sizeof(std::size_t);
+                for (std::size_t i = 0; i < images->shape[0]; ++i)
+                    if (rows.source_indices[i * translation_stride] >= p.shape[0] ||
+                        rows.translation_indices[i * translation_stride] >= rows.translation_count)
+                        throw py::value_error("invalid neighbor image entry");
             }
         }
         const auto pv = p.view(), sv = s.view();

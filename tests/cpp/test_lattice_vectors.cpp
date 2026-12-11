@@ -69,50 +69,6 @@ TEST_CASE("Real-space generation includes every nearby image and the origin", "[
     REQUIRE(zero_count == 1);
 }
 
-TEST_CASE("Cached real-space translations reproduce per-displacement enumeration",
-          "[lattice_vectors]")
-{
-    PeriodicCell<>::matrix_type lattice;
-    lattice(0, 0) = 2.0;
-    lattice(0, 1) = 0.3;
-    lattice(1, 1) = 1.7;
-    lattice(1, 2) = 0.2;
-    lattice(2, 2) = 2.4;
-    const PeriodicCell<> cell(lattice);
-
-    PeriodicCell<>::vector_type displacement;
-    displacement(0)         = 1.1;
-    displacement(1)         = -0.8;
-    displacement(2)         = 0.35;
-    constexpr double cutoff = 2.3;
-
-    const auto translations = libewald::real_space_lattice_translations(cell, cutoff);
-    std::vector<PeriodicCell<>::vector_type> cached;
-    libewald::for_each_cached_real_space_vector(cell,
-                                                displacement,
-                                                translations,
-                                                cutoff,
-                                                [&cached](const auto& vector)
-                                                { cached.push_back(vector); });
-    const auto direct = libewald::real_space_vectors(cell, displacement, cutoff);
-
-    const auto components = [](const auto& vector)
-    { return std::array<double, 3>{vector(0), vector(1), vector(2)}; };
-    std::vector<std::array<double, 3>> cached_components;
-    std::vector<std::array<double, 3>> direct_components;
-    for (const auto& vector : cached)
-    {
-        cached_components.push_back(components(vector));
-    }
-    for (const auto& vector : direct)
-    {
-        direct_components.push_back(components(vector));
-    }
-    std::sort(cached_components.begin(), cached_components.end());
-    std::sort(direct_components.begin(), direct_components.end());
-    REQUIRE(cached_components == direct_components);
-}
-
 TEST_CASE("Vector generation handles cancellations in a skew cell", "[lattice_vectors]")
 {
     PeriodicCell<>::matrix_type lattice;

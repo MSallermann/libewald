@@ -107,7 +107,19 @@ int main()
     const ew_tensor_view cp{positions.data(), EW_FLOAT64, 2, ps, pt, EW_HOST_MEMORY, -1},
         cs{sources.data(), EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1};
     const ew_output        co{{first.data(), EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1}, nullptr};
-    const ew_neighbor_view n{EW_ALL_PAIRS, 2, nullptr, nullptr, EW_HOST_MEMORY, -1};
+    const ew_neighbor_view n{EW_ALL_PAIRS,
+                             2,
+                             nullptr,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             0,
+                             EW_FLOAT64,
+                             EW_HOST_MEMORY,
+                             -1};
     for (auto method : {EW_DIRECT, EW_PME})
     {
 #ifndef LIBEWALD_HAS_FFTW

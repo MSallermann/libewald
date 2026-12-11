@@ -92,7 +92,7 @@ Overwrite is the default; accumulation is explicit:
 
 Contexts are required only for complete and zero-mode evaluation. Neighbor rows
 are used only for complete and real-space evaluation. Pass ``neighbors.view()``
-for a built-in Verlet list or a caller-owned CSR list; rebuilding is explicit.
+for a built-in Verlet list or a caller-owned neighbor list; rebuilding is explicit.
 See :doc:`neighbor_list`. The prepared workflow is the public C++ entry point;
 low-level summation functions remain internal building blocks for validation.
 

@@ -47,7 +47,8 @@ int main(void)
     ew_output              outputs[3] = {{tensor(field, 2, sshape, ss), context},
                                          {tensor(gradient, 3, gshape, gs), context},
                                          {tensor(strain, 4, eshape, es), context}};
-    const ew_neighbor_view neighbors  = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
+    const ew_neighbor_view neighbors  = {
+        EW_ALL_PAIRS, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, EW_FLOAT64, EW_HOST_MEMORY, -1};
     check(ew_evaluate(
         plan, EW_COMPLETE, &p, &s, outputs, 3, &neighbors, work, executor, EW_OVERWRITE));
     printf("Custom tensor field: %.9g %.9g\n", field[0], field[1]);

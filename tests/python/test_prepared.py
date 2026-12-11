@@ -210,11 +210,15 @@ def test_supplied_csr(system):
     e, p, w, c, out = prepared(system)
     p.evaluate_into(system[2], system[3], out, w, e, contexts=[c] * 3)
     expected = [a.copy() for a in out]
-    csr = (np.array([0, 2, 4], dtype=np.uintp), np.array([0, 1, 0, 1], dtype=np.uintp))
+    csr = (
+        np.array([0, 2, 4], dtype=np.uintp),
+        np.array([[0, 0], [1, 0], [0, 0], [1, 0]], dtype=np.uintp),
+        np.zeros((1, 3), dtype=system[0]),
+    )
     p.evaluate_into(system[2], system[3], out, w, e, contexts=[c] * 3, neighbors=csr)
     for a, b in zip(out, expected):
         np.testing.assert_array_equal(a, b)
-    csr[1][0] = 2
+    csr[1][0, 0] = 2
     with pytest.raises(ValueError):
         p.evaluate_into(
             system[2], system[3], out, w, e, contexts=[c] * 3, neighbors=csr

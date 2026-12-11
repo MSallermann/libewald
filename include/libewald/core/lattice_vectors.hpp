@@ -100,25 +100,6 @@ LIBEWALD_HOST_DEVICE inline Tensor<Real, 3> centered_displacement(
     }
     return cell.fractional_to_cartesian(fractional);
 }
-// The callback returns true to stop searching (used by neighbor construction).
-// Both prepared CPU and GPU paths use this exact periodic-image/cutoff logic.
-template <std::floating_point Real, class Callback>
-LIBEWALD_HOST_DEVICE bool visit_cached_images(const PeriodicCell<Real>& cell,
-                                              const Tensor<Real, 3>&    displacement,
-                                              const Tensor<Real, 3>*    translations,
-                                              std::size_t               count,
-                                              Real                      cutoff,
-                                              const Callback&           callback)
-{
-    const auto centered = centered_displacement(cell, displacement);
-    for (std::size_t image = 0; image < count; ++image)
-    {
-        auto vector = centered;
-        for (std::size_t axis = 0; axis < 3; ++axis) vector(axis) += translations[image](axis);
-        if (vector_norm(vector) <= cutoff && callback(vector)) return true;
-    }
-    return false;
-}
 }  // namespace detail
 
 /**
@@ -222,40 +203,6 @@ template <std::floating_point Real>
         }
     }
     return result;
-}
-
-/**
- * @brief Visit real-space images using precomputed lattice translations.
- * @tparam Callback Callable accepting a Cartesian image vector.
- * @param cell Periodic cell defining the real-space lattice.
- * @param displacement Cartesian pair displacement.
- * @param translations Candidate translations from
- * ``real_space_lattice_translations``.
- * @param cutoff Positive finite spherical real-space cutoff.
- * @param callback Invoked once for each vector inside the cutoff.
- *
- * This function is intended for prepared repeated evaluations. It performs
- * the position-dependent centering once, then only tests translated vectors
- * against the spherical cutoff.
- */
-template <std::floating_point Real, class Callback>
-inline void for_each_cached_real_space_vector(const PeriodicCell<Real>&           cell,
-                                              const Tensor<Real, 3>&              displacement,
-                                              const std::vector<Tensor<Real, 3>>& translations,
-                                              std::type_identity_t<Real>          cutoff,
-                                              const Callback&                     callback)
-{
-    detail::validate_cutoff(cutoff);
-    detail::visit_cached_images(cell,
-                                displacement,
-                                translations.data(),
-                                translations.size(),
-                                cutoff,
-                                [&](const auto& vector)
-                                {
-                                    callback(vector);
-                                    return false;
-                                });
 }
 
 /**

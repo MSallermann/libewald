@@ -17,8 +17,8 @@
 #include <variant>
 namespace libewald
 {
-/** @brief Explicit all-pairs or borrowed CSR candidate rows. */
-using EvaluationNeighbors = std::variant<AllPairsNeighborList, NeighborListView>;
+/** @brief Explicit all-pairs or borrowed image-aware candidate rows. */
+using EvaluationNeighbors = std::variant<AllPairsNeighborList, ExternalNeighborList>;
 namespace detail::evaluation
 {
 template <class Real, class Interpolation>
@@ -350,23 +350,25 @@ class KernelModel final
                 std::visit(
                     [&](const auto& rows)
                     {
-                        using Rows = std::remove_cvref_t<decltype(rows)>;
-                        e.for_each(p.size(),
-                                   libewald::detail::RealSpaceTarget<Kernel,
-                                                                     decltype(p),
-                                                                     decltype(s),
-                                                                     Rows,
-                                                                     decltype(r),
-                                                                     Executor,
-                                                                     Add>{g.cell,
-                                                                          kernel_,
-                                                                          g.cutoff,
-                                                                          g.translations.data(),
-                                                                          g.translations.size(),
-                                                                          p,
-                                                                          s,
-                                                                          rows,
-                                                                          r});
+                        const auto evaluate_rows = [&](const auto& bound_rows)
+                        {
+                            using Rows = std::remove_cvref_t<decltype(bound_rows)>;
+                            e.for_each(p.size(),
+                                       libewald::detail::RealSpaceTarget<Kernel,
+                                                                         decltype(p),
+                                                                         decltype(s),
+                                                                         Rows,
+                                                                         decltype(r),
+                                                                         Executor,
+                                                                         Add>{
+                                           g.cell, kernel_, g.cutoff, p, s, bound_rows, r});
+                        };
+                        if constexpr (std::same_as<std::remove_cvref_t<decltype(rows)>,
+                                                   AllPairsNeighborList>)
+                            evaluate_rows(rows.with_translations(
+                                g.translations.data(), g.translations.size(), sizeof(Real)));
+                        else
+                            evaluate_rows(rows);
                     },
                     neighbors);
             }

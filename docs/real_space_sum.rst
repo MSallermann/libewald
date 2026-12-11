@@ -6,10 +6,10 @@ The real-space contribution is selected with
 by direct Ewald and PME. The complete stage includes it automatically.
 
 The caller supplies either ``AllPairsNeighborList``, a built-in
-``VerletNeighborList``, or a borrowed ``NeighborListView`` through
-``EvaluationNeighbors``. Rows contain candidate source indices; the summation
-still applies the periodic-image and cutoff tests. Neighbor lists are never
-rebuilt implicitly.
+``VerletNeighborList``, or an ``ExternalNeighborList`` through
+``EvaluationNeighbors``. All prepared rows contain candidate source/image
+pairs; the summation still applies the exact cutoff test. Neighbor lists are
+never rebuilt implicitly.
 
 For target ``i`` the contribution has the form
 

@@ -49,39 +49,40 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     const PeriodicCell<kernel_scalar_t<Kernel>>& cell,
     const Kernel&                                kernel,
     kernel_scalar_t<Kernel>                      cutoff,
-    const typename Kernel::coordinate_type*      translations,
-    std::size_t                                  translation_count,
     const Positions&                             positions,
     const Sources&                               sources,
     const Neighbors&                             neighbors,
     std::size_t                                  target,
     Result                                       result)
 {
-    using result_type  = typename Kernel::result_type;
-    const auto offsets = logical_offsets<0, result_type::rank>(result);
-    for (const std::size_t source : neighbors.neighbors(target))
+    using result_type    = typename Kernel::result_type;
+    const auto offsets   = logical_offsets<0, result_type::rank>(result);
+    const auto add_image = [&](std::size_t source, const auto& image)
     {
+        const auto value = contract_with_kernel(kernel, kernel.real_space(image), sources[source]);
+        for (std::size_t component = 0; component < result_type::size; ++component)
+            result.data()[offsets[component]] += value.data()[component];
+    };
+    static_assert(RealSpaceNeighborList<Neighbors>);
+    assert(neighbors.translation_scalar_size() == sizeof(kernel_scalar_t<Kernel>));
+    const auto* image_translations =
+        static_cast<const typename Kernel::coordinate_type*>(neighbors.translations());
+    for (const auto& entry : neighbors.neighbors(target))
+    {
+        const std::size_t source = entry.source;
         assert(source < sources.size());
+        assert(entry.translation < neighbors.translation_count());
         typename Kernel::coordinate_type displacement;
         for (std::size_t axis = 0; axis < 3; ++axis)
             displacement(axis) = positions[target](axis) - positions[source](axis);
-        visit_cached_images(
-            cell,
-            displacement,
-            translations,
-            translation_count,
-            cutoff,
-            [&](const auto& image)
-            {
-                if (target != source || !is_zero_vector(image))
-                {
-                    const auto value =
-                        contract_with_kernel(kernel, kernel.real_space(image), sources[source]);
-                    for (std::size_t component = 0; component < result_type::size; ++component)
-                        result.data()[offsets[component]] += value.data()[component];
-                }
-                return false;
-            });
+        const auto centered = centered_displacement(cell, displacement);
+        auto       image    = centered;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            image(axis) += image_translations[entry.translation](axis);
+        if (vector_norm(image) <= cutoff && (target != source || !is_zero_vector(image)))
+        {
+            add_image(source, image);
+        }
     }
 }
 
@@ -98,8 +99,6 @@ struct RealSpaceTarget
     PeriodicCell<Real>                                               cell;
     typename ExecutionStorage<Executor>::template Capture<Kernel>    kernel;
     Real                                                             cutoff;
-    const typename Kernel::coordinate_type*                          translations;
-    std::size_t                                                      translation_count;
     Positions                                                        positions;
     Sources                                                          sources;
     typename ExecutionStorage<Executor>::template Capture<Neighbors> neighbors;
@@ -110,16 +109,8 @@ struct RealSpaceTarget
         // Accumulate in thread-local storage, then scatter once into the possibly
         // strided output. In particular, avoid a global write for every GPU pair.
         typename Kernel::result_type total;
-        accumulate_real_space_target(cell,
-                                     kernel,
-                                     cutoff,
-                                     translations,
-                                     translation_count,
-                                     positions,
-                                     sources,
-                                     neighbors,
-                                     target,
-                                     total.view());
+        accumulate_real_space_target(
+            cell, kernel, cutoff, positions, sources, neighbors, target, total.view());
         auto       result  = results[target];
         const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
         for (std::size_t component = 0; component < Kernel::result_type::size; ++component)

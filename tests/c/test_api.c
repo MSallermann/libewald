@@ -73,7 +73,8 @@ static void run(ew_method method)
                     sv                 = view(s, 2, vector_shape, vector_stride);
     ew_output       out[2]             = {{view(f, 2, vector_shape, vector_stride), c},
                                           {view(g, 3, gradient_shape, gradient_stride), c}};
-    const ew_neighbor_view all         = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
+    const ew_neighbor_view all         = {
+        EW_ALL_PAIRS, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, EW_FLOAT64, EW_HOST_MEMORY, -1};
     OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
     memcpy(reference, f, sizeof f);
     memcpy(gradient, g, sizeof g);

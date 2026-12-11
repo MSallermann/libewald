@@ -47,7 +47,8 @@ int main(void)
     const ew_tensor_view source_view = view(charges, EW_FLOAT64, 1, scalar_shape, scalar_strides);
     const ew_tensor_view output_view = view(potential, EW_FLOAT64, 1, scalar_shape, scalar_strides);
     const ew_output      output      = {output_view, NULL};
-    const ew_neighbor_view neighbors = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
+    const ew_neighbor_view neighbors = {
+        EW_ALL_PAIRS, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, EW_FLOAT64, EW_HOST_MEMORY, -1};
 
     check(ew_executor_create(EW_OPENMP, 2, -1, NULL, &executor));
     const ew_coulomb_kernel_options kernel_options = {EW_ABI_VERSION,

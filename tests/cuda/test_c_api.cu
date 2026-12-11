@@ -86,18 +86,74 @@ void run(ew_method method)
                            sv    = view(ds, true);
     ew_output              co[2] = {{view(f, false), context}, {view(g, false, true), context}},
                            go[2] = {{view(dy, true), context}, {view(dz, true, true), context}};
-    const ew_neighbor_view all{EW_ALL_PAIRS, 2, nullptr, nullptr, EW_HOST_MEMORY, -1};
-    // External full CSR candidate rows exercise the same kernel path on CUDA.
-    size_t offsets[3] = {0, 2, 4}, indices[4] = {0, 1, 0, 1}, *device_offsets = nullptr,
-           *device_indices = nullptr;
+    const ew_neighbor_view all{EW_ALL_PAIRS,
+                               2,
+                               nullptr,
+                               0,
+                               nullptr,
+                               0,
+                               nullptr,
+                               0,
+                               nullptr,
+                               0,
+                               precision,
+                               EW_HOST_MEMORY,
+                               -1};
+    // External image-aware CSR rows exercise the same kernel path on CUDA.
+    constexpr std::size_t translation_count = 27;
+    constexpr std::size_t image_count       = 2 * translation_count * 2;
+    size_t                offsets[3]        = {0, image_count / 2, image_count};
+    std::size_t           sources[image_count], image_indices[image_count];
+    R                     translations[translation_count * 3];
+    std::size_t           translation = 0;
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j)
+            for (int k = -1; k <= 1; ++k)
+            {
+                translations[3 * translation + 0] = R{6} * static_cast<R>(i);
+                translations[3 * translation + 1] = R{6} * static_cast<R>(j);
+                translations[3 * translation + 2] = R{6} * static_cast<R>(k);
+                ++translation;
+            }
+    std::size_t image = 0;
+    for (std::size_t target = 0; target < 2; ++target)
+        for (std::size_t source = 0; source < 2; ++source)
+        {
+            for (translation = 0; translation < translation_count; ++translation)
+            {
+                sources[image]       = source;
+                image_indices[image] = translation;
+                ++image;
+            }
+        }
+    size_t* device_offsets = nullptr;
+    size_t *device_sources = nullptr, *device_image_indices = nullptr;
+    R*      device_translations = nullptr;
     CUDA_OK(cudaMalloc(&device_offsets, sizeof offsets));
-    CUDA_OK(cudaMalloc(&device_indices, sizeof indices));
+    CUDA_OK(cudaMalloc(&device_sources, sizeof sources));
+    CUDA_OK(cudaMalloc(&device_image_indices, sizeof image_indices));
+    CUDA_OK(cudaMalloc(&device_translations, sizeof translations));
     CUDA_OK(
         cudaMemcpyAsync(device_offsets, offsets, sizeof offsets, cudaMemcpyHostToDevice, stream));
     CUDA_OK(
-        cudaMemcpyAsync(device_indices, indices, sizeof indices, cudaMemcpyHostToDevice, stream));
-    const ew_neighbor_view csr{
-        EW_CSR_NEIGHBORS, 2, device_offsets, device_indices, EW_DEVICE_MEMORY, 0};
+        cudaMemcpyAsync(device_sources, sources, sizeof sources, cudaMemcpyHostToDevice, stream));
+    CUDA_OK(cudaMemcpyAsync(
+        device_image_indices, image_indices, sizeof image_indices, cudaMemcpyHostToDevice, stream));
+    CUDA_OK(cudaMemcpyAsync(
+        device_translations, translations, sizeof translations, cudaMemcpyHostToDevice, stream));
+    const ew_neighbor_view csr{EW_CSR_IMAGE_NEIGHBORS,
+                               2,
+                               device_offsets,
+                               static_cast<ptrdiff_t>(sizeof(std::size_t)),
+                               device_sources,
+                               static_cast<ptrdiff_t>(sizeof(std::size_t)),
+                               device_image_indices,
+                               static_cast<ptrdiff_t>(sizeof(std::size_t)),
+                               device_translations,
+                               translation_count,
+                               precision,
+                               EW_DEVICE_MEMORY,
+                               0};
     for (ew_stage stage :
          {EW_COMPLETE, EW_REAL_SPACE, EW_RECIPROCAL_SPACE, EW_SELF_CORRECTION, EW_ZERO_MODE})
     {
@@ -110,6 +166,10 @@ void run(ew_method method)
         for (size_t i = 0; i < 6; ++i) REQUIRE_C(std::abs(df[i] - f[i]) < tolerance);
         for (size_t i = 0; i < 18; ++i) REQUIRE_C(std::abs(dg[i] - g[i]) < tolerance);
     }
+    CUDA_OK(cudaFree(device_translations));
+    CUDA_OK(cudaFree(device_image_indices));
+    CUDA_OK(cudaFree(device_sources));
+    CUDA_OK(cudaFree(device_offsets));
     ew_workspace_destroy(cw);
     ew_workspace_destroy(gw);
     ew_plan_destroy(cp);
@@ -127,7 +187,6 @@ void run(ew_method method)
     CUDA_OK(cudaFree(dy));
     CUDA_OK(cudaFree(dz));
     CUDA_OK(cudaFree(device_offsets));
-    CUDA_OK(cudaFree(device_indices));
     CUDA_OK(cudaStreamDestroy(stream));
 }
 int main()

@@ -21,22 +21,6 @@ libewald::PeriodicCell<> cubic_cell(double side_length)
     return libewald::PeriodicCell<>(lattice);
 }
 
-class TwoParticleNeighbors
-{
-   public:
-    [[nodiscard]] std::size_t particle_count() const noexcept { return 2; }
-
-    [[nodiscard]] std::span<const std::size_t> neighbors(std::size_t target) const noexcept
-    {
-        return target == 0 ? std::span<const std::size_t>(first_)
-                           : std::span<const std::size_t>(second_);
-    }
-
-   private:
-    const std::array<std::size_t, 1> first_{1};
-    const std::array<std::size_t, 1> second_{0};
-};
-
 }  // namespace
 
 TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor_list]")
@@ -50,8 +34,13 @@ TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor
     charges(0) = 2.0;
     charges(1) = -3.0;
 
-    const TwoParticleNeighbors neighbors;
-    const auto                 filtered =
+    const std::size_t                    offsets[]       = {0, 1, 2};
+    const std::size_t                    sources[]       = {1, 0};
+    const std::size_t                    image_indices[] = {0, 0};
+    const libewald::Tensor<double, 3>    translations[]  = {libewald::Tensor<double, 3>{}};
+    const libewald::ExternalNeighborList neighbors(
+        offsets, 1, sources, 1, image_indices, 1, 2, translations, 1);
+    const auto filtered =
         test_support::real_space_reference(cell, kernel, positions, charges, 1.1, neighbors);
     const auto direct = test_support::real_space_reference(
         cell, kernel, positions, charges, 1.1, libewald::AllPairsNeighborList(positions.size()));
@@ -102,7 +91,7 @@ TEST_CASE("Verlet neighbor list includes noncentral periodic self images", "[nei
 
     libewald::VerletNeighborList<> neighbors;
     neighbors.rebuild(cell, positions, 2.01, 0.1, libewald::OpenMPExecutor{2});
-    REQUIRE(neighbors.neighbors(0).size() == 1);
+    REQUIRE(neighbors.neighbors(0).size() == 7);
 
     const auto filtered =
         test_support::real_space_reference(cell, kernel, positions, charges, 2.01, neighbors);
