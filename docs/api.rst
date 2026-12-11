@@ -142,6 +142,14 @@ See :doc:`strain` for the prepared-plan workflow and field output conventions.
 Spatial derivative bundles
 --------------------------
 
+.. doxygenconcept:: libewald::SpatialDerivativeProvider
+
+.. doxygenstruct:: libewald::SpatialDerivativeIndex
+   :members:
+
+.. doxygenstruct:: libewald::SpatialDerivativeLayout
+   :members:
+
 .. doxygenclass:: libewald::SpatialDerivativeBundle
    :members:
 

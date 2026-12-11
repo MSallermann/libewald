@@ -95,7 +95,13 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
 {
     using Base   = libewald::CartesianMultipoleKernel<0>;
     using Bundle = libewald::SpatialDerivativeBundle<Base, 2>;
+    using Layout = libewald::SpatialDerivativeLayout<2>;
+    static_assert(!libewald::SpatialDerivativeProvider<ScalarKernel, 1>);
+    static_assert(libewald::SpatialDerivativeProvider<Base, 2>);
     static_assert(Bundle::channel_count == 10);
+    static_assert(Layout::channel_count == Bundle::channel_count);
+    static_assert(Layout::channel_index(4) == libewald::SpatialDerivativeIndex{2, 0, 0});
+    static_assert(Layout::channel_order(9) == 2);
     static_assert(libewald::EwaldKernel<Bundle>);
 
     Bundle                      bundle(Base{0.7});

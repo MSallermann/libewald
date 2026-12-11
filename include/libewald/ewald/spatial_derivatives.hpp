@@ -25,7 +25,9 @@
  * this interface.  The output's final axis contains the channels in this
  * order: order zero, then ``(x)``, ``(y)``, ``(z)``, then ``(xx)``, ``(xy)``,
  * ``(xz)``, ``(yy)``, ``(yz)``, ``(zz)``, and so on.  The preceding axes are
- * the base kernel's result axes.
+ * the base kernel's result axes.  ``SpatialDerivativeLayout<MaxOrder>``
+ * provides the channel count and maps a channel to its unordered Cartesian
+ * multi-index.
  */
 
 #include <array>
@@ -231,25 +233,30 @@ consteval bool derivative_result_layout() noexcept
     }
 }
 
+template <class Kernel, std::size_t Order>
+consteval bool valid_derivative() noexcept
+{
+    if constexpr (!EwaldKernel<Kernel> || !DerivativeProvider<Kernel, Order>)
+        return false;
+    else
+    {
+        using Derivative = derivative_kernel_t<Kernel, Order>;
+        return EwaldKernel<Derivative> &&
+               std::same_as<typename Derivative::coordinate_type,
+                            typename Kernel::coordinate_type> &&
+               std::same_as<typename Derivative::source_type, typename Kernel::source_type> &&
+               std::same_as<typename Derivative::zero_mode_context_type,
+                            typename Kernel::zero_mode_context_type> &&
+               derivative_result_layout<typename Kernel::result_type,
+                                        typename Derivative::result_type,
+                                        Order>();
+    }
+}
+
 template <class Kernel, std::size_t... Orders>
 consteval bool valid_derivative_sequence(std::index_sequence<Orders...>) noexcept
 {
-    using Base = typename Kernel::result_type;
-    return (DerivativeProvider<Kernel, Orders> && ...) &&
-           (EwaldKernel<derivative_kernel_t<Kernel, Orders>> && ...) &&
-           (std::same_as<typename derivative_kernel_t<Kernel, Orders>::coordinate_type,
-                         typename Kernel::coordinate_type> &&
-            ...) &&
-           (std::same_as<typename derivative_kernel_t<Kernel, Orders>::source_type,
-                         typename Kernel::source_type> &&
-            ...) &&
-           (std::same_as<typename derivative_kernel_t<Kernel, Orders>::zero_mode_context_type,
-                         typename Kernel::zero_mode_context_type> &&
-            ...) &&
-           (derivative_result_layout<Base,
-                                     typename derivative_kernel_t<Kernel, Orders>::result_type,
-                                     Orders>() &&
-            ...);
+    return (valid_derivative<Kernel, Orders>() && ...);
 }
 
 template <class Kernel, std::size_t... Orders>
@@ -322,6 +329,64 @@ inline constexpr bool base_has_imaginary_part = []
 
 namespace spatial_derivative_detail = detail::spatial_derivative;
 
+/** @brief Unordered Cartesian multi-index identifying one spatial derivative.
+ *
+ * For example, ``{2, 1, 0}`` identifies the symmetric ``xxy`` derivative.
+ * The components count occurrences of each Cartesian axis, so permutations of
+ * the same derivative have one shared representation.
+ */
+struct SpatialDerivativeIndex
+{
+    std::size_t x;
+    std::size_t y;
+    std::size_t z;
+
+    LIBEWALD_HOST_DEVICE constexpr bool operator==(const SpatialDerivativeIndex&) const noexcept =
+        default;
+};
+
+/** @brief Public layout of the flattened channels in a spatial derivative bundle.
+ *
+ * Channels are grouped by derivative order.  Order zero occupies the first
+ * channel, followed by the first-order channels ``x``, ``y``, ``z``, then the
+ * second-order channels ``xx``, ``xy``, ``xz``, ``yy``, ``yz``, ``zz``, and so
+ * on.  The channel count includes every order from zero through ``MaxOrder``.
+ * The channel-index functions require a channel less than ``channel_count``.
+ */
+template <std::size_t MaxOrder>
+struct SpatialDerivativeLayout
+{
+    static constexpr std::size_t channel_count =
+        detail::spatial_derivative::total_channel_count<MaxOrder>;
+
+    /** @brief Return the unordered Cartesian multi-index for one channel. */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr SpatialDerivativeIndex channel_index(
+        std::size_t channel) noexcept
+    {
+        const auto index = detail::spatial_derivative::channel_index<MaxOrder>(channel);
+        return {index.x, index.y, index.z};
+    }
+
+    /** @brief Return the derivative order represented by one channel. */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr std::size_t channel_order(
+        std::size_t channel) noexcept
+    {
+        return detail::spatial_derivative::channel_order<MaxOrder>(channel);
+    }
+};
+
+/** @brief Whether a kernel supplies compatible analytic spatial derivatives.
+ *
+ * A participating kernel provides a ``spatial_derivative_kernel<Order>`` type
+ * and a ``spatial_derivative<Order>()`` factory for every order through
+ * ``MaxOrder``.  The resulting kernels must satisfy ``EwaldKernel`` and retain
+ * compatible coordinate, source, context, and result layouts.
+ */
+template <class Kernel, std::size_t MaxOrder>
+concept SpatialDerivativeProvider =
+    EwaldKernel<Kernel> && detail::spatial_derivative::valid_derivative_sequence<Kernel>(
+                               std::make_index_sequence<MaxOrder + 1>{});
+
 /**
  * @brief Pack a field and symmetric spatial derivatives into one kernel.
  *
@@ -336,8 +401,7 @@ namespace spatial_derivative_detail = detail::spatial_derivative;
  * it by the corresponding symmetric product of ``i*k``.
  */
 template <class Kernel, std::size_t MaxDerivativeOrder>
-    requires(EwaldKernel<Kernel> && detail::spatial_derivative::valid_derivative_sequence<Kernel>(
-                                        std::make_index_sequence<MaxDerivativeOrder + 1>{}))
+    requires SpatialDerivativeProvider<Kernel, MaxDerivativeOrder>
 class SpatialDerivativeBundle
 {
    public:
@@ -346,7 +410,7 @@ class SpatialDerivativeBundle
     using source_type      = typename Kernel::source_type;
     using base_result_type = typename Kernel::result_type;
     static constexpr std::size_t channel_count =
-        spatial_derivative_detail::total_channel_count<MaxDerivativeOrder>;
+        SpatialDerivativeLayout<MaxDerivativeOrder>::channel_count;
     using result_type =
         spatial_derivative_detail::appended_result_t<base_result_type, channel_count>;
     using base_component_type = spatial_derivative_detail::base_reciprocal_component_t<Kernel>;
