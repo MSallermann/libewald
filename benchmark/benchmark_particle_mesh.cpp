@@ -20,10 +20,10 @@
 #include <iomanip>
 #include <iostream>
 #include <libewald/backends/fftw.hpp>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/tensor_field.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/execution/host.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <limits>
 #include <numeric>

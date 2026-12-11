@@ -163,7 +163,9 @@ Where the code lives
    * - ``ewald/convergence/``
      - Empirical field-error estimates.
    * - ``core/``
-     - Tensor storage, periodic cells, lattice vectors, neighbor lists, and execution policies.
+     - Tensor storage, periodic cells, lattice vectors, and neighbor lists.
+   * - ``execution/``
+     - Execution policies, backend-independent execution concepts, memory adapters, and collective algorithms.
    * - ``detail/``
      - Installed implementation dependencies for public templates; not an application interface.
    * - ``backends/``

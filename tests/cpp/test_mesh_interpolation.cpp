@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/ewald/mesh/interpolation.hpp>
+#include <libewald/execution/host.hpp>
 #include <numbers>
 #include <vector>
 

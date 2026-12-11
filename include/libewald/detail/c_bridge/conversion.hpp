@@ -3,7 +3,7 @@
 
 #include <libewald/ewald/evaluation.hpp>
 #ifdef __CUDACC__
-#include <libewald/backends/cuda.hpp>
+#include <libewald/execution/cuda.hpp>
 #endif
 
 namespace libewald::detail::c_api

@@ -10,7 +10,7 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/execution_storage.hpp>
+#include <libewald/execution/memory.hpp>
 
 namespace libewald
 {
@@ -24,8 +24,8 @@ concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::
 template <class Result, class Results, class Executor, bool Add = false>
 struct ZeroModeBroadcast
 {
-    typename ExecutionStorage<Executor>::template Capture<Result> value;
-    Results                                                       results;
+    typename ExecutionMemory<Executor>::template Capture<Result> value;
+    Results                                                      results;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
         auto       result        = results[particle];

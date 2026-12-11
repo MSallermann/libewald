@@ -1,5 +1,5 @@
-#include <libewald/backends/cuda.hpp>
 #include <libewald/backends/cufft.hpp>
+#include <libewald/execution/cuda.hpp>
 
 #include "neighbors.hpp"
 #include "prepared_plan.hpp"

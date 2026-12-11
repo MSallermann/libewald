@@ -7,7 +7,7 @@ device-accessible storage.
 
 .. code-block:: cpp
 
-   #include <libewald/backends/cuda.hpp>
+   #include <libewald/execution/cuda.hpp>
    #include <libewald/backends/cufft.hpp>
    #include <libewald/ewald/evaluation.hpp>
 

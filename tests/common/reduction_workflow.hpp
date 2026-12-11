@@ -2,7 +2,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <libewald/detail/execution_storage.hpp>
+#include <libewald/execution/memory.hpp>
 #include <vector>
 
 namespace reduction_tests
@@ -98,11 +98,11 @@ struct SumTask
 template <class Buffer, class Executor>
 auto read(const Buffer& buffer, const Executor& executor)
 {
-    using Backend = libewald::detail::ExecutionStorage<Executor>;
+    using Memory = libewald::detail::ExecutionMemory<Executor>;
     std::vector<typename Buffer::value_type> result(buffer.size());
     if constexpr (requires { buffer.download_async(std::span(result), executor); })
     {
-        typename Backend::template HostBuffer<typename Buffer::value_type> host(buffer.size());
+        typename Memory::template HostBuffer<typename Buffer::value_type> host(buffer.size());
         buffer.download_async({host.data(), host.size()}, executor);
         executor.synchronize();
         std::copy_n(host.data(), host.size(), result.data());
@@ -115,8 +115,8 @@ auto read(const Buffer& buffer, const Executor& executor)
 template <libewald::SumExecutionPolicy Executor>
 void check(const Executor& executor)
 {
-    using Backend = libewald::detail::ExecutionStorage<Executor>;
-    auto sums     = Backend::upload(std::vector<double>(14, -123.0), executor);
+    using Memory = libewald::detail::ExecutionMemory<Executor>;
+    auto sums    = Memory::upload(std::vector<double>(14, -123.0), executor);
     // Seven rows span several GPU warps; uneven term counts exercise lane tails.
     for (const std::size_t terms : {0, 1, 37, 1031})
     {

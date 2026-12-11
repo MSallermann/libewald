@@ -2,9 +2,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/execution/host.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <vector>
 

@@ -10,8 +10,8 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/execution_storage.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/execution/memory.hpp>
 #include <stdexcept>
 
 namespace libewald
@@ -37,13 +37,13 @@ template <class Kernel,
           class Layout = NoPreparedContractionLayout>
 struct SelfAndZeroCorrection
 {
-    using Backend = ExecutionStorage<Executor>;
-    typename Backend::template Capture<Kernel>                              kernel;
-    typename Backend::template Capture<typename Kernel::self_operator_type> self_operator;
-    typename Backend::template Capture<typename Kernel::result_type>        zero_value;
-    Sources                                                                 sources;
-    Results                                                                 results;
-    Layout                                                                  layout;
+    using Memory = ExecutionMemory<Executor>;
+    typename Memory::template Capture<Kernel>                              kernel;
+    typename Memory::template Capture<typename Kernel::self_operator_type> self_operator;
+    typename Memory::template Capture<typename Kernel::result_type>        zero_value;
+    Sources                                                                sources;
+    Results                                                                results;
+    Layout                                                                 layout;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {

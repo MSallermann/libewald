@@ -8,13 +8,13 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/execution/concepts.hpp>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -152,9 +152,9 @@ struct StructureFactorReduction
 template <class Kernel, class Executor>
 struct StoreReciprocalMode
 {
-    typename ExecutionStorage<Executor>::template Capture<Kernel> kernel;
-    const typename Kernel::coordinate_type*                       wavevectors;
-    SplitComplexOperator<typename Kernel::result_type>*           modes;
+    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
+    const typename Kernel::coordinate_type*                      wavevectors;
+    SplitComplexOperator<typename Kernel::result_type>*          modes;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t                         mode,
                                          const typename Kernel::source_type& real,
                                          const typename Kernel::source_type& imaginary) const

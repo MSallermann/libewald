@@ -6,6 +6,7 @@
 #include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
+#include <libewald/execution/host.hpp>
 #include <limits>
 
 namespace libewald

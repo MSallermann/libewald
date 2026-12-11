@@ -1,17 +1,24 @@
 #pragma once
 
+/**
+ * @file execution/algorithms.hpp
+ * @brief Backend-specific collective operations built on an executor.
+ *
+ * These operations are separate from both scheduling and memory traits. Tasks
+ * still contain the same numerical code on every backend; only allocation,
+ * scatter, scans, and reductions vary with the execution policy.
+ */
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <libewald/core/device.hpp>
-#include <libewald/core/execution.hpp>
+#include <libewald/execution/memory.hpp>
 #include <span>
-#include <utility>
 #include <vector>
 
 namespace libewald::detail
 {
-// Shared task envelopes keep stencil arithmetic independent of scatter policy.
 struct AddMeshValue
 {
     template <class Real>
@@ -20,8 +27,7 @@ struct AddMeshValue
         destination += value;
     }
 };
-// Particles can touch the same mesh point. Atomic updates avoid clearing
-// and merging a full private grid for every worker on every evaluation.
+
 struct AtomicAddMeshValue
 {
     template <class Real>
@@ -30,13 +36,12 @@ struct AtomicAddMeshValue
 #ifdef __CUDA_ARCH__
         atomicAdd(&destination, value);
 #else
-        // The loop barrier orders clearing and FFT reads; only the addition
-        // needs to be atomic. This also supports non-OpenMP host executors.
         static_assert(std::atomic_ref<Real>::required_alignment <= alignof(Real));
         std::atomic_ref<Real>(destination).fetch_add(value, std::memory_order_relaxed);
 #endif
     }
 };
+
 template <class View>
 struct ClearMesh
 {
@@ -47,6 +52,7 @@ struct ClearMesh
         mesh.imaginary(i) = 0;
     }
 };
+
 template <class Task, class View, class Add>
 struct ScatterMesh
 {
@@ -56,38 +62,14 @@ struct ScatterMesh
     LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const { task(i, mesh, add); }
 };
 
-// Only allocation, dispatch, and collective operations depend on the backend.
-// Numerical tasks capture views by value and are shared between CPU and CUDA.
 template <class Executor>
-struct ExecutionStorage;
+struct ExecutionAlgorithms;
 
+/** @brief Host implementations of scatter, scan, and movement checks. */
 template <HostExecutionPolicy Executor>
-struct ExecutionStorage<Executor>
+struct ExecutionAlgorithms<Executor>
 {
-    template <class T>
-    using Capture = const T&;
-
-    template <class T>
-    using Buffer = std::vector<T>;
-    template <class T>
-    using HostBuffer = std::vector<T>;
-
-    template <class T>
-    static Buffer<T> allocate(std::size_t count, const Executor&)
-    {
-        return Buffer<T>(count);
-    }
-
-    template <class T>
-    static void validate(const Buffer<T>&, const Executor&)
-    {
-    }
-
-    template <class T>
-    static Buffer<T> upload(std::vector<T> values, const Executor&)
-    {
-        return values;
-    }
+    using Memory = ExecutionMemory<Executor>;
 
     static void synchronize(const Executor& executor) { executor.synchronize(); }
 
@@ -109,8 +91,8 @@ struct ExecutionStorage<Executor>
             executor.for_each(count, ScatterMesh<Task, View, AtomicAddMeshValue>{task, output, {}});
     }
 
-    static std::size_t scan(const Buffer<std::size_t>& counts,
-                            Buffer<std::size_t>&       offsets,
+    static std::size_t scan(const typename Memory::template Buffer<std::size_t>& counts,
+                            typename Memory::template Buffer<std::size_t>&       offsets,
                             const Executor&)
     {
         offsets[0] = 0;
@@ -120,7 +102,7 @@ struct ExecutionStorage<Executor>
 
     struct MovementCheck
     {
-        Buffer<unsigned> flags;
+        typename Memory::template Buffer<unsigned> flags;
         MovementCheck(std::size_t count, const Executor&) : flags(count) {}
     };
 

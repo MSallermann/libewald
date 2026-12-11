@@ -10,7 +10,6 @@
  */
 
 #include <libewald/core/device.hpp>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/neighbor_list.hpp>
@@ -18,3 +17,4 @@
 #include <libewald/core/tensor.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <libewald/execution/host.hpp>

@@ -6,8 +6,8 @@
 #include <cufft.h>
 
 #include <climits>
-#include <libewald/backends/cuda.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
+#include <libewald/execution/cuda.hpp>
 #include <memory>
 #include <mutex>
 #include <string>

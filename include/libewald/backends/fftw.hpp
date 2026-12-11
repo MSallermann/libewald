@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <libewald/ewald/mesh/fft.hpp>
+#include <libewald/execution/host.hpp>
 
 namespace libewald
 {

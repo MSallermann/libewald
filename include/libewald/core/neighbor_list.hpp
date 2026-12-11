@@ -10,10 +10,11 @@
 #include <concepts>
 #include <cstddef>
 #include <iterator>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/execution_storage.hpp>
+#include <libewald/execution/algorithms.hpp>
+#include <libewald/execution/host.hpp>
+#include <libewald/execution/memory.hpp>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -419,9 +420,10 @@ struct CheckVerletMovement
 template <std::floating_point Real = double, ExecutionPolicy Executor = OpenMPExecutor>
 class VerletNeighborList
 {
-    using Backend = detail::ExecutionStorage<Executor>;
+    using Memory     = detail::ExecutionMemory<Executor>;
+    using Algorithms = detail::ExecutionAlgorithms<Executor>;
     template <class T>
-    using Buffer = typename Backend::template Buffer<T>;
+    using Buffer = typename Memory::template Buffer<T>;
 
    public:
     /// @brief Construct an unprepared list.
@@ -458,18 +460,18 @@ class VerletNeighborList
             (count != 0 && count > std::numeric_limits<std::size_t>::max() / count))
             throw std::length_error("Verlet neighbor-list particle count exceeds supported size");
 
-        Backend::synchronize(executor);
+        Algorithms::synchronize(executor);
         auto translations =
-            Backend::upload(real_space_lattice_translations(cell, candidate_cutoff), executor);
+            Memory::upload(real_space_lattice_translations(cell, candidate_cutoff), executor);
         auto borrowed  = detail::borrow_field(positions);
-        auto reference = Backend::template allocate<Real>(count * 3, executor);
-        auto counts    = Backend::template allocate<std::size_t>(count, executor);
-        auto offsets   = Backend::template allocate<std::size_t>(count + 1, executor);
-        Backend::for_each(count,
-                          detail::CopyReferencePosition<Real, decltype(borrowed)>{
-                              borrowed, TensorFieldView<Real, 3>(reference.data(), count)},
-                          executor);
-        Backend::for_each(
+        auto reference = Memory::template allocate<Real>(count * 3, executor);
+        auto counts    = Memory::template allocate<std::size_t>(count, executor);
+        auto offsets   = Memory::template allocate<std::size_t>(count + 1, executor);
+        Algorithms::for_each(count,
+                             detail::CopyReferencePosition<Real, decltype(borrowed)>{
+                                 borrowed, TensorFieldView<Real, 3>(reference.data(), count)},
+                             executor);
+        Algorithms::for_each(
             count,
             detail::BuildVerletRow<false, Real, decltype(borrowed)>{cell,
                                                                     borrowed,
@@ -480,9 +482,9 @@ class VerletNeighborList
                                                                     nullptr,
                                                                     nullptr},
             executor);
-        const auto index_count = Backend::scan(counts, offsets, executor);
-        auto       images      = Backend::template allocate<NeighborImage>(index_count, executor);
-        Backend::for_each(
+        const auto index_count = Algorithms::scan(counts, offsets, executor);
+        auto       images      = Memory::template allocate<NeighborImage>(index_count, executor);
+        Algorithms::for_each(
             count,
             detail::BuildVerletRow<true, Real, decltype(borrowed)>{cell,
                                                                    borrowed,
@@ -493,8 +495,8 @@ class VerletNeighborList
                                                                    offsets.data(),
                                                                    images.data()},
             executor);
-        typename Backend::MovementCheck movement(count, executor);
-        Backend::synchronize(executor);
+        typename Algorithms::MovementCheck movement(count, executor);
+        Algorithms::synchronize(executor);
         // Commit only after all preparation succeeds; old views are now invalidated.
         reference_    = std::move(reference);
         offsets_      = std::move(offsets);
@@ -527,17 +529,17 @@ class VerletNeighborList
         if (!cell_ || positions.size() != count_ || cutoff != cutoff_) return true;
         for (std::size_t component = 0; component < 9; ++component)
             if (cell.lattice().data()[component] != cell_->lattice().data()[component]) return true;
-        Backend::validate(reference_, executor);
+        Memory::validate(reference_, executor);
         auto borrowed = detail::borrow_field(positions);
-        Backend::for_each(count_,
-                          detail::CheckVerletMovement<Real, decltype(borrowed)>{
-                              cell,
-                              borrowed,
-                              TensorFieldView<const Real, 3>(reference_.data(), count_),
-                              Real{0.5} * skin_,
-                              movement_->flags.data()},
-                          executor);
-        return Backend::any_flag(*movement_, executor);
+        Algorithms::for_each(count_,
+                             detail::CheckVerletMovement<Real, decltype(borrowed)>{
+                                 cell,
+                                 borrowed,
+                                 TensorFieldView<const Real, 3>(reference_.data(), count_),
+                                 Real{0.5} * skin_,
+                                 movement_->flags.data()},
+                             executor);
+        return Algorithms::any_flag(*movement_, executor);
     }
 
     /// @brief Borrow image-aware rows in the executor's memory space; invalidated by rebuild.
@@ -580,14 +582,14 @@ class VerletNeighborList
     }
 
    private:
-    std::optional<PeriodicCell<Real>>                      cell_;
-    Buffer<Real>                                           reference_;
-    Buffer<std::size_t>                                    offsets_;
-    Buffer<NeighborImage>                                  images_;
-    Buffer<Tensor<Real, 3>>                                translations_;
-    mutable std::optional<typename Backend::MovementCheck> movement_;
-    Real                                                   cutoff_ = Real{0}, skin_ = Real{0};
-    std::size_t                                            count_ = 0;
+    std::optional<PeriodicCell<Real>>                         cell_;
+    Buffer<Real>                                              reference_;
+    Buffer<std::size_t>                                       offsets_;
+    Buffer<NeighborImage>                                     images_;
+    Buffer<Tensor<Real, 3>>                                   translations_;
+    mutable std::optional<typename Algorithms::MovementCheck> movement_;
+    Real                                                      cutoff_ = Real{0}, skin_ = Real{0};
+    std::size_t                                               count_ = 0;
 };
 
 static_assert(RealSpaceNeighborList<AllPairsNeighborList>);

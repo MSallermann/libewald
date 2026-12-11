@@ -10,11 +10,11 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <libewald/core/execution.hpp>
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
+#include <libewald/execution/algorithms.hpp>
+#include <libewald/execution/concepts.hpp>
 #include <limits>
 #include <numbers>
 #include <stdexcept>

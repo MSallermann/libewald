@@ -1,7 +1,7 @@
 #include <array>
 #include <iostream>
-#include <libewald/backends/cuda.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/execution/cuda.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <vector>
 

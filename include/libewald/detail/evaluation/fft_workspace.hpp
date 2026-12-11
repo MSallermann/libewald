@@ -2,9 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <libewald/core/execution.hpp>
-#include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
+#include <libewald/execution/memory.hpp>
 #include <span>
 
 namespace libewald::detail
@@ -13,7 +12,7 @@ namespace libewald::detail
 template <class Backend, class Executor>
 class FftWorkspace
 {
-    using Storage = ExecutionStorage<Executor>;
+    using Memory = ExecutionMemory<Executor>;
 
    public:
     using buffer_type = typename Backend::buffer_type;
@@ -24,7 +23,7 @@ class FftWorkspace
                  const Executor&                    executor)
         : source_(backend.make_buffer(forward.required_buffer_size(), executor)),
           result_(backend.make_buffer(backward.required_buffer_size(), executor)),
-          scratch_(Storage::template allocate<std::byte>(
+          scratch_(Memory::template allocate<std::byte>(
               std::max(forward.workspace_size(), backward.workspace_size()), executor))
     {
     }
@@ -33,7 +32,7 @@ class FftWorkspace
     {
         source_.validate(executor);
         result_.validate(executor);
-        Storage::validate(scratch_, executor);
+        Memory::validate(scratch_, executor);
     }
 
     [[nodiscard]] bool supports(const typename Backend::plan_type& forward,
@@ -52,7 +51,7 @@ class FftWorkspace
     }
 
    private:
-    buffer_type                                  source_, result_;
-    typename Storage::template Buffer<std::byte> scratch_;
+    buffer_type                                 source_, result_;
+    typename Memory::template Buffer<std::byte> scratch_;
 };
 }  // namespace libewald::detail

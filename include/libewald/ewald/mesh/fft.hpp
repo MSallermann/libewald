@@ -7,8 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <libewald/core/device.hpp>
-#include <libewald/core/execution.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
+#include <libewald/execution/concepts.hpp>
 #include <span>
 #include <type_traits>
 

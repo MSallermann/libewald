@@ -6,9 +6,9 @@
  * Memory placement and scatter races are handled by the selected executor.
  * This is not an application-facing mesh API.
  */
-#include <libewald/detail/execution_storage.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <libewald/ewald/summation/reciprocal_space.hpp>
+#include <libewald/execution/memory.hpp>
 
 namespace libewald::detail
 {
@@ -16,12 +16,12 @@ template <class Interpolation, class Positions, class Sources, class Executor>
 struct ScatterParticles
 {
     using Real = typename Interpolation::scalar_type;
-    typename ExecutionStorage<Executor>::template Capture<Interpolation> interpolation;
-    PeriodicCell<Real>                                                   cell;
-    GridShape                                                            shape;
-    std::size_t                                                          points;
-    Positions                                                            positions;
-    Sources                                                              sources;
+    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
+    PeriodicCell<Real>                                                  cell;
+    GridShape                                                           shape;
+    std::size_t                                                         points;
+    Positions                                                           positions;
+    Sources                                                             sources;
 
     template <class Mesh, class Add>
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle, Mesh mesh, Add add) const
@@ -40,13 +40,13 @@ template <class Interpolation,
 struct GatherParticles
 {
     using Real = typename Interpolation::scalar_type;
-    typename ExecutionStorage<Executor>::template Capture<Interpolation> interpolation;
-    PeriodicCell<Real>                                                   cell;
-    GridShape                                                            shape;
-    std::size_t                                                          points;
-    Positions                                                            positions;
-    Results                                                              results;
-    Mesh                                                                 mesh;
+    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
+    PeriodicCell<Real>                                                  cell;
+    GridShape                                                           shape;
+    std::size_t                                                         points;
+    Positions                                                           positions;
+    Results                                                             results;
+    Mesh                                                                mesh;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
         gather_particle<Add>(
@@ -67,10 +67,10 @@ template <class Kernel, class Executor, class Tail>
 struct ModeChannels
 {
     using Real = kernel_scalar_t<Kernel>;
-    typename ExecutionStorage<Executor>::template Capture<Kernel> kernel;
-    const typename Kernel::reciprocal_space_operator_type*        operators;
-    std::size_t                                                   offset;
-    Tail                                                          tail;
+    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
+    const typename Kernel::reciprocal_space_operator_type*       operators;
+    std::size_t                                                  offset;
+    Tail                                                         tail;
     template <class Source, class Mesh>
     LIBEWALD_HOST_DEVICE void apply(std::size_t   point,
                                     std::size_t   points,

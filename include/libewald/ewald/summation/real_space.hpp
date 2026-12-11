@@ -134,14 +134,14 @@ template <class Kernel,
 struct RealSpaceTarget
 {
     using Real = kernel_scalar_t<Kernel>;
-    PeriodicCell<Real>                                               cell;
-    typename ExecutionStorage<Executor>::template Capture<Kernel>    kernel;
-    Real                                                             cutoff;
-    Positions                                                        positions;
-    Sources                                                          sources;
-    typename ExecutionStorage<Executor>::template Capture<Neighbors> neighbors;
-    Results                                                          results;
-    Layout                                                           layout;
+    PeriodicCell<Real>                                              cell;
+    typename ExecutionMemory<Executor>::template Capture<Kernel>    kernel;
+    Real                                                            cutoff;
+    Positions                                                       positions;
+    Sources                                                         sources;
+    typename ExecutionMemory<Executor>::template Capture<Neighbors> neighbors;
+    Results                                                         results;
+    Layout                                                          layout;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t target) const
     {

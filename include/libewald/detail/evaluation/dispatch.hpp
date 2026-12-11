@@ -13,6 +13,7 @@
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
 #include <libewald/ewald/summation/concepts.hpp>
+#include <libewald/execution/algorithms.hpp>
 #include <memory>
 #include <variant>
 namespace libewald
@@ -37,13 +38,13 @@ struct GeometryView
 template <class Real, class Executor, class Interpolation>
 struct Geometry : GeometryView<Real, Interpolation>
 {
-    using Base    = GeometryView<Real, Interpolation>;
-    using Storage = libewald::detail::ExecutionStorage<Executor>;
-    using Vector  = Tensor<Real, 3>;
-    std::vector<Vector>                       host_k;
-    std::vector<Real>                         host_c;
-    typename Storage::template Buffer<Vector> device_k, device_t;
-    typename Storage::template Buffer<Real>   device_c;
+    using Base   = GeometryView<Real, Interpolation>;
+    using Memory = libewald::detail::ExecutionMemory<Executor>;
+    using Vector = Tensor<Real, 3>;
+    std::vector<Vector>                      host_k;
+    std::vector<Real>                        host_c;
+    typename Memory::template Buffer<Vector> device_k, device_t;
+    typename Memory::template Buffer<Real>   device_c;
     Geometry(PeriodicCell<Real> cell,
              EwaldCutoffs<Real> cutoffs,
              GridShape          grid,
@@ -54,11 +55,11 @@ struct Geometry : GeometryView<Real, Interpolation>
     {
         libewald::detail::validate_cutoff(cutoffs.real_space);
         libewald::detail::validate_cutoff(cutoffs.reciprocal_space);
-        device_t = Storage::upload(real_space_lattice_translations(cell, cutoffs.real_space), e);
+        device_t = Memory::upload(real_space_lattice_translations(cell, cutoffs.real_space), e);
         if (!mesh)
         {
             host_k   = reciprocal_space_vectors(cell, cutoffs.reciprocal_space);
-            device_k = Storage::upload(host_k, e);
+            device_k = Memory::upload(host_k, e);
         }
         else
         {
@@ -69,7 +70,7 @@ struct Geometry : GeometryView<Real, Interpolation>
                                                             this->interpolation,
                                                             [&](std::size_t i, const Vector& k)
                                                             { host_k[i] = k; });
-            device_c = Storage::upload(host_c, e);
+            device_c = Memory::upload(host_c, e);
         }
         this->host_wavevectors = host_k;
         this->host_corrections = host_c;
@@ -86,9 +87,9 @@ struct Geometry : GeometryView<Real, Interpolation>
     }
     void validate(const Executor& e) const
     {
-        Storage::validate(device_k, e);
-        Storage::validate(device_t, e);
-        Storage::validate(device_c, e);
+        Memory::validate(device_k, e);
+        Memory::validate(device_t, e);
+        Memory::validate(device_c, e);
     }
 };
 
@@ -151,25 +152,26 @@ template <class Kernel, class Executor, class Interpolation>
 class KernelModel final
     : public KernelInterface<libewald::detail::kernel_scalar_t<Kernel>, Executor, Interpolation>
 {
-    using Real    = libewald::detail::kernel_scalar_t<Kernel>;
-    using G       = GeometryView<Real, Interpolation>;
-    using Storage = libewald::detail::ExecutionStorage<Executor>;
-    using Source  = typename Kernel::source_type;
-    using Result  = typename Kernel::result_type;
+    using Real       = libewald::detail::kernel_scalar_t<Kernel>;
+    using G          = GeometryView<Real, Interpolation>;
+    using Memory     = libewald::detail::ExecutionMemory<Executor>;
+    using Algorithms = libewald::detail::ExecutionAlgorithms<Executor>;
+    using Source     = typename Kernel::source_type;
+    using Result     = typename Kernel::result_type;
     static_assert(std::same_as<typename Kernel::coordinate_type, Tensor<Real, 3>>);
     static_assert(std::same_as<typename Source::value_type, Real> &&
                   std::same_as<typename Result::value_type, Real>);
     using Operator = typename Kernel::reciprocal_space_operator_type;
-    Kernel                                      kernel_;
-    typename Storage::template Buffer<Operator> operators_;
+    Kernel                                     kernel_;
+    typename Memory::template Buffer<Operator> operators_;
     struct Work final : Scratch<Executor>
     {
-        typename Storage::template Buffer<SplitComplexOperator<Source>> factors;
-        typename Storage::template Buffer<SplitComplexOperator<Result>> modes;
+        typename Memory::template Buffer<SplitComplexOperator<Source>> factors;
+        typename Memory::template Buffer<SplitComplexOperator<Result>> modes;
         void validate(const Executor& e) const override
         {
-            Storage::validate(factors, e);
-            Storage::validate(modes, e);
+            Memory::validate(factors, e);
+            Memory::validate(modes, e);
         }
     };
 
@@ -188,7 +190,7 @@ class KernelModel final
     }
     void validate(const Executor& executor) const override
     {
-        Storage::validate(operators_, executor);
+        Memory::validate(operators_, executor);
     }
     void prepare_storage(const G& geometry, bool mesh, const Executor& executor)
     {
@@ -199,7 +201,7 @@ class KernelModel final
             for (std::size_t i = 0; i < count; ++i)
                 if (geometry.host_corrections[i] != Real{0})
                     operators[i] = kernel_.reciprocal_space(geometry.host_wavevectors[i]);
-            operators_ = Storage::upload(std::move(operators), executor);
+            operators_ = Memory::upload(std::move(operators), executor);
         }
     }
     std::unique_ptr<Scratch<Executor>> make_scratch(const G&        g,
@@ -211,10 +213,10 @@ class KernelModel final
         if (!mesh)
         {
             if (first)
-                work->factors = Storage::template allocate<SplitComplexOperator<Source>>(
+                work->factors = Memory::template allocate<SplitComplexOperator<Source>>(
                     g.wavevectors.size(), e);
             work->modes =
-                Storage::template allocate<SplitComplexOperator<Result>>(g.wavevectors.size(), e);
+                Memory::template allocate<SplitComplexOperator<Result>>(g.wavevectors.size(), e);
         }
         return work;
     }
@@ -282,7 +284,7 @@ class KernelModel final
     {
         const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
         const auto s = RuntimeField<Source>::view(sources);
-        Storage::scatter(
+        Algorithms::scatter(
             p.size(),
             libewald::detail::ScatterParticles<Interpolation, decltype(p), decltype(s), Executor>{
                 g.interpolation, g.cell, g.grid, g.grid.point_count(), p, s},
