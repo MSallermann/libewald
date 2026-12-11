@@ -22,6 +22,7 @@
 #include <iostream>
 #include <libewald/backends/cuda.hpp>
 #include <libewald/backends/cufft.hpp>
+#include <libewald/backends/fftw.hpp>
 #include <libewald/core.hpp>
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
