@@ -11,6 +11,8 @@
 extern "C"
 {
 #endif
+    /** @brief Type-erased kernel implementation descriptor. */
+    typedef struct ew_kernel_implementation ew_kernel_implementation;
     /** @brief Report an extension error on the calling thread. */
     ew_status ew_report_error(ew_status status, const char* message);
     /** @brief Nonthrowing destruction in the module that allocated the object. */
@@ -107,8 +109,12 @@ extern "C"
     } ew_kernel_call;
     /** @brief Dispatch one whole stage and return a status without propagating exceptions. */
     typedef ew_status (*ew_kernel_invoke_fn)(void*, ew_kernel_operation, ew_kernel_call*);
+    /** @brief Construct a derived spatial-derivative bundle from an exported kernel. */
+    typedef ew_status (*ew_kernel_spatial_derivative_fn)(const ew_kernel_implementation*,
+                                                         size_t      derivative_order,
+                                                         ew_kernel** result);
     /** @brief Factory-produced kernel implementation descriptor, copied by adoption. */
-    typedef struct
+    struct ew_kernel_implementation
     {
         uint32_t       abi_version;  ///< Set to EW_ABI_VERSION.
         size_t         struct_size;  ///< Set to sizeof(ew_kernel_implementation).
@@ -125,7 +131,9 @@ extern "C"
                                          ///< not throw.
         ew_destroy_fn
             destroy_scratch;  ///< Destroy scratch state in its originating module; must not throw.
-    } ew_kernel_implementation;
+        ew_kernel_spatial_derivative_fn
+            spatial_derivative_bundle;  ///< Optional derivative-bundle constructor.
+    };
     /** @brief Adopt compiled kernel state on success; on failure the caller retains ownership. */
     ew_status ew_kernel_adopt(const ew_kernel_implementation* implementation, ew_kernel** result);
     /** @brief Borrow the copied implementation descriptor while retaining its kernel handle. */

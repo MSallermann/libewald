@@ -5,11 +5,23 @@
  * The library owns successful exports and calls their destruction callbacks.
  */
 #include <libewald/detail/c_bridge/conversion.hpp>
+#include <libewald/ewald/spatial_derivatives.hpp>
+
+#ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
+// Keep direct inclusion useful outside a CMake-generated build.  The CMake
+// value controls how many runtime-selectable bundle instantiations are emitted.
+#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1
+#endif
 
 namespace libewald::c_api
 {
+template <class Executor, class Factory>
+ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& factory) noexcept;
+
 namespace detail
 {
+namespace bridge = libewald::detail::c_api;
+
 template <class K, class E>
 struct Export
 {
@@ -19,6 +31,59 @@ struct Export
     using Model     = libewald::detail::evaluation::KernelModel<K, E, I>;
     using Scratch   = libewald::detail::evaluation::Scratch<E>;
     using Context   = typename K::zero_mode_context_type;
+
+    static ew_status unsupported_derivative_order() noexcept
+    {
+        return ew_report_error(EW_UNSUPPORTED,
+                               "Requested spatial derivative bundle order is unsupported");
+    }
+
+    template <std::size_t Order>
+    static ew_status derive_order(const ew_kernel_implementation* implementation,
+                                  ew_kernel**                     out) noexcept
+    {
+        if constexpr (!SpatialDerivativeProvider<K, Order>)
+        {
+            (void)implementation;
+            (void)out;
+            return unsupported_derivative_order();
+        }
+        else
+        {
+            return bridge::protect(
+                [&]
+                {
+                    const auto* model  = static_cast<const Model*>(implementation->object);
+                    const auto  kernel = model->kernel();
+                    bridge::check(export_kernel<E>(
+                        out,
+                        implementation->context_type,
+                        [kernel] { return SpatialDerivativeBundle<K, Order>(kernel); }));
+                });
+        }
+    }
+
+    template <std::size_t Order>
+    static ew_status derive_dispatch(const ew_kernel_implementation* implementation,
+                                     std::size_t                     derivative_order,
+                                     ew_kernel**                     out) noexcept
+    {
+        if (derivative_order == Order) return derive_order<Order>(implementation, out);
+        if constexpr (Order > 0)
+            return derive_dispatch<Order - 1>(implementation, derivative_order, out);
+        else
+            return unsupported_derivative_order();
+    }
+
+    static ew_status derive(const ew_kernel_implementation* implementation,
+                            std::size_t                     derivative_order,
+                            ew_kernel**                     out) noexcept
+    {
+        if (out) *out = nullptr;
+        return derive_dispatch<LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER>(
+            implementation, derivative_order, out);
+    }
+
     static ew_status invoke(void* object, ew_kernel_operation operation, ew_kernel_call* a) noexcept
     {
         namespace bridge = libewald::detail::c_api;
@@ -149,6 +214,9 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
             impl.destroy_object    = [](void* p) { delete static_cast<typename X::Interface*>(p); };
             impl.destroy_prepared  = impl.destroy_object;
             impl.destroy_scratch   = [](void* p) { delete static_cast<typename X::Scratch*>(p); };
+            if constexpr (LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 &&
+                          SpatialDerivativeProvider<K, 1>)
+                impl.spatial_derivative_bundle = &X::derive;
             bridge::check(ew_kernel_adopt(&impl, out));
             object.release();
         });

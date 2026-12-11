@@ -94,4 +94,5 @@ ew_status multipole_builtin(
                                     MultipoleKernelConvention::physical_field>(
         alpha, order, derivative, flags, out);
 }
+
 }  // namespace libewald::detail::c_api

@@ -7,6 +7,7 @@
  */
 
 #include <libewald/c/api.h>
+#include <libewald/c/kernels/scalar.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -49,7 +50,13 @@ int main(void)
     const ew_neighbor_view neighbors = {EW_ALL_PAIRS, 2, NULL, NULL, EW_HOST_MEMORY, -1};
 
     check(ew_executor_create(EW_OPENMP, 2, -1, NULL, &executor));
-    check(ew_coulomb_kernel_create(0.8, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &kernel));
+    const ew_coulomb_kernel_options kernel_options = {EW_ABI_VERSION,
+                                                      sizeof(ew_coulomb_kernel_options),
+                                                      0.8,
+                                                      EW_FLOAT64,
+                                                      EW_OPENMP,
+                                                      EW_KERNEL_DEFAULT};
+    check(ew_coulomb_create(&kernel_options, &kernel));
     check(ew_plan_create(&cell, &options, &kernel, 1, executor, &plan));
     check(ew_workspace_create(plan, executor, &workspace));
     check(ew_evaluate(plan,

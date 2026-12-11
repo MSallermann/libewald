@@ -3,6 +3,8 @@
  * No numerical C++ implementation headers or kernel templates belong here.
  */
 #include <libewald/c/api.h>
+#include <libewald/c/kernels/multipole.h>
+#include <libewald/c/kernels/scalar.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -15,6 +17,19 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifndef LIBEWALD_PYTHON_HAS_SCALAR
+#define LIBEWALD_PYTHON_HAS_SCALAR 0
+#endif
+#ifndef LIBEWALD_PYTHON_HAS_CARTESIAN
+#define LIBEWALD_PYTHON_HAS_CARTESIAN 0
+#endif
+#ifndef LIBEWALD_PYTHON_HAS_SYMMETRIC
+#define LIBEWALD_PYTHON_HAS_SYMMETRIC 0
+#endif
+#ifndef LIBEWALD_PYTHON_HAS_TESSERAL
+#define LIBEWALD_PYTHON_HAS_TESSERAL 0
+#endif
 
 namespace py = pybind11;
 namespace
@@ -30,6 +45,11 @@ void check(ew_status status)
         throw py::error_already_set();
     }
     throw std::runtime_error(message);
+}
+[[noreturn]] void unsupported(const char* message)
+{
+    PyErr_SetString(PyExc_NotImplementedError, message);
+    throw py::error_already_set();
 }
 ew_backend backend(const std::string& value)
 {
@@ -109,12 +129,20 @@ struct MultipoleContext : Context
                               const py::object&            scalar)
     {
         ew_context* result = nullptr;
+#if LIBEWALD_PYTHON_HAS_CARTESIAN || LIBEWALD_PYTHON_HAS_SYMMETRIC || LIBEWALD_PYTHON_HAS_TESSERAL
         check(ew_multipole_context_create(precision(scalar), dipole.data(), volume, eps, &result));
+#else
+        unsupported("No multipole C API extension is enabled");
+#endif
         return result;
     }
     void update(const std::array<double, 3>& dipole, double volume, double eps)
     {
+#if LIBEWALD_PYTHON_HAS_CARTESIAN || LIBEWALD_PYTHON_HAS_SYMMETRIC || LIBEWALD_PYTHON_HAS_TESSERAL
         check(ew_multipole_context_update(handle.get(), dipole.data(), volume, eps));
+#else
+        unsupported("No multipole C API extension is enabled");
+#endif
     }
 };
 struct YukawaContext : Context
@@ -126,12 +154,20 @@ struct YukawaContext : Context
     static ew_context* create(double total, double volume, const py::object& scalar)
     {
         ew_context* result = nullptr;
+#if LIBEWALD_PYTHON_HAS_SCALAR
         check(ew_yukawa_context_create(precision(scalar), total, volume, &result));
+#else
+        unsupported("The scalar C API extension is disabled");
+#endif
         return result;
     }
     void update(double total, double volume)
     {
+#if LIBEWALD_PYTHON_HAS_SCALAR
         check(ew_yukawa_context_update(handle.get(), total, volume));
+#else
+        unsupported("The scalar C API extension is disabled");
+#endif
     }
 };
 
@@ -465,8 +501,7 @@ py::tuple shape(std::size_t rank, const std::size_t* extents)
     for (std::size_t i = 0; i < rank; ++i) result[i] = extents[i];
     return result;
 }
-using MultipoleFactory =
-    ew_status (*)(double, unsigned, unsigned, ew_scalar_type, ew_backend, unsigned, ew_kernel**);
+using MultipoleFactory = ew_status (*)(const ew_multipole_kernel_options*, ew_kernel**);
 
 std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
                                        double             alpha,
@@ -479,13 +514,21 @@ std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
 {
     if (convention != "physical_field" && convention != "raw_derivative")
         throw py::value_error("unknown multipole convention");
-    const unsigned flags   = (strain ? EW_KERNEL_STRAIN : 0) |
-                             (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
-    ew_kernel*     pointer = nullptr;
-    check(factory(
-        alpha, order, derivative, precision(scalar), backend(backend_name), flags, &pointer));
+    const unsigned flags = (strain ? EW_KERNEL_STRAIN : 0) |
+                           (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
+    ew_multipole_kernel_options options{EW_ABI_VERSION,
+                                        sizeof(options),
+                                        alpha,
+                                        order,
+                                        derivative,
+                                        precision(scalar),
+                                        backend(backend_name),
+                                        flags};
+    ew_kernel*                  pointer = nullptr;
+    check(factory(&options, &pointer));
     return std::make_shared<Kernel>(pointer);
 }
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m)
@@ -533,7 +576,17 @@ PYBIND11_MODULE(_core, m)
                                { return shape(k.info.source_rank, k.info.source_shape); })
         .def_property_readonly("result_shape",
                                [](const Kernel& k)
-                               { return shape(k.info.result_rank, k.info.result_shape); });
+                               { return shape(k.info.result_rank, k.info.result_shape); })
+        .def(
+            "spatial_derivative_bundle",
+            [](const Kernel& base, std::size_t order)
+            {
+                ew_kernel* pointer = nullptr;
+                check(
+                    ew_kernel_spatial_derivative_bundle_create(base.handle.get(), order, &pointer));
+                return std::make_shared<Kernel>(pointer, base.owner);
+            },
+            py::arg("order") = 1);
     m.def(
         "MultipoleKernel",
         [](double             alpha,
@@ -547,11 +600,23 @@ PYBIND11_MODULE(_core, m)
         {
             MultipoleFactory factory = nullptr;
             if (representation == "cartesian")
-                factory = ew_cartesian_multipole_kernel_create;
+#if LIBEWALD_PYTHON_HAS_CARTESIAN
+                factory = ew_cartesian_multipole_create;
+#else
+                unsupported("The Cartesian multipole C API extension is disabled");
+#endif
             else if (representation == "symmetric")
-                factory = ew_symmetric_multipole_kernel_create;
+#if LIBEWALD_PYTHON_HAS_SYMMETRIC
+                factory = ew_symmetric_multipole_create;
+#else
+                unsupported("The symmetric multipole C API extension is disabled");
+#endif
             else if (representation == "tesseral")
-                factory = ew_tesseral_multipole_kernel_create;
+#if LIBEWALD_PYTHON_HAS_TESSERAL
+                factory = ew_tesseral_multipole_create;
+#else
+                unsupported("The tesseral multipole C API extension is disabled");
+#endif
             else
                 throw py::value_error("unknown multipole representation");
             return make_multipole(
@@ -570,10 +635,20 @@ PYBIND11_MODULE(_core, m)
         "CoulombPotentialKernel",
         [](double alpha, py::object scalar, const std::string& name, bool strain)
         {
-            ew_kernel* pointer = nullptr;
-            check(ew_coulomb_kernel_create(
-                alpha, precision(scalar), backend(name), strain ? EW_KERNEL_STRAIN : 0, &pointer));
+#if !LIBEWALD_PYTHON_HAS_SCALAR
+            unsupported("The scalar C API extension is disabled");
+#else
+            ew_kernel*                pointer = nullptr;
+            ew_coulomb_kernel_options options{
+                EW_ABI_VERSION,
+                sizeof(options),
+                alpha,
+                precision(scalar),
+                backend(name),
+                strain ? static_cast<unsigned>(EW_KERNEL_STRAIN) : 0u};
+            check(ew_coulomb_create(&options, &pointer));
             return std::make_shared<Kernel>(pointer);
+#endif
         },
         py::arg("alpha"),
         py::kw_only(),
@@ -584,14 +659,20 @@ PYBIND11_MODULE(_core, m)
         "YukawaChargeKernel",
         [](double alpha, double kappa, py::object scalar, const std::string& name, bool strain)
         {
-            ew_kernel* pointer = nullptr;
-            check(ew_yukawa_kernel_create(alpha,
-                                          kappa,
-                                          precision(scalar),
-                                          backend(name),
-                                          strain ? EW_KERNEL_STRAIN : 0,
-                                          &pointer));
+#if !LIBEWALD_PYTHON_HAS_SCALAR
+            unsupported("The scalar C API extension is disabled");
+#else
+            ew_kernel*               pointer = nullptr;
+            ew_yukawa_kernel_options options{EW_ABI_VERSION,
+                                             sizeof(options),
+                                             alpha,
+                                             kappa,
+                                             precision(scalar),
+                                             backend(name),
+                                             strain ? static_cast<unsigned>(EW_KERNEL_STRAIN) : 0u};
+            check(ew_yukawa_create(&options, &pointer));
             return std::make_shared<Kernel>(pointer);
+#endif
         },
         py::arg("alpha"),
         py::arg("kappa"),
@@ -599,6 +680,20 @@ PYBIND11_MODULE(_core, m)
         py::arg("dtype")   = "float64",
         py::arg("backend") = "openmp",
         py::arg("strain")  = false);
+    m.def(
+        "spatial_derivative_channel_count",
+        [](std::size_t order) { return ew_spatial_derivative_channel_count(order); },
+        py::arg("max_derivative_order"));
+    m.def(
+        "spatial_derivative_channel",
+        [](std::size_t max_order, const std::array<std::size_t, 3>& index)
+        {
+            std::size_t channel = 0;
+            check(ew_spatial_derivative_channel(max_order, index.data(), &channel));
+            return channel;
+        },
+        py::arg("max_derivative_order"),
+        py::arg("index"));
     py::class_<Context, std::shared_ptr<Context>>(m, "Context")
         .def_static(
             "from_address",

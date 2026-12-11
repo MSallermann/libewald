@@ -7,9 +7,16 @@ enabling the C++ language. It uses the same prepared evaluator as C++; there is 
 second summation implementation.
 
 The C ABI is disabled by default. Configure
-``-DLIBEWALD_BUILD_C_API=ON`` when it is needed. This keeps the default C++
-build free of the type-erased factory layer and its built-in kernel
-instantiations.
+``-DLIBEWALD_BUILD_C_API=ON`` when it is needed. Built-in kernels are separate
+optional extension libraries: enable them with
+``LIBEWALD_BUILD_C_API_KERNELS`` and select individual extensions with
+``LIBEWALD_BUILD_C_API_SCALAR``, ``LIBEWALD_BUILD_C_API_CARTESIAN``,
+``LIBEWALD_BUILD_C_API_SYMMETRIC``, and ``LIBEWALD_BUILD_C_API_TESSERAL``.
+The core ``libewald_c`` library contains only the generic ABI and prepared
+evaluator. The corresponding extension libraries are
+``libewald_kernel_scalar``, ``libewald_kernel_cartesian``,
+``libewald_kernel_symmetric``, and ``libewald_kernel_tesseral``; the multipole
+context support is provided by ``libewald_kernel_multipole_support``.
 
 The smallest executable example is ``examples/prepared_plan.c``. It evaluates a
 neutral scalar Coulomb system with one output field and mirrors
@@ -21,7 +28,8 @@ in ``examples/custom_kernel_c.cpp``.
 
 CUDA support in the C API is optional. Configure both
 ``-DLIBEWALD_ENABLE_CUDA=ON`` and
-``-DLIBEWALD_ENABLE_CUDA_C_API=ON`` to compile the built-in CUDA factories.
+``-DLIBEWALD_ENABLE_CUDA_C_API=ON`` to compile the built-in CUDA extension
+implementations.
 The second option has a substantial compile-time cost. If it is disabled, the
 C API remains available for CPU executors and reports ``EW_UNSUPPORTED`` for
 CUDA evaluation; the native C++ CUDA backend is unaffected.
@@ -32,16 +40,27 @@ Preparation and evaluation
 1. Create an explicit executor with ``ew_executor_create``. OpenMP takes a
    thread count (zero selects the runtime default), device ``-1``, and a null
    stream. CUDA takes zero CPU threads, a device ordinal, and a borrowed stream.
-2. Create kernels and their host zero-mode contexts. Built-in factories provide
-   Coulomb potential, Yukawa potential, and the three built-in multipole
-   representations through the configured maximum source order. The default
-   maximum is 4; set ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake to change
-   it. The default maximum spatial derivative order is 1; set
+2. Create kernels and their host zero-mode contexts. Include
+   ``<libewald/c/kernels/scalar.h>`` for the scalar extension and
+   ``<libewald/c/kernels/multipole.h>`` for multipole extensions. Link the
+   corresponding extension library with ``libewald_c``. These extensions provide
+   Coulomb, Yukawa, and the three built-in multipole representations through
+   the configured maximum source order. The default maximum is 4; set
+   ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake to change it. The default
+   maximum spatial derivative order is 1; set
    ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` to compile additional derivative
    orders. All supported orders are available in float or double precision.
+   A kernel that provides spatial derivatives can be transformed with
+   ``ew_kernel_spatial_derivative_bundle_create``. The requested order is
+   selected at runtime from the derivative orders compiled into that kernel;
+   unsupported orders return ``EW_UNSUPPORTED``. The final result axis contains
+   the field followed by symmetric Cartesian derivative channels. Use
+   ``ew_spatial_derivative_channel`` to locate a channel rather than relying on
+   a numeric layout.
    Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
    its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
-   unsigned multipole derivatives. These factory flags require ABI version 3.
+   unsigned multipole derivatives. These factory flags require the current ABI
+   version.
 3. Pass the ordered kernel array to ``ew_plan_create`` with cutoffs, precision,
    and direct or PME parameters. Prepare a workspace with
    ``ew_workspace_create``.
@@ -136,4 +155,8 @@ Sharing requires the same source shape and scalar precision, cell, cutoff,
 interpolation, and positions. Output shapes and kernel types may differ. The
 stage ABI fixes structure-factor and mesh layouts; custom exporters must honor
 those conventions. ``export_kernel`` handles that automatically. ABI version
-and descriptor size are checked when adopting an implementation.
+and descriptor size are checked when adopting an implementation. If the C++
+kernel satisfies ``SpatialDerivativeProvider<Kernel, 1>``, ``export_kernel``
+also advertises the generic spatial-derivative bundle operation. Callers can
+then pass the returned kernel to ``ew_kernel_spatial_derivative_bundle_create``
+without knowing its concrete type.

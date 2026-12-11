@@ -1,5 +1,7 @@
 #pragma once
 
+#include <libewald/c/kernels/options.h>
+
 #include <libewald/c/export.hpp>
 #include <libewald/ewald/strain.hpp>
 

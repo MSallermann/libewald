@@ -12,6 +12,8 @@ from ._core import (
     Workspace,
     VerletNeighborList,
     minimum_particle_mesh_grid,
+    spatial_derivative_channel,
+    spatial_derivative_channel_count,
     WriteMode,
     YukawaChargeKernel,
     YukawaZeroModeContext,
@@ -30,6 +32,8 @@ __all__ = [
     "WriteMode",
     "VerletNeighborList",
     "minimum_particle_mesh_grid",
+    "spatial_derivative_channel",
+    "spatial_derivative_channel_count",
     "YukawaChargeKernel",
     "YukawaZeroModeContext",
 ]

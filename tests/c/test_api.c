@@ -1,5 +1,7 @@
 /* This file is compiled as C, including the public and extension ABI headers. */
 #include <libewald/c/api.h>
+#include <libewald/c/kernels/multipole.h>
+#include <libewald/c/kernels/scalar.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,10 +36,26 @@ static void run(ew_method method)
     ew_plan*      plan = NULL;
     ew_workspace* w    = NULL;
     OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e));
-    OK(ew_cartesian_multipole_kernel_create(
-        .8, 1, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[0]));
-    OK(ew_cartesian_multipole_kernel_create(
-        .8, 1, 1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k[1]));
+    OK(ew_cartesian_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       1,
+                                       0,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &k[0]));
+    OK(ew_cartesian_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       1,
+                                       1,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &k[1]));
     const double dipole[3] = {.7, .3, 0};
     OK(ew_multipole_context_create(EW_FLOAT64, dipole, 216, 1, &c));
     const ew_cell   cell = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
@@ -108,14 +126,28 @@ int main(void)
     run(EW_PME);
 #endif
     ew_kernel* invalid = NULL;
-    CHECK(ew_yukawa_kernel_create(.7, -1, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &invalid) ==
-          EW_INVALID_ARGUMENT);
+    CHECK(ew_yukawa_create(&(ew_yukawa_kernel_options){EW_ABI_VERSION,
+                                                       sizeof(ew_yukawa_kernel_options),
+                                                       .7,
+                                                       -1,
+                                                       EW_FLOAT64,
+                                                       EW_OPENMP,
+                                                       EW_KERNEL_DEFAULT},
+                           &invalid) == EW_INVALID_ARGUMENT);
     CHECK(invalid == NULL);
     ew_kernel*     compressed = NULL;
     ew_kernel_info info;
     const unsigned compressed_order = LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER;
-    OK(ew_symmetric_multipole_kernel_create(
-        .8, compressed_order, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+    OK(ew_symmetric_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       compressed_order,
+                                       0,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &compressed));
     OK(ew_kernel_get_info(compressed, &info));
     if (compressed_order == 0)
         CHECK(info.source_rank == 0);
@@ -125,15 +157,85 @@ int main(void)
     ew_kernel_destroy(compressed);
     ew_kernel*     derivative_kernel = NULL;
     const unsigned derivative_order  = LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER;
-    OK(ew_cartesian_multipole_kernel_create(
-        .8, 0, derivative_order, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &derivative_kernel));
+    OK(ew_cartesian_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       0,
+                                       derivative_order,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &derivative_kernel));
     OK(ew_kernel_get_info(derivative_kernel, &info));
     CHECK(info.source_rank == 0 && info.result_rank == derivative_order + 1);
     ew_kernel_destroy(derivative_kernel);
+    ew_kernel* bundle = NULL;
+    ew_kernel* base   = NULL;
+    OK(ew_cartesian_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       0,
+                                       0,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &base));
+    OK(ew_kernel_spatial_derivative_bundle_create(base, 1, &bundle));
+    OK(ew_kernel_get_info(bundle, &info));
+    CHECK(info.source_rank == 0 && info.result_rank == 2 && info.result_shape[0] == 3 &&
+          info.result_shape[1] == ew_spatial_derivative_channel_count(1));
+    size_t index[3] = {1, 0, 0};
+    size_t channel  = SIZE_MAX;
+    OK(ew_spatial_derivative_channel(1, index, &channel));
+    CHECK(channel == 1);
+    ew_kernel_destroy(bundle);
+    ew_kernel_destroy(base);
+#if LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER >= 2
+    base   = NULL;
+    bundle = NULL;
+    OK(ew_cartesian_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       0,
+                                       0,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &base));
+    OK(ew_kernel_spatial_derivative_bundle_create(base, 2, &bundle));
+    OK(ew_kernel_get_info(bundle, &info));
+    CHECK(info.result_rank == 2 && info.result_shape[0] == 3 && info.result_shape[1] == 10);
+    ew_kernel_destroy(bundle);
+    ew_kernel_destroy(base);
+#endif
+    ew_kernel* scalar             = NULL;
+    ew_kernel* unsupported_bundle = NULL;
+    OK(ew_coulomb_create(&(ew_coulomb_kernel_options){EW_ABI_VERSION,
+                                                      sizeof(ew_coulomb_kernel_options),
+                                                      .8,
+                                                      EW_FLOAT64,
+                                                      EW_OPENMP,
+                                                      EW_KERNEL_DEFAULT},
+                         &scalar));
+    CHECK(ew_kernel_spatial_derivative_bundle_create(scalar, 1, &unsupported_bundle) ==
+          EW_UNSUPPORTED);
+    CHECK(unsupported_bundle == NULL);
+    ew_kernel_destroy(scalar);
     derivative_kernel = NULL;
     compressed        = NULL;
-    OK(ew_tesseral_multipole_kernel_create(
-        .8, compressed_order, 0, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &compressed));
+    OK(ew_tesseral_multipole_create(
+        &(ew_multipole_kernel_options){EW_ABI_VERSION,
+                                       sizeof(ew_multipole_kernel_options),
+                                       .8,
+                                       compressed_order,
+                                       0,
+                                       EW_FLOAT64,
+                                       EW_OPENMP,
+                                       EW_KERNEL_DEFAULT},
+        &compressed));
     OK(ew_kernel_get_info(compressed, &info));
     if (compressed_order == 0)
         CHECK(info.source_rank == 0);

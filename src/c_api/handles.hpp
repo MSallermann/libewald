@@ -65,34 +65,10 @@ struct ew_neighbor_list
 std::unique_ptr<ew_neighbor_list> make_cpu_neighbors(ew_scalar_type);
 std::unique_ptr<ew_plan>          make_cpu_plan(
     const ew_cell&, const ew_plan_options&, ew_kernel* const*, std::size_t, const ew_execution&);
-ew_status cpu_kernel(unsigned kind,
-                     double   alpha,
-                     double   kappa,
-                     unsigned order,
-                     unsigned derivative,
-                     ew_scalar_type,
-                     unsigned flags,
-                     ew_kernel**);
-ew_status cpu_cartesian_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cpu_symmetric_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cpu_tesseral_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cpu_scalar_kernel(unsigned, double, double, ew_scalar_type, unsigned, ew_kernel**);
 #ifdef LIBEWALD_C_API_CUDA
 std::unique_ptr<ew_neighbor_list> make_cuda_neighbors(ew_scalar_type);
 std::unique_ptr<ew_plan>          make_cuda_plan(
     const ew_cell&, const ew_plan_options&, ew_kernel* const*, std::size_t, const ew_execution&);
-ew_status cuda_kernel(unsigned kind,
-                      double   alpha,
-                      double   kappa,
-                      unsigned order,
-                      unsigned derivative,
-                      ew_scalar_type,
-                      unsigned flags,
-                      ew_kernel**);
-ew_status cuda_cartesian_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cuda_symmetric_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cuda_tesseral_kernel(double, unsigned, unsigned, ew_scalar_type, unsigned, ew_kernel**);
-ew_status cuda_scalar_kernel(unsigned, double, double, ew_scalar_type, unsigned, ew_kernel**);
-void      validate_cuda(const ew_execution&);
-void      synchronize_cuda(const ew_execution&);
+void validate_cuda(const ew_execution&);
+void synchronize_cuda(const ew_execution&);
 #endif

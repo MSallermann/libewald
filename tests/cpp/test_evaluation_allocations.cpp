@@ -1,5 +1,6 @@
 // A standalone process keeps allocation instrumentation out of Catch and other tests.
 #include <libewald/c/api.h>
+#include <libewald/c/kernels/scalar.h>
 
 #include <atomic>
 #include <cstdio>
@@ -92,7 +93,13 @@ int main()
     ew_plan*      plan = nullptr;
     ew_workspace* work = nullptr;
     check(ew_executor_create(EW_OPENMP, 2, -1, nullptr, &e));
-    check(ew_coulomb_kernel_create(.7, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT, &k));
+    const ew_coulomb_kernel_options kernel_options{EW_ABI_VERSION,
+                                                   sizeof(ew_coulomb_kernel_options),
+                                                   .7,
+                                                   EW_FLOAT64,
+                                                   EW_OPENMP,
+                                                   EW_KERNEL_DEFAULT};
+    check(ew_coulomb_create(&kernel_options, &k));
     const ew_cell        c{{6, 0, 0, 0, 6, 0, 0, 0, 6}};
     ew_plan_options      options{EW_ABI_VERSION, EW_FLOAT64, EW_DIRECT, 3, 2, {12, 12, 12}, 4, 2};
     const size_t         ps[2] = {2, 3}, ss[1] = {2};

@@ -90,6 +90,12 @@ Multipoles accept ``convention="physical_field"`` (default) or
 cell-deformation axes to its result; see :doc:`strain`. Include the ordinary
 kernel and its strain variant in one list to share Fourier work.
 
+Call ``kernel.spatial_derivative_bundle(order=1)`` on a kernel that provides
+spatial derivatives. The requested order must have been compiled into the
+kernel; unsupported orders raise ``NotImplementedError``. The result contains
+the field and symmetric Cartesian derivatives through that order. Use
+``spatial_derivative_channel`` when indexing its final axis.
+
 Buffers, stages and reuse
 -------------------------
 
@@ -156,8 +162,8 @@ CUDA
 Build the Python package with
 ``CMAKE_ARGS="-DLIBEWALD_ENABLE_CUDA=ON -DLIBEWALD_ENABLE_CUDA_C_API=ON"``
 when Python CUDA evaluation is required. The second option compiles the
-built-in CUDA factories for the C/Python API and is separate because it adds a
-substantial compile-time cost.
+CUDA implementations for the optional built-in C/Python kernel extensions and
+is separate because it adds a substantial compile-time cost.
 Select ``backend="cuda"`` on kernels and the neighbor-list owner, and use
 ``Executor("cuda", device=0, stream=stream.ptr)``. CUDA arrays must expose
 ``__cuda_array_interface__`` and either ``__dlpack_device__`` or ``device.id``;

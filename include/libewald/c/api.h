@@ -4,6 +4,8 @@
  * @brief C interface for prepared Ewald fields and individual contributions.
  * All descriptors and contexts are host objects. Tensor/neighbor values may be
  * host or CUDA memory as explicitly declared. No implicit transfers occur.
+ * Built-in kernel constructors live in optional headers under
+ * ``libewald/c/kernels``; this header contains only the generic evaluator ABI.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -12,7 +14,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 3u
+#define EW_ABI_VERSION 4u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -130,13 +132,6 @@ extern "C"
         size_t         spline_order;       ///< B-spline order 1..8; order 2 is trilinear.
         size_t         fft_threads;        ///< Positive FFTW thread count for PME; ignored by CUDA.
     } ew_plan_options;
-    /** @brief Built-in kernel options, combined with bitwise OR. */
-    typedef enum
-    {
-        EW_KERNEL_DEFAULT        = 0,
-        EW_KERNEL_STRAIN         = 1,  ///< Append two cell-deformation axes to the result.
-        EW_KERNEL_RAW_DERIVATIVE = 2   ///< Multipoles only: unsigned Cartesian derivatives.
-    } ew_kernel_flags;
     /** @brief Kernel metadata; returned shape pointers remain valid while the kernel lives. */
     typedef struct
     {
@@ -166,65 +161,19 @@ extern "C"
     void ew_kernel_destroy(ew_kernel* kernel);
     /** @brief Borrow precision, backend and tensor-shape metadata. */
     ew_status ew_kernel_get_info(const ew_kernel* kernel, ew_kernel_info* result);
-    /** @brief Built-in full Cartesian multipole field, with source and spatial
-     * derivative orders through their configured built-in maxima. */
-    ew_status ew_cartesian_multipole_kernel_create(double         alpha,
-                                                   unsigned       source_order,
-                                                   unsigned       derivative_order,
-                                                   ew_scalar_type precision,
-                                                   ew_backend     backend,
-                                                   unsigned       flags,
-                                                   ew_kernel**    result);
-    /** @brief Built-in packed symmetric Cartesian multipole field, with source
-     * and spatial derivative orders through their configured built-in maxima. */
-    ew_status ew_symmetric_multipole_kernel_create(double         alpha,
-                                                   unsigned       source_order,
-                                                   unsigned       derivative_order,
-                                                   ew_scalar_type precision,
-                                                   ew_backend     backend,
-                                                   unsigned       flags,
-                                                   ew_kernel**    result);
-    /** @brief Built-in real tesseral multipole field with ``2*l+1`` source
-     * components, for source and spatial derivative orders through their
-     * configured built-in maxima. */
-    ew_status ew_tesseral_multipole_kernel_create(double         alpha,
-                                                  unsigned       source_order,
-                                                  unsigned       derivative_order,
-                                                  ew_scalar_type precision,
-                                                  ew_backend     backend,
-                                                  unsigned       flags,
-                                                  ew_kernel**    result);
-    /** @brief Create a zero-average Coulomb potential kernel; inputs must be neutral. */
-    ew_status ew_coulomb_kernel_create(double         alpha,
-                                       ew_scalar_type precision,
-                                       ew_backend     backend,
-                                       unsigned       flags,
-                                       ew_kernel**    result);
-    /** @brief Create a screened Coulomb potential kernel with positive alpha and kappa. */
-    ew_status ew_yukawa_kernel_create(double         alpha,
-                                      double         kappa,
-                                      ew_scalar_type precision,
-                                      ew_backend     backend,
-                                      unsigned       flags,
-                                      ew_kernel**    result);
-    /** @brief Create/update multipole boundary data without reallocating on update. */
-    ew_status ew_multipole_context_create(ew_scalar_type precision,
-                                          const double   total_dipole[3],
-                                          double         volume,
-                                          double         permittivity,
-                                          ew_context**   result);
-    /** @brief Replace multipole boundary data without allocating. */
-    ew_status ew_multipole_context_update(ew_context*  context,
-                                          const double total_dipole[3],
-                                          double       volume,
-                                          double       permittivity);
-    /** @brief Create Yukawa boundary data from total source and positive volume. */
-    ew_status ew_yukawa_context_create(ew_scalar_type precision,
-                                       double         total_source,
-                                       double         volume,
-                                       ew_context**   result);
-    /** @brief Replace Yukawa boundary data without allocating. */
-    ew_status ew_yukawa_context_update(ew_context* context, double total_source, double volume);
+    /** @brief Construct a spatial-derivative bundle from a kernel that supports it. */
+    ew_status ew_kernel_spatial_derivative_bundle_create(const ew_kernel* base,
+                                                         size_t           derivative_order,
+                                                         ew_kernel**      result);
+    /** @brief Number of packed spatial derivative channels through ``order``. */
+    size_t ew_spatial_derivative_channel_count(size_t order);
+    /** @brief Map an unordered Cartesian derivative index to a packed channel.
+     * ``index[0..2]`` contains the x, y, and z derivative counts.  The result
+     * is ``EW_INVALID_ARGUMENT`` when the requested order exceeds ``max_order``.
+     */
+    ew_status ew_spatial_derivative_channel(size_t       max_order,
+                                            const size_t index[3],
+                                            size_t*      channel);
     /** @brief Destroy a host context; NULL is accepted. */
     void ew_context_destroy(ew_context* context);
     /** @brief Create an empty list; rebuild explicitly before borrowing its rows. */

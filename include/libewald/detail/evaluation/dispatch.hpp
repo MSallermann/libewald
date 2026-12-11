@@ -175,6 +175,7 @@ class KernelModel final
 
    public:
     explicit KernelModel(Kernel kernel) : kernel_(std::move(kernel)) {}
+    const Kernel&                kernel() const noexcept { return kernel_; }
     std::span<const std::size_t> source_shape() const override { return Source::extents; }
     std::span<const std::size_t> result_shape() const override { return Result::extents; }
     std::size_t                  result_components() const override { return Result::size; }

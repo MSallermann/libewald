@@ -1,11 +1,9 @@
+#include <cmath>
 #include <cstring>
-#include <libewald/c/export.hpp>
-#include <libewald/kernels/cartesian_multipole.hpp>
-#include <libewald/kernels/yukawa.hpp>
+#include <libewald/detail/c_bridge/conversion.hpp>
 #include <limits>
 
 #include "handles.hpp"
-#include "kernel_ids.hpp"
 
 namespace bridge = libewald::detail::c_api;
 namespace
@@ -33,81 +31,6 @@ void positive(double x, ew_scalar_type p)
         (void)positive<float>(x);
     else
         (void)positive<double>(x);
-}
-template <class C>
-C& context_object(ew_context* c)
-{
-    require(c->size == sizeof(C) && reinterpret_cast<std::uintptr_t>(c->data) % alignof(C) == 0,
-            "Context layout mismatch");
-    return *static_cast<C*>(c->data);
-}
-template <class R>
-auto multipole_context(const double* d, double v, double permittivity)
-{
-    require(d, "Null total dipole");
-    libewald::MultipoleZeroModeContext<R> c;
-    c.volume = positive<R>(v);
-    require(permittivity >= 1, "External permittivity must be at least one");
-    c.external_permittivity = static_cast<R>(permittivity);
-    for (std::size_t i = 0; i < 3; ++i)
-    {
-        c.total_dipole(i) = static_cast<R>(d[i]);
-        require(std::isfinite(c.total_dipole(i)), "Nonfinite total dipole");
-    }
-    return c;
-}
-template <class R>
-auto yukawa_context(double total, double volume)
-{
-    typename libewald::YukawaChargeKernel<R>::zero_mode_context_type c;
-    c.total_charge = static_cast<R>(total);
-    c.volume       = positive<R>(volume);
-    require(std::isfinite(c.total_charge), "Nonfinite total source");
-    return c;
-}
-ew_status kernel(unsigned       kind,
-                 double         alpha,
-                 double         kappa,
-                 unsigned       order,
-                 unsigned       derivative,
-                 ew_scalar_type p,
-                 ew_backend     b,
-                 unsigned       flags,
-                 ew_kernel**    out)
-{
-    if (out) *out = nullptr;
-    return bridge::protect(
-        [&]
-        {
-            require(out, "Null output handle");
-            precision(p);
-            backend(b);
-            require((flags & ~(EW_KERNEL_STRAIN | EW_KERNEL_RAW_DERIVATIVE)) == 0,
-                    "Unknown kernel flags");
-            require((kind == bridge::cartesian_multipole_kind ||
-                     kind == bridge::symmetric_multipole_kind ||
-                     kind == bridge::tesseral_multipole_kind) ||
-                        !(flags & EW_KERNEL_RAW_DERIVATIVE),
-                    "Raw derivative convention applies only to multipoles");
-            positive(alpha, p);
-            if (kind == bridge::yukawa_kind) positive(kappa, p);
-            if (kind != bridge::coulomb_kind && kind != bridge::yukawa_kind)
-            {
-                require(order <= bridge::maximum_builtin_multipole_order,
-                        "Unsupported multipole order");
-                require(derivative <= bridge::maximum_builtin_derivative_order,
-                        "Unsupported multipole derivative order");
-            }
-            if (b == EW_OPENMP)
-                bridge::check(cpu_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
-#ifdef LIBEWALD_C_API_CUDA
-            else
-                bridge::check(cuda_kernel(kind, alpha, kappa, order, derivative, p, flags, out));
-#else
-            else
-                throw bridge::StatusError(EW_UNSUPPORTED, "CUDA is unavailable in this build");
-#endif
-        });
 }
 }  // namespace
 extern "C"
@@ -239,45 +162,72 @@ extern "C"
                 *out = k->implementation.info;
             });
     }
-    ew_status ew_cartesian_multipole_kernel_create(double         a,
-                                                   unsigned       m,
-                                                   unsigned       d,
-                                                   ew_scalar_type p,
-                                                   ew_backend     b,
-                                                   unsigned       flags,
-                                                   ew_kernel**    out)
+    ew_status ew_kernel_spatial_derivative_bundle_create(const ew_kernel* base,
+                                                         size_t           derivative_order,
+                                                         ew_kernel**      out)
     {
-        return kernel(bridge::cartesian_multipole_kind, a, 0, m, d, p, b, flags, out);
+        if (out) *out = nullptr;
+        return bridge::protect(
+            [&]
+            {
+                require(base && out, "Null base kernel or output");
+                if (!base->implementation.spatial_derivative_bundle)
+                {
+                    bridge::check(ew_report_error(
+                        EW_UNSUPPORTED, "Kernel does not provide spatial derivative bundles"));
+                    return;
+                }
+                bridge::check(base->implementation.spatial_derivative_bundle(
+                    &base->implementation, derivative_order, out));
+            });
     }
-    ew_status ew_symmetric_multipole_kernel_create(double         a,
-                                                   unsigned       m,
-                                                   unsigned       d,
-                                                   ew_scalar_type p,
-                                                   ew_backend     b,
-                                                   unsigned       flags,
-                                                   ew_kernel**    out)
+    size_t ew_spatial_derivative_channel_count(size_t order)
     {
-        return kernel(bridge::symmetric_multipole_kind, a, 0, m, d, p, b, flags, out);
+        const size_t limit = std::numeric_limits<size_t>::max();
+        size_t       total = 0;
+        for (size_t current = 0;; ++current)
+        {
+            if (current > (limit - 1) / 2 || current + 2 > limit / (current + 1)) return 0;
+            const size_t count = (current + 1) * (current + 2) / 2;
+            if (total > limit - count) return 0;
+            total += count;
+            if (current == order) return total;
+        }
     }
-    ew_status ew_tesseral_multipole_kernel_create(double         a,
-                                                  unsigned       m,
-                                                  unsigned       d,
-                                                  ew_scalar_type p,
-                                                  ew_backend     b,
-                                                  unsigned       flags,
-                                                  ew_kernel**    out)
+    ew_status ew_spatial_derivative_channel(size_t       max_order,
+                                            const size_t index[3],
+                                            size_t*      channel)
     {
-        return kernel(bridge::tesseral_multipole_kind, a, 0, m, d, p, b, flags, out);
-    }
-    ew_status ew_coulomb_kernel_create(
-        double a, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
-    {
-        return kernel(bridge::coulomb_kind, a, 0, 0, 0, p, b, flags, out);
-    }
-    ew_status ew_yukawa_kernel_create(
-        double a, double k, ew_scalar_type p, ew_backend b, unsigned flags, ew_kernel** out)
-    {
-        return kernel(bridge::yukawa_kind, a, k, 0, 0, p, b, flags, out);
+        if (!index || !channel)
+            return ew_report_error(EW_INVALID_ARGUMENT, "Null channel argument");
+        if (index[0] > std::numeric_limits<size_t>::max() - index[1] ||
+            index[0] + index[1] > std::numeric_limits<size_t>::max() - index[2])
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
+        const size_t order = index[0] + index[1] + index[2];
+        if (order > max_order)
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative order exceeds bundle order");
+        const size_t remainder = order - index[0];
+        if (remainder > std::numeric_limits<size_t>::max() / (remainder + 1))
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
+        const size_t before_x = remainder * (remainder + 1) / 2;
+        if (before_x > std::numeric_limits<size_t>::max() - remainder)
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
+        const size_t local  = before_x + remainder - index[1];
+        size_t       offset = 0;
+        for (size_t lower = 0; lower < order; ++lower)
+        {
+            if (lower > (std::numeric_limits<size_t>::max() - 1) / 2 ||
+                lower + 2 > std::numeric_limits<size_t>::max() / (lower + 1))
+                return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
+            const size_t count = (lower + 1) * (lower + 2) / 2;
+            if (offset > std::numeric_limits<size_t>::max() - count)
+                return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
+            offset += count;
+        }
+        if (offset > std::numeric_limits<size_t>::max() - local)
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
+        *channel = offset + local;
+        return EW_OK;
     }
     ew_status ew_context_adopt(
         const char* type, void* data, size_t size, ew_destroy_fn destroy, ew_context** out)
@@ -308,80 +258,6 @@ extern "C"
             });
     }
     void      ew_context_destroy(ew_context* c) { delete c; }
-    ew_status ew_multipole_context_create(
-        ew_scalar_type p, const double* d, double v, double eps, ew_context** out)
-    {
-        if (out) *out = nullptr;
-        return bridge::protect(
-            [&]
-            {
-                precision(p);
-                if (p == EW_FLOAT32)
-                    bridge::check(libewald::c_api::export_context(
-                        out,
-                        bridge::multipole_schema<float>(),
-                        [&] { return multipole_context<float>(d, v, eps); }));
-                else
-                    bridge::check(libewald::c_api::export_context(
-                        out,
-                        bridge::multipole_schema<double>(),
-                        [&] { return multipole_context<double>(d, v, eps); }));
-            });
-    }
-    ew_status ew_multipole_context_update(ew_context* c, const double* d, double v, double eps)
-    {
-        return bridge::protect(
-            [&]
-            {
-                require(c, "Null context");
-                if (c->schema == bridge::multipole_schema<float>())
-                    context_object<libewald::MultipoleZeroModeContext<float>>(c) =
-                        multipole_context<float>(d, v, eps);
-                else
-                {
-                    require(c->schema == bridge::multipole_schema<double>(),
-                            "Wrong context schema");
-                    context_object<libewald::MultipoleZeroModeContext<double>>(c) =
-                        multipole_context<double>(d, v, eps);
-                }
-            });
-    }
-    ew_status ew_yukawa_context_create(ew_scalar_type p, double total, double v, ew_context** out)
-    {
-        if (out) *out = nullptr;
-        return bridge::protect(
-            [&]
-            {
-                precision(p);
-                if (p == EW_FLOAT32)
-                    bridge::check(libewald::c_api::export_context(
-                        out,
-                        bridge::yukawa_schema<float>(),
-                        [&] { return yukawa_context<float>(total, v); }));
-                else
-                    bridge::check(libewald::c_api::export_context(
-                        out,
-                        bridge::yukawa_schema<double>(),
-                        [&] { return yukawa_context<double>(total, v); }));
-            });
-    }
-    ew_status ew_yukawa_context_update(ew_context* c, double total, double v)
-    {
-        return bridge::protect(
-            [&]
-            {
-                require(c, "Null context");
-                if (c->schema == bridge::yukawa_schema<float>())
-                    context_object<libewald::YukawaChargeKernel<float>::zero_mode_context_type>(c) =
-                        yukawa_context<float>(total, v);
-                else
-                {
-                    require(c->schema == bridge::yukawa_schema<double>(), "Wrong context schema");
-                    context_object<libewald::YukawaChargeKernel<double>::zero_mode_context_type>(
-                        c) = yukawa_context<double>(total, v);
-                }
-            });
-    }
     ew_status ew_neighbor_list_create(ew_scalar_type p, ew_backend b, ew_neighbor_list** out)
     {
         if (out) *out = nullptr;

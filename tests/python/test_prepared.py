@@ -131,6 +131,15 @@ def test_compressed_multipole_factories_support_rank_four(representation, expect
     assert kernel.result_shape == (3,)
 
 
+def test_spatial_derivative_bundle_uses_layout_helpers():
+    kernel = ew.MultipoleKernel(0.8, multipole_order=0).spatial_derivative_bundle()
+    assert kernel.source_shape == ()
+    assert kernel.result_shape == (3, 4)
+    assert ew.spatial_derivative_channel_count(1) == 4
+    assert ew.spatial_derivative_channel(1, (0, 0, 0)) == 0
+    assert ew.spatial_derivative_channel(1, (1, 0, 0)) == 1
+
+
 def test_arbitrary_buffers_and_strides():
     e = ew.Executor(threads=1)
     p = ew.PreparedPlan(np.eye(3) * 6, [ew.CoulombPotentialKernel(0.8)], 2.0, 2.5, e)

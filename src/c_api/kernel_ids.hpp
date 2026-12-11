@@ -16,12 +16,9 @@ namespace libewald::detail::c_api
 #define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1
 #endif
 
-/** @brief Internal ids shared by the C API dispatch implementations. */
-inline constexpr unsigned    cartesian_multipole_kind        = 0;
-inline constexpr unsigned    coulomb_kind                    = 1;
-inline constexpr unsigned    yukawa_kind                     = 2;
-inline constexpr unsigned    symmetric_multipole_kind        = 3;
-inline constexpr unsigned    tesseral_multipole_kind         = 4;
+/** @brief Internal ids used by the scalar implementation translation unit. */
+inline constexpr unsigned    coulomb_kind                    = 0;
+inline constexpr unsigned    yukawa_kind                     = 1;
 inline constexpr std::size_t maximum_builtin_multipole_order = LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER;
 inline constexpr std::size_t maximum_builtin_derivative_order =
     LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER;

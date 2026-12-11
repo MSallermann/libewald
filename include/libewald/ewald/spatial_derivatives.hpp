@@ -18,11 +18,13 @@
  * directions when it is needed.  For an energy coupling, the application still
  * supplies the coupling derivative with respect to the source components.
  *
- * A kernel participating in a bundle provides
- * ``spatial_derivative_kernel<Order>`` and
- * ``spatial_derivative<Order>()``.  The latter constructs the kernel with the
- * same parameters as the base kernel.  The built-in multipole kernels provide
- * this interface.  The output's final axis contains the channels in this
+ * A kernel participating in a bundle opts in through two compile-time
+ * customization points: the nested type
+ * ``spatial_derivative_kernel<Order>`` names the kernel type for an additional
+ * ``Order`` spatial derivatives, and ``spatial_derivative<Order>()`` constructs
+ * a value of that type.  The latter carries the same parameters as the base
+ * kernel.  The built-in multipole kernels provide this interface.  The
+ * output's final axis contains the channels in this
  * order: order zero, then ``(x)``, ``(y)``, ``(z)``, then ``(xx)``, ``(xy)``,
  * ``(xz)``, ``(yy)``, ``(yz)``, ``(zz)``, and so on.  The preceding axes are
  * the base kernel's result axes.  ``SpatialDerivativeLayout<MaxOrder>``
@@ -351,13 +353,17 @@ struct SpatialDerivativeIndex
  * channel, followed by the first-order channels ``x``, ``y``, ``z``, then the
  * second-order channels ``xx``, ``xy``, ``xz``, ``yy``, ``yz``, ``zz``, and so
  * on.  The channel count includes every order from zero through ``MaxOrder``.
- * The channel-index functions require a channel less than ``channel_count``.
+ * ``channel_for`` maps a symmetric multi-index back to its channel, so callers
+ * do not need to depend on the flattening order.  ``channel_for`` and
+ * ``channel_order`` return ``invalid_channel`` for invalid arguments;
+ * ``channel_index`` requires a valid channel.
  */
 template <std::size_t MaxOrder>
 struct SpatialDerivativeLayout
 {
     static constexpr std::size_t channel_count =
         detail::spatial_derivative::total_channel_count<MaxOrder>;
+    static constexpr std::size_t invalid_channel = channel_count;
 
     /** @brief Return the unordered Cartesian multi-index for one channel. */
     [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr SpatialDerivativeIndex channel_index(
@@ -371,7 +377,33 @@ struct SpatialDerivativeLayout
     [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr std::size_t channel_order(
         std::size_t channel) noexcept
     {
+        if (channel >= channel_count) return invalid_channel;
         return detail::spatial_derivative::channel_order<MaxOrder>(channel);
+    }
+
+    /**
+     * @brief Return the flattened channel for an unordered Cartesian index.
+     *
+     * ``{x, y, z}`` contains the number of derivatives with respect to each
+     * Cartesian axis.  For example, ``{2, 0, 0}`` selects ``xx`` and
+     * ``{1, 1, 0}`` selects ``xy``.  The result is ``invalid_channel`` when
+     * ``x + y + z`` exceeds ``MaxOrder``.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr std::size_t channel_for(
+        SpatialDerivativeIndex index) noexcept
+    {
+        const std::size_t order = index.x + index.y + index.z;
+        if (order > MaxOrder) return invalid_channel;
+
+        // The channel order enumerates x in descending order, then y in
+        // descending order.  Count the entries preceding the requested pair.
+        const std::size_t remainder = order - index.x;
+        const std::size_t before_x  = remainder * (remainder + 1) / 2;
+        const std::size_t local     = before_x + remainder - index.y;
+        std::size_t       offset    = 0;
+        for (std::size_t lower_order = 0; lower_order < order; ++lower_order)
+            offset += (lower_order + 1) * (lower_order + 2) / 2;
+        return offset + local;
     }
 };
 
