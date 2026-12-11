@@ -115,7 +115,7 @@ consteval std::size_t axis_product()
  * @return An array mapping each flattened logical index to a storage offset.
  */
 template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorType>
-LIBEWALD_HOST_DEVICE auto logical_offsets(const TensorType& tensor) noexcept
+LIBEWALD_HOST_DEVICE constexpr auto logical_offsets(const TensorType& tensor) noexcept
     -> std::array<std::ptrdiff_t, axis_product<TensorType, FirstAxis, AxisCount>()>
 {
     constexpr auto        shape           = TensorType::extents;
@@ -180,8 +180,8 @@ struct TensorContractionLayout
  * @return A layout that may be reused while both logical layouts remain the same.
  */
 template <detail::TensorArgument Operator, detail::TensorArgument Source>
-LIBEWALD_HOST_DEVICE auto make_contraction_layout(const Operator& tensor_operator,
-                                                  const Source&   source) noexcept
+LIBEWALD_HOST_DEVICE constexpr auto make_contraction_layout(const Operator& tensor_operator,
+                                                            const Source&   source) noexcept
     -> TensorContractionLayout<Operator, Source>
 {
     using layout_type = TensorContractionLayout<Operator, Source>;
