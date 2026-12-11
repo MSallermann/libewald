@@ -127,24 +127,72 @@ struct StridedNeighborImageRange
 /**
  * @brief Borrowed image-aware neighbor rows with configurable index strides.
  *
- * The translation table is generated for the neighbor-list candidate cutoff,
- * normally ``real_cutoff + skin``. Entries identify a source particle and an
- * index into that table. All pointers must be accessible to the selected
- * executor and remain valid for the evaluation.
+ * This class is a non-owning adapter for caller-provided neighbor-list
+ * storage. It describes one row for every target particle. A row contains
+ * ``NeighborImage`` entries; each entry selects a source particle and one
+ * Cartesian periodic translation from the translation table:
+ *
+ * @code{.text}
+ * row target 0: entries [offsets[0], offsets[1])
+ * row target 1: entries [offsets[1], offsets[2])
+ * ...
+ * @endcode
+ *
+ * For an entry ``e``, the evaluator reads
+ * ``source_indices[e * source_stride]`` and
+ * ``translation_indices[e * translation_stride]``. The latter is an index in
+ * ``translations``; it is not itself a Cartesian vector. The translation
+ * table is normally generated for the neighbor-list candidate cutoff,
+ * ``real_cutoff + skin``. The evaluator applies the exact cutoff again.
+ *
+ * ``offset_stride`` is measured between consecutive logical row offsets, so
+ * the row boundaries for target ``i`` are read at
+ * ``offsets[i * offset_stride]`` and
+ * ``offsets[(i + 1) * offset_stride]``. All three strides are signed counts
+ * of ``std::size_t`` elements, not byte strides. A negative stride is valid
+ * when the supplied pointer addresses the logical first element of a reversed
+ * or interleaved buffer.
+ *
+ * The object borrows every buffer. The caller owns the offsets, index arrays,
+ * and translation table, and must keep them alive, unchanged, and accessible
+ * to the selected executor until all evaluations using this object finish.
+ * The constructor does not check row ordering, index bounds, or translation
+ * values. Source indices must be valid for the source field passed to the
+ * evaluator, and translation indices must be smaller than
+ * ``translation_count``.
  */
 class ExternalNeighborList
 {
    public:
     /**
-     * @brief Borrow caller-owned row, source, and translation buffers.
+     * @brief Borrow raw caller-owned row, source, and translation buffers.
      *
-     * All index strides are measured in ``std::size_t`` elements. They may be
-     * negative, which permits a view into a reversed or interleaved buffer.
-     * The translation vectors themselves are packed ``Tensor<Real, 3>``
-     * objects and have the scalar size supplied by the constructor.
+     * @param offsets Row-boundary array. It must contain ``particle_count + 1``
+     * logical values; target ``i`` uses entries at logical positions ``i`` and
+     * ``i + 1``.
+     * @param offset_stride Signed stride between logical values in ``offsets``,
+     * measured in ``std::size_t`` elements, not bytes.
+     * @param source_indices Source-particle index for each neighbor entry.
+     * Entry ``e`` is read at ``source_indices[e * source_stride]``.
+     * @param source_stride Signed stride between source indices, measured in
+     * ``std::size_t`` elements.
+     * @param translation_indices Translation-table index for each neighbor
+     * entry. Entry ``e`` is read at
+     * ``translation_indices[e * translation_stride]``.
+     * @param translation_stride Signed stride between translation indices,
+     * measured in ``std::size_t`` elements.
+     * @param particle_count Number of target rows in the list.
+     * @param translations Pointer to a packed table of Cartesian translation
+     * vectors. Each vector occupies three ``translation_scalar_size``-byte
+     * scalar values and is addressed as a ``Tensor<Real, 3>`` by the evaluator.
+     * @param translation_count Number of vectors in ``translations``.
+     * @param translation_scalar_size Size in bytes of one translation scalar,
+     * normally ``sizeof(float)`` or ``sizeof(double)``. This parameter is not
+     * a count of scalar components.
      *
-     * The buffers remain owned by the caller and must stay alive and accessible
-     * to the selected executor until all evaluations using this object finish.
+     * The pointer arguments identify the logical element at index zero. This
+     * makes negative strides possible, provided every address reached through
+     * the corresponding stride is valid.
      */
     LIBEWALD_HOST_DEVICE ExternalNeighborList(const std::size_t* offsets,
                                               std::ptrdiff_t     offset_stride,
@@ -169,6 +217,28 @@ class ExternalNeighborList
     {
     }
 
+    /**
+     * @brief Borrow typed translation vectors and infer their scalar size.
+     *
+     * This overload has the same row and index-buffer layout as the raw
+     * constructor, but accepts a typed contiguous table of ``Tensor<Real, 3>``
+     * values and automatically supplies ``sizeof(Real)``.
+     *
+     * @param offsets Row-boundary array with ``particle_count + 1`` logical
+     * values.
+     * @param offset_stride Signed stride between row-boundary values in
+     * ``std::size_t`` elements.
+     * @param source_indices Source index for each logical neighbor entry.
+     * @param source_stride Signed stride between source indices in
+     * ``std::size_t`` elements.
+     * @param translation_indices Translation-table index for each logical
+     * neighbor entry.
+     * @param translation_stride Signed stride between translation indices in
+     * ``std::size_t`` elements.
+     * @param particle_count Number of target rows.
+     * @param translations Packed Cartesian translation table.
+     * @param translation_count Number of translation vectors.
+     */
     template <std::floating_point Real>
     LIBEWALD_HOST_DEVICE ExternalNeighborList(const std::size_t*     offsets,
                                               std::ptrdiff_t         offset_stride,
