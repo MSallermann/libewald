@@ -13,6 +13,11 @@ namespace libewald
 {
 namespace detail
 {
+/// @brief Marker for callers that have no prepared contraction layout.
+struct NoPreparedContractionLayout
+{
+};
+
 /**
  * @brief Check whether a kernel can apply an operator to a source value.
  *
@@ -28,6 +33,25 @@ concept KernelOperatorContractible =
     } || requires(const Operator& tensor_operator, const Source& source) {
         { contract(tensor_operator, source) } -> std::same_as<typename Kernel::result_type>;
     };
+
+/**
+ * @brief Check whether a kernel or the generic tensor path accepts prepared offsets.
+ *
+ * A custom kernel may provide ``contract(operator, source, layout)`` to reuse
+ * layout information. Kernels with only the two-argument customization remain
+ * valid and are selected as a fallback.
+ */
+template <class Kernel, class Operator, class Source, class Layout>
+concept KernelOperatorContractibleWithLayout = requires(const Kernel&   kernel,
+                                                        const Operator& tensor_operator,
+                                                        const Source&   source,
+                                                        const Layout&   layout) {
+    {
+        kernel.contract(tensor_operator, source, layout)
+    } -> std::same_as<typename Kernel::result_type>;
+} || requires(const Operator& tensor_operator, const Source& source, const Layout& layout) {
+    { contract(tensor_operator, source, layout) } -> std::same_as<typename Kernel::result_type>;
+} || KernelOperatorContractible<Kernel, Operator, Source>;
 
 /**
  * @brief Apply an Ewald operator using a kernel customization when available.
@@ -54,6 +78,43 @@ template <class Kernel, class Operator, class Source>
     else
     {
         return contract(operator_value, source);
+    }
+}
+
+/**
+ * @brief Apply an Ewald operator while reusing a prepared tensor layout.
+ *
+ * A three-argument kernel customization is preferred. A kernel that only
+ * provides the ordinary two-argument customization keeps that behavior, while
+ * kernels without a customization use the prepared generic tensor contraction.
+ */
+template <class Kernel, class Operator, class Source, class Layout>
+    requires KernelOperatorContractibleWithLayout<Kernel, Operator, Source, Layout>
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto contract_with_kernel(const Kernel&   kernel,
+                                                             const Operator& operator_value,
+                                                             const Source&   source,
+                                                             const Layout&   layout) ->
+    typename Kernel::result_type
+{
+    if constexpr (requires {
+                      {
+                          kernel.contract(operator_value, source, layout)
+                      } -> std::same_as<typename Kernel::result_type>;
+                  })
+    {
+        return kernel.contract(operator_value, source, layout);
+    }
+    else if constexpr (requires {
+                           {
+                               kernel.contract(operator_value, source)
+                           } -> std::same_as<typename Kernel::result_type>;
+                       })
+    {
+        return kernel.contract(operator_value, source);
+    }
+    else
+    {
+        return contract(operator_value, source, layout);
     }
 }
 }  // namespace detail

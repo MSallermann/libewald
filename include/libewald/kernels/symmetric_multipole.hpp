@@ -212,6 +212,17 @@ class SymmetricMultipoleKernel
                 op, source);
     }
 
+    template <class Operator, libewald::detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    contract(const Operator&                                  op,
+             const Source&                                    source,
+             const TensorContractionLayout<Operator, Source>& layout) const noexcept
+    {
+        return multipole::
+            contract_packed_operator<field_rank, MultipoleOrder, Operator, Source, result_type>(
+                op, source, layout);
+    }
+
    private:
     Real alpha_;
 };

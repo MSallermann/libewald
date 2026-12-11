@@ -90,3 +90,23 @@ TEST_CASE("Tensor contraction reads strided views", "[tensor][contraction]")
     REQUIRE(result(0) == 14.0);
     REQUIRE(result(1) == 32.0);
 }
+
+TEST_CASE("Prepared tensor contraction reuses strided layouts", "[tensor][contraction]")
+{
+    double                   operator_storage[8] = {1.0, 2.0, 3.0, -100.0, 4.0, 5.0, 6.0, -100.0};
+    TensorView<double, 2, 3> tensor_operator(operator_storage, {4, 1});
+
+    double                source_storage[3] = {3.0, 2.0, 1.0};
+    TensorView<double, 3> source(source_storage + 2, {-1});
+    const auto            layout = libewald::make_contraction_layout(tensor_operator, source);
+
+    const auto result = contract(tensor_operator, source, layout);
+    REQUIRE(result(0) == 14.0);
+    REQUIRE(result(1) == 32.0);
+
+    double                second_storage[3] = {6.0, 5.0, 4.0};
+    TensorView<double, 3> second_source(second_storage + 2, {-1});
+    const auto            second_result = contract(tensor_operator, second_source, layout);
+    REQUIRE(second_result(0) == 32.0);
+    REQUIRE(second_result(1) == 77.0);
+}

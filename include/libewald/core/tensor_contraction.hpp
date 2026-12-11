@@ -87,7 +87,33 @@ consteval std::size_t axis_product()
     return result;
 }
 
-/// @brief Precompute storage offsets for a consecutive group of logical axes.
+/**
+ * @brief Precompute storage offsets for a consecutive group of logical axes.
+ *
+ * The selected axes are the half-open range
+ * ``[FirstAxis, FirstAxis + AxisCount)``. Their logical coordinates are
+ * enumerated in row-major order, with the last selected axis varying fastest.
+ * For each flattened index, the returned value is the corresponding offset
+ * from ``tensor.data()`` in elements:
+ *
+ * ``offset = sum(coordinate[axis] * stride[axis])``.
+ *
+ * The extents and the size of the returned array are known at compile time,
+ * while the strides are read from the tensor at runtime. Consequently, this
+ * works for contiguous tensors as well as strided, transposed, and reversed
+ * views. Offsets are expressed in elements rather than bytes and may be
+ * negative when a view has a negative stride. If ``AxisCount`` is zero, the
+ * function returns a single zero offset.
+ *
+ * Compute the mapping once when a tensor view is reused in a loop instead of
+ * repeatedly converting flattened component indices to coordinates.
+ *
+ * @tparam FirstAxis First axis included in the selected range.
+ * @tparam AxisCount Number of consecutive axes included in the range.
+ * @tparam TensorType Tensor or tensor-view type satisfying TensorArgument.
+ * @param tensor Tensor whose logical axes and storage strides are used.
+ * @return An array mapping each flattened logical index to a storage offset.
+ */
 template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorType>
 LIBEWALD_HOST_DEVICE auto logical_offsets(const TensorType& tensor) noexcept
     -> std::array<std::ptrdiff_t, axis_product<TensorType, FirstAxis, AxisCount>()>
@@ -113,6 +139,58 @@ LIBEWALD_HOST_DEVICE auto logical_offsets(const TensorType& tensor) noexcept
     return offsets;
 }
 }  // namespace detail
+
+/**
+ * @brief Storage offsets reused by repeated tensor contractions.
+ *
+ * The offsets are measured in elements relative to the data pointers of the
+ * operator and source objects. They describe the logical layouts, not the
+ * values stored in those objects, so a layout can be reused for different
+ * tensors with the same shapes and strides. Construct one with
+ * ``make_contraction_layout``.
+ *
+ * @tparam Operator Tensor-like operator type.
+ * @tparam Source Tensor-like source type.
+ *
+ * @warning The caller must rebuild the layout when either object's strides
+ * change. The contraction overload taking a layout does not inspect or verify
+ * the strides on every call.
+ */
+template <detail::TensorArgument Operator, detail::TensorArgument Source>
+struct TensorContractionLayout
+{
+    using operator_type = std::remove_cvref_t<Operator>;
+    using source_type   = std::remove_cvref_t<Source>;
+
+    static_assert(operator_type::rank >= source_type::rank,
+                  "The operator rank must be at least the source rank");
+    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+                  "The source shape must match the operator's trailing axes");
+
+    /// Offset for every logical operator component in row-major order.
+    std::array<std::ptrdiff_t, operator_type::size> operator_offsets{};
+    /// Offset for every logical source component in row-major order.
+    std::array<std::ptrdiff_t, source_type::size> source_offsets{};
+};
+
+/**
+ * @brief Build reusable offsets for a tensor contraction.
+ * @param tensor_operator Operator whose storage layout is recorded.
+ * @param source Source whose storage layout is recorded.
+ * @return A layout that may be reused while both logical layouts remain the same.
+ */
+template <detail::TensorArgument Operator, detail::TensorArgument Source>
+LIBEWALD_HOST_DEVICE auto make_contraction_layout(const Operator& tensor_operator,
+                                                  const Source&   source) noexcept
+    -> TensorContractionLayout<Operator, Source>
+{
+    using layout_type = TensorContractionLayout<Operator, Source>;
+    layout_type layout;
+    layout.operator_offsets =
+        detail::logical_offsets<0, layout_type::operator_type::rank>(tensor_operator);
+    layout.source_offsets = detail::logical_offsets<0, layout_type::source_type::rank>(source);
+    return layout;
+}
 
 /**
  * @brief Contract a tensor operator with all axes of a tensor-valued source.
@@ -184,6 +262,56 @@ template <detail::TensorArgument Operator, detail::TensorArgument Source>
             result_data[output] +=
                 operator_data[operator_output_offsets[output] + operator_input_offsets[input]] *
                 source_data[source_offsets[input]];
+        }
+    }
+    return result;
+}
+
+/**
+ * @brief Contract tensors using offsets prepared for repeated evaluation.
+ *
+ * The layout must have been created from tensors with the same logical shapes
+ * and strides as ``tensor_operator`` and ``source``. Unlike the ordinary
+ * overload, this function performs no contiguity checks and does not compute
+ * offsets. This is useful when the same field layout is contracted many times.
+ *
+ * @tparam Operator Owning tensor or tensor view representing the operator.
+ * @tparam Source Owning tensor or tensor view representing the source.
+ * @param tensor_operator Tensor-like object representing a linear operator.
+ * @param source Tensor-like object to which the operator is applied.
+ * @param layout Previously prepared storage offsets for both arguments.
+ * @return Naturally aligned tensor containing the contracted result.
+ */
+template <detail::TensorArgument Operator, detail::TensorArgument Source>
+    requires(Operator::rank >= Source::rank)
+[[nodiscard]] LIBEWALD_HOST_DEVICE auto contract(
+    const Operator&                                  tensor_operator,
+    const Source&                                    source,
+    const TensorContractionLayout<Operator, Source>& layout)
+{
+    using operator_type = std::remove_cvref_t<Operator>;
+    using source_type   = std::remove_cvref_t<Source>;
+    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+                  "The source shape must match the operator's trailing axes");
+
+    using result_element =
+        std::remove_cvref_t<decltype(std::declval<typename operator_type::value_type>() *
+                                     std::declval<typename source_type::value_type>())>;
+    constexpr std::size_t result_rank = operator_type::rank - source_type::rank;
+    using result_type = decltype(detail::contraction_result_type<result_element, operator_type>(
+        std::make_index_sequence<result_rank>{}));
+
+    result_type result;
+    const auto* operator_data = tensor_operator.data();
+    const auto* source_data   = source.data();
+    auto*       result_data   = result.data();
+    for (std::size_t output = 0; output < result_type::size; ++output)
+    {
+        for (std::size_t input = 0; input < source_type::size; ++input)
+        {
+            result_data[output] +=
+                operator_data[layout.operator_offsets[output * source_type::size + input]] *
+                source_data[layout.source_offsets[input]];
         }
     }
     return result;

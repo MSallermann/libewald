@@ -26,6 +26,47 @@ void require_close(const Left& left, const Right& right, double tolerance = 1.0e
 }
 }  // namespace
 
+TEST_CASE("Packed multipole contractions accept prepared layouts", "[multipole][contraction]")
+{
+    using Symmetric = libewald::SymmetricMultipoleKernel<1>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<1>;
+
+    libewald::Tensor<double, 3> displacement;
+    displacement(0) = 0.7;
+    displacement(1) = -0.3;
+    displacement(2) = 0.4;
+
+    Symmetric::source_type symmetric_source;
+    symmetric_source(0) = 0.2;
+    symmetric_source(1) = -0.5;
+    symmetric_source(2) = 0.8;
+
+    Tesseral::source_type tesseral_source;
+    tesseral_source(0) = 0.2;
+    tesseral_source(1) = -0.5;
+    tesseral_source(2) = 0.8;
+
+    const Symmetric symmetric_kernel(0.7);
+    const Tesseral  tesseral_kernel(0.7);
+    const auto      symmetric_operator = symmetric_kernel.real_space(displacement);
+    const auto      tesseral_operator  = tesseral_kernel.real_space(displacement);
+
+    const auto symmetric_layout =
+        libewald::make_contraction_layout(symmetric_operator, symmetric_source);
+    const auto tesseral_layout =
+        libewald::make_contraction_layout(tesseral_operator, tesseral_source);
+    const auto symmetric_reference =
+        symmetric_kernel.contract(symmetric_operator, symmetric_source);
+    const auto symmetric_prepared = libewald::detail::contract_with_kernel(
+        symmetric_kernel, symmetric_operator, symmetric_source, symmetric_layout);
+    const auto tesseral_reference = tesseral_kernel.contract(tesseral_operator, tesseral_source);
+    const auto tesseral_prepared  = libewald::detail::contract_with_kernel(
+        tesseral_kernel, tesseral_operator, tesseral_source, tesseral_layout);
+
+    require_close(symmetric_prepared, symmetric_reference);
+    require_close(tesseral_prepared, tesseral_reference);
+}
+
 #ifdef LIBEWALD_HAS_FFTW
 TEST_CASE("Compressed multipole representations agree through PME", "[multipole][pme]")
 {

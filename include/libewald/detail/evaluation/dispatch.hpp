@@ -352,16 +352,41 @@ class KernelModel final
                     {
                         const auto evaluate_rows = [&](const auto& bound_rows)
                         {
-                            using Rows = std::remove_cvref_t<decltype(bound_rows)>;
-                            e.for_each(p.size(),
-                                       libewald::detail::RealSpaceTarget<Kernel,
-                                                                         decltype(p),
-                                                                         decltype(s),
-                                                                         Rows,
-                                                                         decltype(r),
-                                                                         Executor,
-                                                                         Add>{
-                                           g.cell, kernel_, g.cutoff, p, s, bound_rows, r});
+                            using Rows     = std::remove_cvref_t<decltype(bound_rows)>;
+                            using Operator = typename Kernel::real_space_operator_type;
+                            if constexpr (libewald::detail::TensorArgument<Operator> &&
+                                          std::default_initializable<Operator>)
+                            {
+                                using Layout =
+                                    libewald::TensorContractionLayout<Operator, decltype(s[0])>;
+                                const auto layout =
+                                    libewald::make_contraction_layout(Operator{}, s[0]);
+                                e.for_each(
+                                    p.size(),
+                                    libewald::detail::RealSpaceTarget<Kernel,
+                                                                      decltype(p),
+                                                                      decltype(s),
+                                                                      Rows,
+                                                                      decltype(r),
+                                                                      Executor,
+                                                                      Layout,
+                                                                      Add>{
+                                        g.cell, kernel_, g.cutoff, p, s, bound_rows, r, layout});
+                            }
+                            else
+                            {
+                                e.for_each(
+                                    p.size(),
+                                    libewald::detail::RealSpaceTarget<
+                                        Kernel,
+                                        decltype(p),
+                                        decltype(s),
+                                        Rows,
+                                        decltype(r),
+                                        Executor,
+                                        libewald::detail::NoPreparedContractionLayout,
+                                        Add>{g.cell, kernel_, g.cutoff, p, s, bound_rows, r, {}});
+                            }
                         };
                         if constexpr (std::same_as<std::remove_cvref_t<decltype(rows)>,
                                                    AllPairsNeighborList>)
@@ -376,11 +401,29 @@ class KernelModel final
             {
                 const auto   op = kernel_.self();
                 const Result zero{};
-                e.for_each(
-                    s.size(),
-                    libewald::detail::
-                        SelfAndZeroCorrection<Kernel, decltype(s), decltype(r), Executor, Add>{
-                            kernel_, op, zero, s, r});
+                if constexpr (libewald::detail::TensorArgument<typename Kernel::self_operator_type>)
+                {
+                    using Layout =
+                        libewald::TensorContractionLayout<typename Kernel::self_operator_type,
+                                                          decltype(s[0])>;
+                    const auto layout = libewald::make_contraction_layout(op, s[0]);
+                    e.for_each(s.size(),
+                               libewald::detail::SelfAndZeroCorrection<Kernel,
+                                                                       decltype(s),
+                                                                       decltype(r),
+                                                                       Executor,
+                                                                       Add,
+                                                                       Layout>{
+                                   kernel_, op, zero, s, r, layout});
+                }
+                else
+                {
+                    e.for_each(
+                        s.size(),
+                        libewald::detail::
+                            SelfAndZeroCorrection<Kernel, decltype(s), decltype(r), Executor, Add>{
+                                kernel_, op, zero, s, r, {}});
+                }
             }
             else if (stage == EwaldStage::zero_mode)
             {

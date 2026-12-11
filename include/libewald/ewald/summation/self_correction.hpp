@@ -29,7 +29,12 @@ concept SelfCorrectionKernel =
 
 // Uniform operators are evaluated once on the host. CUDA captures their values;
 // synchronous host execution can borrow them. Particle tensors stay in place.
-template <class Kernel, class Sources, class Results, class Executor, bool Add>
+template <class Kernel,
+          class Sources,
+          class Results,
+          class Executor,
+          bool Add,
+          class Layout = NoPreparedContractionLayout>
 struct SelfAndZeroCorrection
 {
     using Backend = ExecutionStorage<Executor>;
@@ -38,11 +43,18 @@ struct SelfAndZeroCorrection
     typename Backend::template Capture<typename Kernel::result_type>        zero_value;
     Sources                                                                 sources;
     Results                                                                 results;
+    Layout                                                                  layout;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
-        using Result            = typename Kernel::result_type;
-        const auto self_value   = contract_with_kernel(kernel, self_operator, sources[particle]);
+        using Result          = typename Kernel::result_type;
+        const auto self_value = [&]
+        {
+            if constexpr (std::same_as<Layout, NoPreparedContractionLayout>)
+                return contract_with_kernel(kernel, self_operator, sources[particle]);
+            else
+                return contract_with_kernel(kernel, self_operator, sources[particle], layout);
+        }();
         auto       result       = results[particle];
         const auto offsets      = logical_offsets<0, Result::rank>(result);
         const auto zero_offsets = logical_offsets<0, Result::rank>(zero_value);
@@ -104,13 +116,30 @@ void self_correction_into(const Kernel&                                         
     const auto        self_operator = kernel.self();
     const result_type zero{};
     const auto        source_view = detail::borrow_field(sources);
-    executor.for_each(
-        sources.size(),
-        detail::SelfAndZeroCorrection<Kernel,
-                                      decltype(source_view),
-                                      decltype(results),
-                                      Executor,
-                                      false>{kernel, self_operator, zero, source_view, results});
+    if constexpr (detail::TensorArgument<typename Kernel::self_operator_type>)
+    {
+        using Layout =
+            TensorContractionLayout<typename Kernel::self_operator_type, decltype(source_view[0])>;
+        const auto layout = make_contraction_layout(self_operator, source_view[0]);
+        executor.for_each(sources.size(),
+                          detail::SelfAndZeroCorrection<Kernel,
+                                                        decltype(source_view),
+                                                        decltype(results),
+                                                        Executor,
+                                                        false,
+                                                        Layout>{
+                              kernel, self_operator, zero, source_view, results, layout});
+    }
+    else
+    {
+        executor.for_each(sources.size(),
+                          detail::SelfAndZeroCorrection<Kernel,
+                                                        decltype(source_view),
+                                                        decltype(results),
+                                                        Executor,
+                                                        false>{
+                              kernel, self_operator, zero, source_view, results, {}});
+    }
 }
 
 }  // namespace libewald

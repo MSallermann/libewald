@@ -682,29 +682,50 @@ template <std::size_t                      FieldRank,
           libewald::detail::TensorArgument Operator,
           libewald::detail::TensorArgument Source,
           libewald::detail::TensorArgument Result>
-LIBEWALD_HOST_DEVICE Result contract_packed_operator(const Operator& op, const Source& source)
+LIBEWALD_HOST_DEVICE Result
+contract_packed_operator(const Operator&                                            op,
+                         const Source&                                              source,
+                         const libewald::TensorContractionLayout<Operator, Source>& layout)
 {
-    Result     result{};
-    const auto output_offsets = libewald::detail::logical_offsets<0, FieldRank>(op);
-    const auto result_offsets = libewald::detail::logical_offsets<0, FieldRank>(result);
-    const auto input_offsets  = libewald::detail::logical_offsets<0, Source::rank>(source);
+    Result                result{};
     constexpr std::size_t packed_count =
         SourceRank == 0 ? 1 : symmetric_component_count<SourceRank>;
-    if constexpr (SourceRank == 0)
-    {
-        for (std::size_t output = 0; output < Result::size; ++output)
-            result.data()[result_offsets[output]] =
-                op.data()[output_offsets[output]] * source.data()[input_offsets[0]];
-    }
-    else
-    {
-        const auto source_offsets = libewald::detail::logical_offsets<FieldRank, 1>(op);
-        for (std::size_t output = 0; output < Result::size; ++output)
-            for (std::size_t packed = 0; packed < packed_count; ++packed)
-                result.data()[result_offsets[output]] +=
-                    op.data()[output_offsets[output] + source_offsets[packed]] *
-                    source.data()[input_offsets[packed]];
-    }
+    for (std::size_t output = 0; output < Result::size; ++output)
+        for (std::size_t packed = 0; packed < packed_count; ++packed)
+            result.data()[output] +=
+                op.data()[layout.operator_offsets[output * packed_count + packed]] *
+                source.data()[layout.source_offsets[packed]];
+    return result;
+}
+
+template <std::size_t                      FieldRank,
+          std::size_t                      SourceRank,
+          libewald::detail::TensorArgument Operator,
+          libewald::detail::TensorArgument Source,
+          libewald::detail::TensorArgument Result>
+LIBEWALD_HOST_DEVICE Result contract_packed_operator(const Operator& op, const Source& source)
+{
+    return contract_packed_operator<FieldRank, SourceRank, Operator, Source, Result>(
+        op, source, libewald::make_contraction_layout(op, source));
+}
+
+template <std::size_t                      FieldRank,
+          std::size_t                      SourceRank,
+          libewald::detail::TensorArgument Operator,
+          libewald::detail::TensorArgument Source,
+          libewald::detail::TensorArgument Result>
+LIBEWALD_HOST_DEVICE Result
+contract_tesseral_operator(const Operator&                                            op,
+                           const Source&                                              source,
+                           const libewald::TensorContractionLayout<Operator, Source>& layout)
+{
+    Result                result{};
+    constexpr std::size_t component_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    for (std::size_t output = 0; output < Result::size; ++output)
+        for (std::size_t component = 0; component < component_count; ++component)
+            result.data()[output] +=
+                op.data()[layout.operator_offsets[output * component_count + component]] *
+                source.data()[layout.source_offsets[component]];
     return result;
 }
 
@@ -715,27 +736,8 @@ template <std::size_t                      FieldRank,
           libewald::detail::TensorArgument Result>
 LIBEWALD_HOST_DEVICE Result contract_tesseral_operator(const Operator& op, const Source& source)
 {
-    Result     result{};
-    const auto output_offsets = libewald::detail::logical_offsets<0, FieldRank>(op);
-    const auto result_offsets = libewald::detail::logical_offsets<0, FieldRank>(result);
-    const auto input_offsets  = libewald::detail::logical_offsets<0, Source::rank>(source);
-    constexpr std::size_t component_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
-    if constexpr (SourceRank == 0)
-    {
-        for (std::size_t output = 0; output < Result::size; ++output)
-            result.data()[result_offsets[output]] =
-                op.data()[output_offsets[output]] * source.data()[input_offsets[0]];
-    }
-    else
-    {
-        const auto source_offsets = libewald::detail::logical_offsets<FieldRank, 1>(op);
-        for (std::size_t output = 0; output < Result::size; ++output)
-            for (std::size_t component = 0; component < component_count; ++component)
-                result.data()[result_offsets[output]] +=
-                    op.data()[output_offsets[output] + source_offsets[component]] *
-                    source.data()[input_offsets[component]];
-    }
-    return result;
+    return contract_tesseral_operator<FieldRank, SourceRank, Operator, Source, Result>(
+        op, source, libewald::make_contraction_layout(op, source));
 }
 
 template <libewald::detail::TensorArgument Source>
