@@ -57,6 +57,99 @@ particular, changing the cell also changes the position-carried charge dipole
 moment in a charge-field boundary context. The caller supplies its current
 value; the built-in charge kernel differentiates its deformation analytically.
 
+Real-space virials from pair derivatives
+---------------------------------------
+
+When force derivatives are already needed, use the C++ typed function
+``evaluate_real_space_into`` from ``ewald/summation/real_space.hpp`` to
+accumulate pair observables from the same contracted result. It evaluates
+only real space; the generic strain API remains available for all stages.
+
+An accumulator defines ``value_type``,
+``accumulate(target, source, image, contracted_value, total)``, and
+``store(target, total)``. The executor gives each target a value-initialized
+local total, calls ``accumulate`` for each accepted image, then calls
+``store`` once, including for empty rows. Store into separate per-target
+buffers and reduce them with the application's existing parallel reduction.
+Callbacks must not throw and must be callable in the executor's execution
+space. CUDA callbacks need ``LIBEWALD_HOST_DEVICE`` and device-accessible
+bindings; storage must outlive queued work.
+
+For example, for dipoles with energy
+:math:`U=-\tfrac12\sum_i\mu_i\cdot E_i`, this accumulator reuses a packed
+field/gradient bundle:
+
+.. code-block:: cpp
+
+   using Bundle = libewald::SpatialDerivativeBundle<
+       libewald::SymmetricMultipoleKernel<1>, 1>;
+
+   struct DipolePairVirial
+   {
+       using value_type = libewald::Tensor<double, 3, 3>;
+       libewald::TensorFieldView<const double, 3> dipoles;
+       libewald::TensorFieldView<double, 3, 3> virials;
+
+       void accumulate(std::size_t target, std::size_t source,
+                       const libewald::Tensor<double, 3>& image,
+                       const Bundle::result_type& pair, value_type& total) const
+       {
+           libewald::Tensor<double, 3> force;
+           for (std::size_t a = 0; a < 3; ++a)
+           {
+               libewald::SpatialDerivativeIndex d{a == 0, a == 1, a == 2};
+               for (std::size_t c = 0; c < 3; ++c)
+                   force(a) += dipoles(target, c) *
+                       pair(Bundle::result_layout::component_for(c, d));
+           }
+           for (std::size_t i = 0; i < 3; ++i)
+               for (std::size_t j = 0; j < 3; ++j)
+                   total(i, j) += 0.5 * image(i) * force(j);
+       }
+       void store(std::size_t target, const value_type& total) const
+       {
+           for (std::size_t i = 0; i < 3; ++i)
+               for (std::size_t j = 0; j < 3; ++j)
+                   virials(target, i, j) = total(i, j);
+       }
+   };
+
+   libewald::evaluate_real_space_into(
+       cell, bundle, real_cutoff, positions.view(), dipoles.view(),
+       bundle_results.view(), neighbors.view(), executor,
+       DipolePairVirial{dipoles.view(), per_target_virials.view()},
+       libewald::WriteMode::add);
+
+``image`` is the source-to-target displacement including the entry's periodic
+translation. Both directions are required in the neighbor list; half lists
+are not supported. The factor one half counts each pair/image once. No factor
+is applied by libewald itself, and forces on targets do not take that factor.
+Nonzero self images are retained. The convention above is
+:math:`W_{ij}=\tfrac12\sum r_i F_j=-\partial U/\partial\epsilon_{ji}`;
+it is the transpose of the energy-response indexing used earlier on this page.
+Do not replace image displacements with wrapped positions and total forces.
+
+Input fields may be owners or views; output is a typed mutable view and may
+be strided. Use an already-built Verlet/external neighbor view, or bind an
+all-pairs list with ``with_translations`` before calling. ``WriteMode`` affects
+only the field output; the accumulator's ``store`` determines whether its own
+buffers are overwritten or added. Omitting the accumulator evaluates only
+the field with no pair-observer work.
+
+For higher multipoles, contract the appropriate derivative channels with the
+target moments, including their normalization and packed-component
+multiplicities. Custom real-space kernels, including Stone damping, are
+used unchanged. The observer never reevaluates their operators.
+
+To replace real-space strain in an existing batched plan, evaluate
+``EwaldStage::reciprocal_space`` with ``WriteMode::overwrite``, then
+``EwaldStage::self`` and ``EwaldStage::zero_mode`` with ``WriteMode::add``
+for all existing outputs. Add the real-space bundle using this typed API and
+combine its pair virial with the remaining strain contributions. Do not also
+evaluate the plan's real-space strain stage. This preserves shared reciprocal
+work and the self/boundary responses. Source deformation, polarization, and
+molecular/atomic local-force corrections remain the application's responsibility.
+
 Python
 ------
 

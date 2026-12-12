@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/core/neighbor_list.hpp>
@@ -139,4 +140,83 @@ TEST_CASE("Prepared Ewald sum accepts a reusable neighbor list", "[neighbor_list
 
     REQUIRE(filtered(0) == Catch::Approx(direct(0)));
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
+}
+
+namespace
+{
+struct CountingPairKernel : libewald::CoulombPotentialKernel<>
+{
+    std::atomic<unsigned>* calls;
+    explicit CountingPairKernel(std::atomic<unsigned>& count)
+        : libewald::CoulombPotentialKernel<>(0.7), calls(&count)
+    {
+    }
+    real_space_operator_type real_space(const coordinate_type& r) const noexcept
+    {
+        calls->fetch_add(1, std::memory_order_relaxed);
+        return libewald::CoulombPotentialKernel<>::real_space(r);
+    }
+};
+struct CountPairs
+{
+    using value_type = unsigned;
+    unsigned* counts;
+    void      accumulate(std::size_t,
+                         std::size_t,
+                         const libewald::Tensor<double, 3>&,
+                         const libewald::Tensor<double>&,
+                         unsigned& count) const
+    {
+        ++count;
+    }
+    void store(std::size_t target, unsigned count) const { counts[target] = count; }
+};
+}  // namespace
+
+TEST_CASE("Pair observers reuse one operator evaluation and store empty rows",
+          "[neighbor_list][pairs]")
+{
+    using namespace libewald;
+    const auto             cell = cubic_cell(10.0);
+    TensorField<double, 3> positions(3);
+    positions(1, 0)                                      = 1.0;
+    positions(2, 0)                                      = 4.0;
+    const double                        charge_storage[] = {2.0, 99.0, -3.0, 99.0, 1.0, 99.0};
+    const TensorFieldView<const double> charges(charge_storage, 3, {2});
+    double                              storage[] = {99.0, 99.0, 99.0, 99.0, 99.0, 99.0};
+    const TensorFieldView<double>       output(storage, 3, {2});
+    unsigned                            counts[] = {99, 99, 99};
+    std::atomic<unsigned>               calls{0};
+    const CountingPairKernel            kernel(calls);
+    const OpenMPExecutor                executor(2);
+    VerletNeighborList<double, OpenMPExecutor> neighbors;
+    neighbors.rebuild(cell, positions, 1.1, 0.1, executor);
+    evaluate_real_space_into(cell,
+                             kernel,
+                             1.1,
+                             positions,
+                             charges,
+                             output,
+                             neighbors.view(),
+                             executor,
+                             CountPairs{counts});
+    REQUIRE(calls == 2);
+    REQUIRE(counts[0] == 1);
+    REQUIRE(counts[1] == 1);
+    REQUIRE(counts[2] == 0);
+    REQUIRE(output(2) == 0.0);
+    Tensor<double, 3> r;
+    r(0)                   = 1.;
+    const double potential = CoulombPotentialKernel<>(0.7).real_space(r)();
+    REQUIRE(output(0) == Catch::Approx(-3 * potential));
+    REQUIRE(output(1) == Catch::Approx(2 * potential));
+    for (std::size_t i = 0; i < 3; ++i) REQUIRE(storage[2 * i + 1] == 99.0);
+    // The observer is optional, and the typed field-only path gives the same sum.
+    calls = 0;
+    evaluate_real_space_into(
+        cell, kernel, 1.1, positions, charges, output, neighbors.view(), SerialExecutor{});
+    REQUIRE(calls == 2);
+    REQUIRE(output(0) == Catch::Approx(-3 * potential));
+    REQUIRE(output(1) == Catch::Approx(2 * potential));
+    REQUIRE(output(2) == 0.0);
 }

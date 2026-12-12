@@ -118,7 +118,10 @@ class PeriodicCell
     [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
     fractional_to_cartesian(const vector_type& fractional) const noexcept
     {
-        return contract(lattice_, fractional, lattice_vector_layout_);
+        // Keep constexpr offsets local: CUDA cannot take the address of a
+        // host-only class-static layout when contract reads its arrays.
+        constexpr auto layout = make_contraction_layout(matrix_type{}, vector_type{});
+        return contract(lattice_, fractional, layout);
     }
 
     /**
@@ -129,7 +132,8 @@ class PeriodicCell
     [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
     cartesian_to_fractional(const vector_type& cartesian) const noexcept
     {
-        return contract(inverse_lattice_, cartesian, inverse_lattice_vector_layout_);
+        constexpr auto layout = make_contraction_layout(matrix_type{}, vector_type{});
+        return contract(inverse_lattice_, cartesian, layout);
     }
 
    private:
@@ -172,15 +176,6 @@ class PeriodicCell
     matrix_type inverse_lattice_;
     matrix_type reciprocal_lattice_;
     Real        volume_ = Real{0};
-
-    using matrix_vector_layout = TensorContractionLayout<matrix_type, vector_type>;
-    // All PeriodicCell matrices and coordinate vectors are owning contiguous
-    // tensors. Keep their contraction offsets once instead of rebuilding them
-    // for every coordinate conversion.
-    inline static constexpr matrix_vector_layout lattice_vector_layout_ =
-        make_contraction_layout(matrix_type{}, vector_type{});
-    inline static constexpr matrix_vector_layout inverse_lattice_vector_layout_ =
-        make_contraction_layout(matrix_type{}, vector_type{});
 };
 
 /// @brief Infer cell precision from the lattice tensor.

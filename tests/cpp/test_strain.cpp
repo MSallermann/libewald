@@ -1,12 +1,16 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/symmetric_multipole.hpp>
+#include <libewald/kernels/tesseral_multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>
 
 #include "../../examples/coupled_yukawa.hpp"
+#include "../common/real_space_reference.hpp"
 #include "evaluate_reference.hpp"
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
@@ -279,3 +283,221 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
     }
 }
 #endif
+
+namespace
+{
+// Fold target normalization and Cartesian multiplicities into these coefficients.
+// This also permits testing mixed source/target ranks without application conventions.
+template <class Bundle, std::size_t TargetRank>
+struct PairVirial
+{
+    static constexpr auto components = SymmetricCartesianLayout<TargetRank>::component_count;
+    using value_type                 = Tensor<double, 3, 3>;
+    TensorFieldView<const double, components> weights;
+    TensorFieldView<double, 3, 3>             virials;
+
+    void accumulate(std::size_t target,
+                    std::size_t,
+                    const Tensor<double, 3>&            r,
+                    const typename Bundle::result_type& value,
+                    value_type&                         total) const
+    {
+        Tensor<double, 3> force;
+        for (std::size_t c = 0; c < components; ++c)
+        {
+            const auto indices = multipole::detail::canonical_symmetric_indices<TargetRank>(c);
+            SpatialDerivativeIndex counts{};
+            for (const auto axis : indices)
+            {
+                if (axis == 0)
+                    ++counts.x;
+                else if (axis == 1)
+                    ++counts.y;
+                else
+                    ++counts.z;
+            }
+            for (std::size_t a = 0; a < 3; ++a)
+                force(a) +=
+                    weights(target, c) * value(Bundle::result_layout::component_for(a, counts));
+        }
+        // U = -1/2 sum(target coefficients . field). Full directed rows,
+        // with source-to-target images, give W_ij = -dU/depsilon_ji.
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) total(i, j) += 0.5 * r(i) * force(j);
+    }
+    void store(std::size_t target, const value_type& total) const
+    {
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) virials(target, i, j) = total(i, j);
+    }
+};
+
+// A kernel extension with Stone's real-space difference. Derivative providers
+// must retain that difference; the pair observer must see the customized result.
+template <std::size_t SourceRank, std::size_t Order = 0>
+struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order>
+{
+    using Base = SymmetricMultipoleKernel<SourceRank, Order>;
+    DampedPairKernel() : Base(0.45) {}
+    template <std::size_t D>
+    using spatial_derivative_kernel = DampedPairKernel<SourceRank, Order + D>;
+    template <std::size_t D>
+    auto spatial_derivative() const noexcept
+    {
+        return spatial_derivative_kernel<D>{};
+    }
+    auto real_space(const typename Base::coordinate_type& r) const noexcept
+    {
+        auto       value      = Base::real_space(r);
+        const auto correction = Base(0.9).real_space(r);
+        for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
+        return value;
+    }
+    auto real_space_strain(const typename Base::coordinate_type& r,
+                           std::size_t                           a,
+                           std::size_t                           b) const noexcept
+    {
+        auto       value      = Base::real_space_strain(r, a, b);
+        const auto correction = Base(0.9).real_space_strain(r, a, b);
+        for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
+        return value;
+    }
+};
+
+template <std::size_t TargetRank, class Kernel>
+void check_pair_virial(const Kernel& kernel)
+{
+    using Bundle       = SpatialDerivativeBundle<Kernel, 4>;
+    using TargetLayout = SymmetricCartesianLayout<TargetRank>;
+    const Bundle         bundle(kernel);
+    const auto           cell = cell_for_strain();
+    const OpenMPExecutor executor(2);
+    constexpr double cutoff = 7.2;  // Includes nonzero self images and multiple images per pair.
+    TensorField<double, 3> positions(2);
+    positions(0, 0) = 0.2;
+    positions(0, 1) = 0.4;
+    positions(0, 2) = 0.7;
+    positions(1, 0) = 4.9;
+    positions(1, 1) = 1.8;
+    positions(1, 2) = 2.3;
+    detail::field_for_tensor_t<typename Kernel::source_type> sources(2);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
+            sources[i].data()[c] = (i ? -0.3 : 0.4) + 0.01 * c;
+    TensorField<double, TargetLayout::component_count> weights(2);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t c = 0; c < TargetLayout::component_count; ++c)
+            weights(i, c) = (i ? 0.2 : -0.5) + 0.02 * c;
+    TensorField<double, 3, 3>            virials(2);
+    const PairVirial<Bundle, TargetRank> observer{weights.view(), virials.view()};
+    detail::field_for_tensor_t<typename Bundle::result_type> fields(2);
+    VerletNeighborList<double, OpenMPExecutor>               neighbors;
+    neighbors.rebuild(cell, positions, cutoff, 0.3, executor);
+    evaluate_real_space_into(cell,
+                             bundle,
+                             cutoff,
+                             positions,
+                             sources,
+                             fields.view(),
+                             neighbors.view(),
+                             executor,
+                             observer);
+    const auto saved        = fields;
+    const auto saved_virial = virials;
+    const auto reference    = test_support::real_space_reference(
+        cell, bundle, positions, sources, cutoff, AllPairsNeighborList(2));
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t c = 0; c < Bundle::result_type::size; ++c)
+            REQUIRE(fields(i, c) == Catch::Approx(reference(i, c)).epsilon(0.0).margin(1.e-13));
+
+    const auto derivative = kernel.template spatial_derivative<TargetRank - 1>();
+    const auto strain     = test_support::real_space_reference(cell,
+                                                               StrainDerivativeKernel(derivative),
+                                                               positions,
+                                                               sources,
+                                                               cutoff,
+                                                               AllPairsNeighborList(2));
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t a = 0; a < 3; ++a)
+            for (std::size_t b = 0; b < 3; ++b)
+            {
+                double expected = 0;
+                for (std::size_t c = 0; c < TargetLayout::component_count; ++c)
+                    expected += 0.5 * weights(i, c) * strain(i, c, b, a);
+                REQUIRE(virials(i, a, b) == Catch::Approx(expected).epsilon(0.0).margin(1.e-12));
+            }
+
+    const auto energy = [&](const auto& lattice, const auto& p)
+    {
+        const auto field = test_support::real_space_reference(
+            PeriodicCell<>(lattice), derivative, p, sources, cutoff, AllPairsNeighborList(2));
+        double result = 0;
+        for (std::size_t i = 0; i < 2; ++i)
+            for (std::size_t c = 0; c < TargetLayout::component_count; ++c)
+                result -= 0.5 * weights(i, c) * field(i, c);
+        return result;
+    };
+    // Smaller steps amplify cancellation in the rank-eight interaction energy.
+    constexpr double step = 1.e-5;
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b)
+        {
+            auto plus = cell.lattice(), minus = cell.lattice();
+            auto pp = positions, pm = positions;
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+                plus(b, c) += step * cell.lattice()(a, c);
+                minus(b, c) -= step * cell.lattice()(a, c);
+            }
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                pp(i, b) += step * positions(i, a);
+                pm(i, b) -= step * positions(i, a);
+            }
+            const double fd = -(energy(plus, pp) - energy(minus, pm)) / (2 * step);
+            REQUIRE(virials(0, a, b) + virials(1, a, b) ==
+                    Catch::Approx(fd).epsilon(0.0).margin(2.e-8));
+        }
+
+    // Rewrapping one particle cannot change image-resolved fields or virials.
+    for (std::size_t a = 0; a < 3; ++a) positions(1, a) += cell.lattice()(a, 0);
+    const auto translations = real_space_lattice_translations(cell, cutoff);
+    const auto all_pairs    = AllPairsNeighborList(2).with_translations(
+        translations.data(), translations.size(), sizeof(double));
+    evaluate_real_space_into(cell,
+                             bundle,
+                             cutoff,
+                             positions,
+                             sources,
+                             fields.view(),
+                             all_pairs,
+                             SerialExecutor{},
+                             observer,
+                             WriteMode::add);
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        for (std::size_t c = 0; c < Bundle::result_type::size; ++c)
+            REQUIRE(fields(i, c) == Catch::Approx(2 * saved(i, c)).epsilon(0.0).margin(1.e-12));
+        for (std::size_t a = 0; a < 3; ++a)
+            for (std::size_t b = 0; b < 3; ++b)
+                REQUIRE(virials(i, a, b) ==
+                        Catch::Approx(saved_virial(i, a, b)).epsilon(0.0).margin(1.e-12));
+    }
+}
+}  // namespace
+
+TEST_CASE("Pair virials reuse packed derivatives and preserve image conventions", "[strain][pairs]")
+{
+    SECTION("Dipoles") { check_pair_virial<1>(SymmetricMultipoleKernel<1>(0.45)); }
+    SECTION("Quadrupole source and octupole target")
+    {
+        check_pair_virial<3>(SymmetricMultipoleKernel<2>(0.45));
+    }
+    SECTION("Octupole source and quadrupole target")
+    {
+        check_pair_virial<2>(SymmetricMultipoleKernel<3>(0.45));
+    }
+    SECTION("Hexadecapoles") { check_pair_virial<4>(SymmetricMultipoleKernel<4>(0.45)); }
+    SECTION("Tesseral source") { check_pair_virial<4>(TesseralMultipoleKernel<2>(0.45)); }
+    SECTION("Stone damped source") { check_pair_virial<4>(DampedPairKernel<4>{}); }
+}
