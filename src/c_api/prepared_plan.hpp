@@ -11,12 +11,13 @@ class PreparedPlan final : public ew_plan
     using Core = libewald::PreparedPlan<R, E, B>;
     struct Work final : ew_workspace
     {
+        ew_execution                             execution;
         typename Core::Workspace                 core;
         std::vector<std::vector<std::ptrdiff_t>> strides;
         std::vector<ContextPayload>              contexts;
         std::vector<FieldOutput<R>>              outputs;
         Work(const PreparedPlan& p, const E& e)
-            : core(p.core_.make_workspace(e)), contexts(p.shapes_.size())
+            : execution(describe(e)), core(p.core_.make_workspace(e)), contexts(p.shapes_.size())
         {
             strides.emplace_back(2);
             strides.emplace_back(p.source_.size() + 1);
@@ -30,6 +31,8 @@ class PreparedPlan final : public ew_plan
     };
     std::vector<std::size_t>              source_;
     std::vector<std::vector<std::size_t>> shapes_;
+    std::size_t                           spline_order_;
+    ew_scalar_type                        scalar_ = precision<R>;
     Core                                  core_;
     static auto                           kernels(ew_kernel* const* k, std::size_t n)
     {
@@ -96,7 +99,7 @@ class PreparedPlan final : public ew_plan
                  std::size_t            n,
                  const ew_execution&    e,
                  B                      backend)
-        : core_(prepare(c, o, k, n, e, std::move(backend)))
+        : spline_order_(o.spline_order), core_(prepare(c, o, k, n, e, std::move(backend)))
     {
         const auto& info = k[0]->implementation.info;
         if (info.source_rank)
@@ -116,6 +119,46 @@ class PreparedPlan final : public ew_plan
     void update(const ew_cell& c, const ew_execution& e) override
     {
         core_.update_cell(cell<R>(c), executor<E>(e));
+    }
+    void assign_spectrum(const ew_tensor_view& p,
+                         const ew_tensor_view& s,
+                         ew_workspace&         scratch,
+                         const ew_execution&   x) const override
+    {
+        if constexpr (!std::same_as<B, NoFft>)
+        {
+            auto* work = dynamic_cast<Work*>(&scratch);
+            if (!work) throw std::invalid_argument("Workspace type mismatch");
+            static constexpr std::array<std::size_t, 1> shape{3};
+            const auto positions = bind<const R>(p, shape, work->strides[0], x);
+            const auto sources   = bind<const R>(s, source_, work->strides[1], x);
+            core_.assign_source_spectrum(positions, sources, work->core, executor<E>(x));
+        }
+        else
+            throw StatusError(EW_UNSUPPORTED, "PME is unavailable in this build");
+    }
+    ew_kernel_spectrum spectrum(const ew_workspace& scratch, const ew_execution& x) const override
+    {
+        if constexpr (!std::same_as<B, NoFft>)
+        {
+            const auto* work = dynamic_cast<const Work*>(&scratch);
+            if (!work) throw std::invalid_argument("Workspace type mismatch");
+            // Validate execution placement as well as plan/workspace identity.
+            (void)executor<E>(x);
+            if (work->execution.backend != x.backend || work->execution.device_id != x.device_id)
+                throw std::invalid_argument("Spectrum executor placement mismatch");
+            const auto view = core_.source_spectrum(work->core);
+            return {{const_cast<R*>(view.coefficients.data()), view.coefficients.size()},
+                    describe(view.cell),
+                    {view.grid.x, view.grid.y, view.grid.z},
+                    view.components,
+                    spline_order_,
+                    scalar_,
+                    x.backend,
+                    x.device_id};
+        }
+        else
+            throw StatusError(EW_UNSUPPORTED, "PME is unavailable in this build");
     }
     void evaluate(ew_stage                stage,
                   const ew_tensor_view&   p,

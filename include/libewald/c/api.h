@@ -14,7 +14,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 5u
+#define EW_ABI_VERSION 6u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -76,6 +76,10 @@ extern "C"
     typedef struct ew_plan ew_plan;
     /** @brief Independent mutable evaluation scratch. */
     typedef struct ew_workspace ew_workspace;
+    /** @brief Prepared global reciprocal field-strain contraction. */
+    typedef struct ew_reciprocal_strain ew_reciprocal_strain;
+    /** @brief Independent scratch for one reciprocal strain reduction. */
+    typedef struct ew_reciprocal_strain_workspace ew_reciprocal_strain_workspace;
     /** @brief Explicit execution backend, device and borrowed stream. */
     typedef struct ew_executor ew_executor;
     /** @brief Owned executor-specific Verlet candidate storage. */
@@ -229,6 +233,52 @@ extern "C"
                                   ew_workspace**     result);
     /** @brief Release scratch after outstanding work has completed; NULL is accepted. */
     void ew_workspace_destroy(ew_workspace* workspace);
+    /** @brief Assign and forward-transform sources without field inverse transforms.
+     * Requires a PME plan. Retains the spectrum in workspace for subsequent global
+     * reductions. A later assignment replaces it; cell updates invalidate it.
+     * CUDA queues work on executor's stream without synchronizing.
+     */
+    ew_status ew_plan_assign_source_spectrum(const ew_plan*        plan,
+                                             const ew_tensor_view* positions,
+                                             const ew_tensor_view* sources,
+                                             ew_workspace*         workspace,
+                                             const ew_executor*    executor);
+    /** @brief Prepare R_ab = sum_p target_p : d(field_p)/d(epsilon_ab) in Fourier space.
+     * kernel is the ordinary field kernel, not its strain wrapper. options must
+     * select PME. weights is a host tensor of kernel result shape (no particle
+     * axis), copied during creation; NULL means all ones. Include target tensor
+     * multiplicities and coupling prefactors exactly once in these weights or
+     * the targets. No virial minus sign, half factor, or transpose is applied.
+     * Recreate the preparation after a cell, kernel, cutoff, or mesh change.
+     */
+    ew_status ew_reciprocal_strain_create(const ew_cell*         cell,
+                                          const ew_plan_options* options,
+                                          const ew_kernel*       kernel,
+                                          const ew_tensor_view*  weights,
+                                          const ew_executor*     executor,
+                                          ew_reciprocal_strain** result);
+    void      ew_reciprocal_strain_destroy(ew_reciprocal_strain* reduction);
+    ew_status ew_reciprocal_strain_workspace_create(const ew_reciprocal_strain*      reduction,
+                                                    const ew_executor*               executor,
+                                                    ew_reciprocal_strain_workspace** result);
+    void      ew_reciprocal_strain_workspace_destroy(ew_reciprocal_strain_workspace* workspace);
+    /** @brief Reduce retained source/target spectra directly into a (3,3) tensor.
+     * Both PME workspaces must have current spectra from reciprocal evaluation or
+     * ew_plan_assign_source_spectrum. Target plan source shape must match kernel
+     * result shape. Both plans must match the preparation's cell/grid/spline order.
+     * Output is contiguous, in executor memory, and overwritten. No inverse FFT,
+     * particle interpolation, self, zero-mode, or real-space contribution occurs.
+     * CUDA inputs, scratch, and output must outlive queued work; use the same stream
+     * as assignment or establish ordering explicitly before reduction.
+     */
+    ew_status ew_reciprocal_strain_evaluate(const ew_reciprocal_strain*     reduction,
+                                            const ew_plan*                  source_plan,
+                                            const ew_workspace*             source_workspace,
+                                            const ew_plan*                  target_plan,
+                                            const ew_workspace*             target_workspace,
+                                            const ew_tensor_view*           output,
+                                            ew_reciprocal_strain_workspace* workspace,
+                                            const ew_executor*              executor);
     /** @brief Submit complete evaluation or one contribution using reusable scratch.
      * CUDA execution is asynchronous. All metadata is validated before submission;
      * asynchronous failures are reported by ew_executor_synchronize(). Outputs are

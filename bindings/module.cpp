@@ -404,6 +404,26 @@ struct PreparedPlanHandle
         check(ew_workspace_create(handle.get(), executor.handle.get(), &result));
         return {kernels, {result, ew_workspace_destroy}};
     }
+    void assign_source_spectrum(const py::object& positions,
+                                const py::object& sources,
+                                Workspace&        workspace,
+                                const Executor&   executor) const
+    {
+        Buffer                 p(positions, executor), values(sources, executor);
+        const auto             pv = p.view(), sv = values.view();
+        py::gil_scoped_release release;
+        const auto             status = ew_plan_assign_source_spectrum(
+            handle.get(), &pv, &sv, workspace.handle.get(), executor.handle.get());
+        const std::string      message      = status == EW_OK ? "" : ew_last_error();
+        const auto             synchronized = ew_executor_synchronize(executor.handle.get());
+        py::gil_scoped_acquire acquire;
+        if (status != EW_OK)
+        {
+            if (status == EW_INVALID_ARGUMENT) throw py::value_error(message);
+            throw std::runtime_error(message);
+        }
+        check(synchronized);
+    }
     void update_cell(const py::object& lattice, const Executor& executor)
     {
         const auto geometry = cell(lattice);
@@ -526,6 +546,89 @@ struct PreparedPlanHandle
                                                           write);
         const std::string      message      = status == EW_OK ? "" : ew_last_error();
         const auto             synchronized = ew_executor_synchronize(executor.handle.get());
+        py::gil_scoped_acquire acquire;
+        if (status != EW_OK)
+        {
+            if (status == EW_INVALID_ARGUMENT) throw py::value_error(message);
+            throw std::runtime_error(message);
+        }
+        check(synchronized);
+    }
+};
+/** Keeps extension code alive until the reduction scratch has been destroyed. */
+struct ReciprocalStrainWorkspace
+{
+    std::shared_ptr<Kernel>                         kernel;
+    std::shared_ptr<ew_reciprocal_strain_workspace> handle;
+};
+/** Global contraction of retained PME spectra; no particle strain arrays. */
+struct ReciprocalStrainHandle
+{
+    std::shared_ptr<Kernel>               kernel;
+    std::shared_ptr<ew_reciprocal_strain> handle;
+    ReciprocalStrainHandle(const py::object&          lattice,
+                           std::shared_ptr<Kernel>    k,
+                           double                     cutoff,
+                           const Executor&            executor,
+                           std::array<std::size_t, 3> grid,
+                           std::size_t                order,
+                           const py::object&          weights)
+        : kernel(std::move(k))
+    {
+        ew_plan_options options{};
+        options.abi_version       = EW_ABI_VERSION;
+        options.scalar_type       = kernel->info.scalar_type;
+        options.method            = EW_PME;
+        options.real_cutoff       = 1;
+        options.reciprocal_cutoff = cutoff;
+        options.spline_order      = order;
+        std::copy(grid.begin(), grid.end(), options.grid);
+        const auto geometry = cell(lattice);
+        // Preparation weights are host metadata even for a CUDA reduction.
+        std::unique_ptr<Buffer> buffer;
+        ew_tensor_view          view{};
+        if (!weights.is_none())
+        {
+            Executor host("openmp", 1, py::none(), 0);
+            buffer = std::make_unique<Buffer>(weights, host);
+            view   = buffer->view();
+        }
+        ew_reciprocal_strain* result = nullptr;
+        check(ew_reciprocal_strain_create(&geometry,
+                                          &options,
+                                          kernel->handle.get(),
+                                          buffer ? &view : nullptr,
+                                          executor.handle.get(),
+                                          &result));
+        handle = {result, ew_reciprocal_strain_destroy};
+    }
+    ReciprocalStrainWorkspace make_workspace(const Executor& e) const
+    {
+        ew_reciprocal_strain_workspace* result = nullptr;
+        check(ew_reciprocal_strain_workspace_create(handle.get(), e.handle.get(), &result));
+        return {kernel, {result, ew_reciprocal_strain_workspace_destroy}};
+    }
+    void evaluate(const PreparedPlanHandle&  source,
+                  const Workspace&           sw,
+                  const PreparedPlanHandle&  target,
+                  const Workspace&           tw,
+                  const py::object&          output,
+                  ReciprocalStrainWorkspace& work,
+                  const Executor&            e) const
+    {
+        Buffer                 buffer(output, e, true);
+        const auto             view = buffer.view();
+        py::gil_scoped_release release;
+        const auto             status       = ew_reciprocal_strain_evaluate(handle.get(),
+                                                                            source.handle.get(),
+                                                                            sw.handle.get(),
+                                                                            target.handle.get(),
+                                                                            tw.handle.get(),
+                                                                            &view,
+                                                                            work.handle.get(),
+                                                                            e.handle.get());
+        const std::string      message      = status == EW_OK ? "" : ew_last_error();
+        const auto             synchronized = ew_executor_synchronize(e.handle.get());
         py::gil_scoped_acquire acquire;
         if (status != EW_OK)
         {
@@ -797,6 +900,35 @@ PYBIND11_MODULE(_core, m)
              py::arg("executor"));
     py::class_<Workspace>(
         m, "Workspace", "Reusable scratch; create with plan.make_workspace(executor).");
+    py::class_<ReciprocalStrainWorkspace>(m, "ReciprocalStrainWorkspace");
+    py::class_<ReciprocalStrainHandle>(m, "PreparedReciprocalStrain")
+        .def(py::init<const py::object&,
+                      std::shared_ptr<Kernel>,
+                      double,
+                      const Executor&,
+                      std::array<std::size_t, 3>,
+                      std::size_t,
+                      const py::object&>(),
+             py::arg("cell"),
+             py::arg("kernel"),
+             py::arg("reciprocal_cutoff"),
+             py::arg("executor"),
+             py::kw_only(),
+             py::arg("grid"),
+             py::arg("spline_order") = 4,
+             py::arg("weights")      = py::none())
+        .def("make_workspace", &ReciprocalStrainHandle::make_workspace, py::arg("executor"))
+        .def("evaluate_into",
+             &ReciprocalStrainHandle::evaluate,
+             py::arg("source_plan"),
+             py::arg("source_workspace"),
+             py::arg("target_plan"),
+             py::arg("target_workspace"),
+             py::arg("output"),
+             py::arg("workspace"),
+             py::arg("executor"),
+             "Overwrite a (3,3) global strain contraction. No energy prefactor, sign or transpose "
+             "is applied.");
     py::class_<PreparedPlanHandle>(m, "PreparedPlan")
         .def(py::init<const py::object&,
                       std::vector<std::shared_ptr<Kernel>>,
@@ -815,6 +947,13 @@ PYBIND11_MODULE(_core, m)
              py::arg("grid")         = py::none(),
              py::arg("spline_order") = 4,
              py::arg("fft_threads")  = 1)
+        .def("assign_source_spectrum",
+             &PreparedPlanHandle::assign_source_spectrum,
+             py::arg("positions"),
+             py::arg("sources"),
+             py::arg("workspace"),
+             py::arg("executor"),
+             "Assign and forward-transform only. Retain the spectrum for a global reduction.")
         .def("make_workspace", &PreparedPlanHandle::make_workspace, py::arg("executor"))
         .def("update_cell", &PreparedPlanHandle::update_cell, py::arg("cell"), py::arg("executor"))
         .def("evaluate_into",

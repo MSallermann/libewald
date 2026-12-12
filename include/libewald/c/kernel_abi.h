@@ -113,6 +113,38 @@ extern "C"
     typedef ew_status (*ew_kernel_spatial_derivative_fn)(const ew_kernel_implementation*,
                                                          size_t      derivative_order,
                                                          ew_kernel** result);
+    /** @brief Borrowed retained Fourier coefficients and their assignment metadata. */
+    typedef struct
+    {
+        ew_kernel_mesh coefficients;
+        ew_cell        cell;
+        size_t         grid[3];
+        size_t         components;
+        size_t         spline_order;
+        ew_scalar_type scalar_type;
+        ew_backend     backend;
+        int            device_id;
+    } ew_kernel_spectrum;
+    /** @brief Compiled reduction state; all callbacks operate on whole reductions. */
+    typedef struct
+    {
+        void*         object;
+        ew_destroy_fn destroy;
+        ew_status (*workspace)(const void*, const ew_execution*, void**);
+        ew_destroy_fn destroy_workspace;
+        ew_status (*evaluate)(const void*,
+                              const ew_kernel_spectrum*,
+                              const ew_kernel_spectrum*,
+                              void*,
+                              void*,
+                              const ew_execution*);
+    } ew_kernel_strain_implementation;
+    typedef ew_status (*ew_kernel_strain_create_fn)(const void*,
+                                                    const ew_cell*,
+                                                    const ew_plan_options*,
+                                                    const ew_tensor_view*,
+                                                    const ew_execution*,
+                                                    ew_kernel_strain_implementation*);
     /** @brief Factory-produced kernel implementation descriptor, copied by adoption. */
     struct ew_kernel_implementation
     {
@@ -133,6 +165,8 @@ extern "C"
             destroy_scratch;  ///< Destroy scratch state in its originating module; must not throw.
         ew_kernel_spatial_derivative_fn
             spatial_derivative_bundle;  ///< Optional derivative-bundle constructor.
+        ew_kernel_strain_create_fn
+            reciprocal_strain;  ///< Optional global Fourier reduction factory.
     };
     /** @brief Adopt compiled kernel state on success; on failure the caller retains ownership. */
     ew_status ew_kernel_adopt(const ew_kernel_implementation* implementation, ew_kernel** result);

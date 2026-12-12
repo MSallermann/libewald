@@ -12,6 +12,10 @@ import pytest
 import libewald as ew
 
 
+# Match LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER for deliberately reduced test builds.
+MAX_MULTIPOLE_ORDER = int(os.environ.get("LIBEWALD_TEST_MAX_MULTIPOLE_ORDER", "4"))
+
+
 @pytest.fixture(params=[np.float32, np.float64])
 def system(request):
     dtype = request.param
@@ -124,6 +128,8 @@ def test_spline_orders(order):
     ],
 )
 def test_compressed_multipole_factories_support_rank_four(representation, expected_shape):
+    if MAX_MULTIPOLE_ORDER < 4:
+        pytest.skip("rank four disabled in this test build")
     kernel = ew.MultipoleKernel(
         0.8, multipole_order=4, representation=representation
     )
@@ -260,6 +266,8 @@ def test_builtin_strain_finite_difference(kind, mesh):
         sources = np.array([1.0, 0.5])
     else:
         order = {"charge": 0, "dipole": 1, "quadrupole": 2}[kind]
+        if order > MAX_MULTIPOLE_ORDER:
+            pytest.skip("multipole rank disabled in this test build")
         factory = lambda strain: ew.MultipoleKernel(0.8, order, strain=strain)
         sources = (
             np.arange(2 * 3**order, dtype=float).reshape((2,) + (3,) * order) / 7
@@ -360,7 +368,8 @@ def test_custom_compiled_factory():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_cuda_arrays(dtype):
+@pytest.mark.parametrize("representation", ["scalar", "cartesian", "symmetric", "tesseral"])
+def test_cuda_arrays(dtype, representation):
     """Use actual CUDA allocations without requiring CuPy as a test dependency."""
     import ctypes.util
 
@@ -430,22 +439,28 @@ def test_cuda_arrays(dtype):
 
     positions = np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]], dtype=dtype)
     sources = np.array([1.0, -1.0], dtype=dtype)
+    contexts = None
+    if representation != "scalar":
+        sources = np.array([[0.7, 0.2, -0.3], [-0.4, 0.8, 0.1]], dtype=dtype)
+        contexts = [ew.MultipoleZeroModeContext([0.3, 1.0, -0.2], 216, 1, dtype=dtype)] * 2
+
+    def kernel(backend, strain):
+        if representation == "scalar":
+            return ew.CoulombPotentialKernel(0.8, dtype=dtype, backend=backend, strain=strain)
+        return ew.MultipoleKernel(
+            0.8, 1, representation=representation, dtype=dtype, backend=backend, strain=strain
+        )
+
     for grid in (None, (24,) * 3):
         cpu = ew.Executor(threads=1)
-        cpu_kernels = [
-            ew.CoulombPotentialKernel(0.8, dtype=dtype, strain=strain)
-            for strain in (False, True)
-        ]
-        gpu_kernels = [
-            ew.CoulombPotentialKernel(0.8, dtype=dtype, backend="cuda", strain=strain)
-            for strain in (False, True)
-        ]
+        cpu_kernels = [kernel("openmp", strain) for strain in (False, True)]
+        gpu_kernels = [kernel("cuda", strain) for strain in (False, True)]
         reference = ew.PreparedPlan(np.eye(3) * 6, cpu_kernels, 2, 2.5, cpu, grid=grid)
         expected = [
             np.empty((2, *shape), dtype=dtype) for shape in reference.result_shapes
         ]
         reference.evaluate_into(
-            positions, sources, expected, reference.make_workspace(cpu), cpu
+            positions, sources, expected, reference.make_workspace(cpu), cpu, contexts=contexts
         )
         plan = ew.PreparedPlan(np.eye(3) * 6, gpu_kernels, 2, 2.5, executor, grid=grid)
         workspace = plan.make_workspace(executor)
@@ -454,7 +469,9 @@ def test_cuda_arrays(dtype):
         neighbors = ew.VerletNeighborList(dtype=dtype, backend="cuda")
         neighbors.rebuild(np.eye(3) * 6, a, 2.0, 0.5, executor)
         assert not neighbors.needs_rebuild(np.eye(3) * 6, a, 2.0, executor)
-        plan.evaluate_into(a, b, outputs, workspace, executor, neighbors=neighbors)
+        plan.evaluate_into(
+            a, b, outputs, workspace, executor, neighbors=neighbors, contexts=contexts
+        )
         for output, value in zip(outputs, expected):
             np.testing.assert_allclose(
                 output.download(),
@@ -462,6 +479,31 @@ def test_cuda_arrays(dtype):
                 rtol=0,
                 atol=1e-6 if dtype == np.float32 else 1e-12,
             )
+        if grid is not None:
+            # Exercise the Fourier reduction with real device buffers even when
+            # CuPy is unavailable. The interpolated strain field gives an independent
+            # reference for the source-weighted global sum.
+            reference.evaluate_into(
+                positions, sources, expected, reference.make_workspace(cpu), cpu,
+                stage=ew.Stage.reciprocal_space,
+            )
+            reduction = ew.PreparedReciprocalStrain(
+                np.eye(3) * 6, gpu_kernels[0], 2.5, executor, grid=grid,
+                weights=np.full(reference.result_shapes[0], 0.5, dtype=dtype),
+            )
+            result = DeviceArray(np.zeros((3, 3), dtype=dtype))
+            scratch = reduction.make_workspace(executor)
+            for assign_only in (False, True):
+                if assign_only:
+                    plan.assign_source_spectrum(a, b, workspace, executor)
+                reduction.evaluate_into(
+                    plan, workspace, plan, workspace, result, scratch, executor
+                )
+                np.testing.assert_allclose(
+                    result.download(),
+                    0.5 * np.tensordot(sources, expected[1], axes=sources.ndim),
+                    rtol=0, atol=1e-6 if dtype == np.float32 else 1e-12,
+                )
 
 
 def test_builtin_neighbors_and_minimum_grid(system):
@@ -505,7 +547,7 @@ def test_raw_convention_and_bad_parameters():
     np.testing.assert_array_equal(outputs[0], -outputs[1])
     with pytest.raises(ValueError):
         ew.YukawaChargeKernel(0.8, -0.1)
-    with pytest.raises(ValueError):
-        ew.MultipoleKernel(0.8, 3)
+    with pytest.raises(NotImplementedError):
+        ew.MultipoleKernel(0.8, 65535)
     with pytest.raises(ValueError):
         ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e, grid=(0, 0, 0))

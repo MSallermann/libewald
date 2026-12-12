@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <libewald/ewald/spatial_derivatives.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <type_traits>
 
 #define REQUIRE_C(x)                                                                           \
@@ -18,6 +20,29 @@
     } while (0)
 #define OK(x) REQUIRE_C((x) == EW_OK)
 #define CUDA_OK(x) REQUIRE_C((x) == cudaSuccess)
+template <class R>
+using Cartesian = libewald::
+    CartesianMultipoleKernel<1, 0, libewald::MultipoleKernelConvention::physical_field, R>;
+
+// Exercise derivative construction and zero modes in actual device code.
+// Host-only annotations here can otherwise remain warnings in exported bundles.
+template <class R>
+__global__ void cartesian_device_calls(libewald::SpatialDerivativeBundle<Cartesian<R>, 1> bundle,
+                                       libewald::MultipoleZeroModeContext<R>              context,
+                                       R*                                                 output)
+{
+    const Cartesian<R> kernel(R(.8));
+    const auto         values = bundle.zero_mode(context);
+    const auto         strain = kernel.zero_mode_strain(context, 0, 0);
+    const auto         field  = kernel.zero_mode(context);
+    for (std::size_t i = 0; i < 12; ++i) output[i] = values.data()[i];
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        output[12 + i] = strain.data()[i];
+        output[15 + i] = field.data()[i];
+    }
+}
+
 template <class R>
 void run(ew_method method)
 {
@@ -166,6 +191,55 @@ void run(ew_method method)
         for (size_t i = 0; i < 6; ++i) REQUIRE_C(std::abs(df[i] - f[i]) < tolerance);
         for (size_t i = 0; i < 18; ++i) REQUIRE_C(std::abs(dg[i] - g[i]) < tolerance);
     }
+    if (method == EW_PME)
+    {
+        ew_reciprocal_strain *          cr = nullptr, *gr = nullptr;
+        ew_reciprocal_strain_workspace *cs = nullptr, *gscratch = nullptr;
+        OK(ew_reciprocal_strain_create(&cell, &opts, ck[0], nullptr, cpu, &cr));
+        OK(ew_reciprocal_strain_create(&cell, &opts, gk[0], nullptr, gpu, &gr));
+        OK(ew_reciprocal_strain_workspace_create(cr, cpu, &cs));
+        OK(ew_reciprocal_strain_workspace_create(gr, gpu, &gscratch));
+        OK(ew_plan_assign_source_spectrum(cp, &hp, &hs, cw, cpu));
+        OK(ew_plan_assign_source_spectrum(gp, &pv, &sv, gw, gpu));
+        R                    expected[9], actual[9];
+        const size_t         shape[2]   = {3, 3};
+        const ptrdiff_t      strides[2] = {3 * sizeof(R), sizeof(R)};
+        const ew_tensor_view host_result{
+            expected, precision, 2, shape, strides, EW_HOST_MEMORY, -1};
+        const ew_tensor_view device_result{dz, precision, 2, shape, strides, EW_DEVICE_MEMORY, 0};
+        OK(ew_reciprocal_strain_evaluate(cr, cp, cw, cp, cw, &host_result, cs, cpu));
+        OK(ew_reciprocal_strain_evaluate(gr, gp, gw, gp, gw, &device_result, gscratch, gpu));
+        CUDA_OK(cudaMemcpyAsync(actual, dz, sizeof actual, cudaMemcpyDeviceToHost, stream));
+        OK(ew_executor_synchronize(gpu));
+        const double tolerance = std::is_same_v<R, float> ? 3e-5 : 3e-12;
+        for (size_t i = 0; i < 9; ++i) REQUIRE_C(std::abs(actual[i] - expected[i]) < tolerance);
+        ew_reciprocal_strain_workspace_destroy(cs);
+        ew_reciprocal_strain_workspace_destroy(gscratch);
+        ew_reciprocal_strain_destroy(cr);
+        ew_reciprocal_strain_destroy(gr);
+    }
+    const Cartesian<R>                                       native_kernel(R(.8));
+    const libewald::SpatialDerivativeBundle<Cartesian<R>, 1> bundle(native_kernel);
+    libewald::MultipoleZeroModeContext<R>                    boundary{};
+    boundary.volume                = R(216);
+    boundary.external_permittivity = R(1);
+    boundary.total_dipole(0)       = R(.7);
+    boundary.total_dipole(1)       = R(.3);
+    cartesian_device_calls<R><<<1, 1, 0, stream>>>(bundle, boundary, dz);
+    CUDA_OK(cudaGetLastError());
+    CUDA_OK(cudaMemcpyAsync(dg, dz, sizeof dg, cudaMemcpyDeviceToHost, stream));
+    OK(ew_executor_synchronize(gpu));
+    const auto   expected_bundle = bundle.zero_mode(boundary);
+    const auto   expected_strain = native_kernel.zero_mode_strain(boundary, 0, 0);
+    const auto   expected_field  = native_kernel.zero_mode(boundary);
+    const double tolerance       = std::is_same_v<R, float> ? 3e-5 : 3e-12;
+    for (std::size_t i = 0; i < 12; ++i)
+        REQUIRE_C(std::abs(dg[i] - expected_bundle.data()[i]) < tolerance);
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        REQUIRE_C(std::abs(dg[12 + i] - expected_strain.data()[i]) < tolerance);
+        REQUIRE_C(std::abs(dg[15 + i] - expected_field.data()[i]) < tolerance);
+    }
     CUDA_OK(cudaFree(device_translations));
     CUDA_OK(cudaFree(device_image_indices));
     CUDA_OK(cudaFree(device_sources));
@@ -186,7 +260,6 @@ void run(ew_method method)
     CUDA_OK(cudaFree(ds));
     CUDA_OK(cudaFree(dy));
     CUDA_OK(cudaFree(dz));
-    CUDA_OK(cudaFree(device_offsets));
     CUDA_OK(cudaStreamDestroy(stream));
 }
 int main()

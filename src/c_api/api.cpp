@@ -388,6 +388,113 @@ extern "C"
             });
     }
     void      ew_workspace_destroy(ew_workspace* w) { delete w; }
+    ew_status ew_plan_assign_source_spectrum(const ew_plan*        p,
+                                             const ew_tensor_view* positions,
+                                             const ew_tensor_view* sources,
+                                             ew_workspace*         w,
+                                             const ew_executor*    e)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(p && positions && sources && w && e, "Null spectrum assignment argument");
+                p->assign_spectrum(*positions, *sources, *w, e->execution);
+            });
+    }
+    ew_status ew_reciprocal_strain_create(const ew_cell*         c,
+                                          const ew_plan_options* o,
+                                          const ew_kernel*       k,
+                                          const ew_tensor_view*  weights,
+                                          const ew_executor*     e,
+                                          ew_reciprocal_strain** out)
+    {
+        if (out) *out = nullptr;
+        return bridge::protect(
+            [&]
+            {
+                require(c && o && k && e && out, "Null reciprocal strain argument");
+                require(o->abi_version == EW_ABI_VERSION && o->method == EW_PME,
+                        "Reciprocal reduction requires current PME options");
+                require(o->scalar_type == k->implementation.info.scalar_type &&
+                            e->execution.backend == k->implementation.info.backend,
+                        "Kernel precision/backend mismatch");
+                positive(o->reciprocal_cutoff, o->scalar_type);
+                require(o->spline_order >= 1 && o->spline_order <= 8, "Invalid spline order");
+                if (!k->implementation.reciprocal_strain)
+                    throw bridge::StatusError(EW_UNSUPPORTED,
+                                              "Kernel does not export reciprocal strain reduction");
+                auto result = std::make_unique<ew_reciprocal_strain>();
+                ew_kernel_retain(const_cast<ew_kernel*>(k));
+                result->kernel = {const_cast<ew_kernel*>(k), ew_kernel_destroy};
+                bridge::check(k->implementation.reciprocal_strain(k->implementation.object,
+                                                                  c,
+                                                                  o,
+                                                                  weights,
+                                                                  &e->execution,
+                                                                  &result->implementation));
+                require(result->implementation.object && result->implementation.destroy &&
+                            result->implementation.workspace &&
+                            result->implementation.destroy_workspace &&
+                            result->implementation.evaluate,
+                        "Incomplete strain reduction implementation");
+                *out = result.release();
+            });
+    }
+    void      ew_reciprocal_strain_destroy(ew_reciprocal_strain* p) { delete p; }
+    ew_status ew_reciprocal_strain_workspace_create(const ew_reciprocal_strain*      p,
+                                                    const ew_executor*               e,
+                                                    ew_reciprocal_strain_workspace** out)
+    {
+        if (out) *out = nullptr;
+        return bridge::protect(
+            [&]
+            {
+                require(p && e && out, "Null strain workspace argument");
+                auto work      = std::make_unique<ew_reciprocal_strain_workspace>();
+                work->identity = p->identity;
+                work->kernel   = p->kernel;
+                work->destroy  = p->implementation.destroy_workspace;
+                bridge::check(p->implementation.workspace(
+                    p->implementation.object, &e->execution, &work->state));
+                *out = work.release();
+            });
+    }
+    void ew_reciprocal_strain_workspace_destroy(ew_reciprocal_strain_workspace* w) { delete w; }
+    ew_status ew_reciprocal_strain_evaluate(const ew_reciprocal_strain*     p,
+                                            const ew_plan*                  source,
+                                            const ew_workspace*             sw,
+                                            const ew_plan*                  target,
+                                            const ew_workspace*             tw,
+                                            const ew_tensor_view*           output,
+                                            ew_reciprocal_strain_workspace* work,
+                                            const ew_executor*              e)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(p && source && sw && target && tw && output && work && e,
+                        "Null strain evaluation argument");
+                require(work->identity == p->identity,
+                        "Strain workspace belongs to another preparation");
+                const auto           scalar = p->kernel->implementation.info.scalar_type;
+                const std::ptrdiff_t bytes  = scalar == EW_FLOAT32 ? sizeof(float) : sizeof(double);
+                require(output->scalar_type == scalar && output->rank == 2 && output->shape &&
+                            output->strides && output->shape[0] == 3 && output->shape[1] == 3 &&
+                            output->strides[0] == 3 * bytes && output->strides[1] == bytes &&
+                            output->data &&
+                            reinterpret_cast<std::uintptr_t>(output->data) % bytes == 0,
+                        "Strain output must be a contiguous 3 by 3 tensor in the kernel precision");
+                require(e->execution.backend == EW_OPENMP
+                            ? output->memory_space == EW_HOST_MEMORY
+                            : (output->memory_space == EW_DEVICE_MEMORY &&
+                               output->device_id == e->execution.device_id),
+                        "Strain output placement mismatch");
+                const auto s = source->spectrum(*sw, e->execution);
+                const auto t = target->spectrum(*tw, e->execution);
+                bridge::check(p->implementation.evaluate(
+                    p->implementation.object, &s, &t, output->data, work->state, &e->execution));
+            });
+    }
     ew_status ew_evaluate(const ew_plan*          p,
                           ew_stage                stage,
                           const ew_tensor_view*   positions,

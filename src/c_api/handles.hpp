@@ -38,18 +38,45 @@ struct ew_workspace
 };
 struct ew_plan
 {
-    virtual ~ew_plan()                                                                = default;
-    virtual std::unique_ptr<ew_workspace> workspace(const ew_execution&) const        = 0;
-    virtual void                          update(const ew_cell&, const ew_execution&) = 0;
-    virtual void                          evaluate(ew_stage,
-                                                   const ew_tensor_view&,
-                                                   const ew_tensor_view&,
-                                                   const ew_output*,
-                                                   std::size_t,
-                                                   const ew_neighbor_view*,
-                                                   ew_workspace&,
-                                                   const ew_execution&,
-                                                   ew_write_mode) const               = 0;
+    virtual ~ew_plan()                                                                  = default;
+    virtual std::unique_ptr<ew_workspace> workspace(const ew_execution&) const          = 0;
+    virtual void                          update(const ew_cell&, const ew_execution&)   = 0;
+    virtual void                          assign_spectrum(const ew_tensor_view&,
+                                                          const ew_tensor_view&,
+                                                          ew_workspace&,
+                                                          const ew_execution&) const    = 0;
+    virtual ew_kernel_spectrum spectrum(const ew_workspace&, const ew_execution&) const = 0;
+    virtual void               evaluate(ew_stage,
+                                        const ew_tensor_view&,
+                                        const ew_tensor_view&,
+                                        const ew_output*,
+                                        std::size_t,
+                                        const ew_neighbor_view*,
+                                        ew_workspace&,
+                                        const ew_execution&,
+                                        ew_write_mode) const                            = 0;
+};
+struct ew_reciprocal_strain
+{
+    std::shared_ptr<const int>      identity = std::make_shared<const int>(0);
+    std::shared_ptr<ew_kernel>      kernel;
+    ew_kernel_strain_implementation implementation{};
+    ~ew_reciprocal_strain()
+    {
+        if (implementation.object && implementation.destroy)
+            implementation.destroy(implementation.object);
+    }
+};
+struct ew_reciprocal_strain_workspace
+{
+    std::shared_ptr<const int> identity;
+    std::shared_ptr<ew_kernel> kernel;
+    void*                      state   = nullptr;
+    ew_destroy_fn              destroy = nullptr;
+    ~ew_reciprocal_strain_workspace()
+    {
+        if (state) destroy(state);
+    }
 };
 struct ew_neighbor_list
 {

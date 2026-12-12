@@ -209,3 +209,66 @@ They compute charge–charge, charge–dipole and dipole–dipole energies,
 translational forces, torques, dipole source gradients and periodic virials.
 The examples check energy derivatives by finite differences, both conducting
 and vacuum boundaries, and PME against direct Ewald.
+
+Global reciprocal strain without particle strain fields
+-------------------------------------------------------
+
+``PreparedReciprocalStrain`` contracts the reciprocal strain operator directly
+with source and target Fourier coefficients. It avoids inverse FFTs and particle
+interpolation for strain. Ordinary field and force transforms are unchanged.
+Packed symmetric/tesseral results, polynomial derivative evaluation, and
+separable reciprocal operators are provided by the same compiled kernels used
+by C++ callers.
+
+For example, for a scalar Coulomb energy:
+
+.. code-block:: python
+
+   executor = ew.Executor(threads=1)
+   kernel = ew.CoulombPotentialKernel(alpha)
+   mesh = dict(grid=(24, 24, 24), spline_order=8)
+   plan = ew.PreparedPlan(cell, [kernel], real_cutoff, reciprocal_cutoff,
+                          executor, **mesh)
+   work = plan.make_workspace(executor)
+   reduction = ew.PreparedReciprocalStrain(
+       cell, kernel, reciprocal_cutoff, executor, **mesh)
+   scratch = reduction.make_workspace(executor)
+   potential = np.empty_like(charges)
+   strain = np.empty((3, 3), dtype=charges.dtype)
+
+   plan.evaluate_into(positions, charges, [potential], work, executor,
+                      stage=ew.Stage.reciprocal_space)
+   reduction.evaluate_into(plan, work, plan, work, strain, scratch, executor)
+   reciprocal_virial = -0.5 * strain.T
+
+The returned component ``strain[a,b]`` is the target-weighted sum of the
+reciprocal field derivative with respect to ``epsilon[a,b]`` at fixed fractional
+positions and fixed Cartesian source/target components. No energy prefactor,
+minus sign, or transpose is built in. The example uses
+``U = 0.5 * sum(charges * potential)`` and
+``W[i,j] = -dU/d(epsilon[j,i])``. Multipole energy conventions can require
+different prefactors. Add real-space, self, boundary and any application-specific
+source/target deformation contributions separately.
+
+For distinct targets, create a compatible target plan and separate workspace,
+then call ``target_plan.assign_source_spectrum(positions, targets, target_work,
+executor)``. This performs assignment and a forward FFT only. Its source shape
+must match the field kernel's result shape. In particular, tesseral sources still
+need Cartesian target coefficients. Pass both plans/workspaces to
+``evaluate_into``. Source spectra retained by an ordinary reciprocal evaluation
+need no additional forward transform. Assignment replaces the spectrum in that
+workspace; use separate workspaces when both spectra must coexist.
+
+Optional ``weights=...`` is a host NumPy tensor with the kernel's result shape,
+without a particle axis. It is copied during preparation, including for CUDA.
+Use it for target-component multiplicities and coupling prefactors exactly once;
+the kernel already accounts for source multiplicities. Omission means unit
+weights. Source and target plans must use the reduction's cell, grid, precision,
+backend and spline order. Recreate the reduction after changing its cell, kernel,
+mesh or reciprocal cutoff. Cell updates invalidate old plan workspaces.
+
+Python synchronizes CUDA calls before returning. Output must be a writable,
+contiguous ``(3,3)`` array in executor memory (NumPy on CPU, CUDA Array Interface
+on GPU). Independent workspaces may be used concurrently; a workspace must not
+be reused while another call is using it. The existing ``strain=True`` kernels
+remain available when particle-resolved strain fields are needed.

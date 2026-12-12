@@ -130,13 +130,9 @@ if(LIBEWALD_BUILD_C_API)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     if(LIBEWALD_ENABLE_CUDA_C_API)
-        target_sources(ewald_c PRIVATE
-            src/c_api/cuda.cu
-            src/c_api/cuda_kernel_cartesian.cu
-            src/c_api/cuda_kernel_scalar.cu
-            src/c_api/cuda_kernel_symmetric.cu
-            src/c_api/cuda_kernel_tesseral.cu
-        )
+        # Built-in CUDA kernels belong to their optional extension libraries.
+        # The core contains only the generic executor, FFT and plan bridge.
+        target_sources(ewald_c PRIVATE src/c_api/cuda.cu)
         target_compile_definitions(ewald_c PRIVATE LIBEWALD_C_API_CUDA=1)
         target_link_libraries(ewald_c PRIVATE libewald::cuda)
     endif()
@@ -417,6 +413,11 @@ if(BUILD_TESTING)
         FetchContent_MakeAvailable(Catch2)
     endif()
     if(LIBEWALD_BUILD_C_API)
+        add_library(test_reciprocal_kernels SHARED tests/cpp/c_api_reciprocal_kernels.cpp)
+        target_link_libraries(test_reciprocal_kernels PRIVATE libewald::c_api libewald::ewald)
+        # These tests need only the selected ordinary and strain kernels.
+        target_compile_definitions(test_reciprocal_kernels PRIVATE
+            LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=0)
         if(LIBEWALD_BUILD_C_API_KERNELS AND LIBEWALD_BUILD_C_API_SCALAR)
             add_test(NAME libewald_c_public_api COMMAND example_prepared_plan_c)
             add_executable(test_evaluation_allocations tests/cpp/test_evaluation_allocations.cpp)
@@ -485,6 +486,8 @@ if(BUILD_TESTING)
     if(LIBEWALD_ENABLE_CUDA_C_API AND LIBEWALD_BUILD_C_API_KERNELS AND
        LIBEWALD_BUILD_C_API_CARTESIAN)
         add_executable(test_cuda_c_api tests/cuda/test_c_api.cu)
+        target_compile_options(test_cuda_c_api PRIVATE
+            "$<$<COMPILE_LANGUAGE:CUDA>:--diag-error=20011;--diag-error=20014>")
         target_link_libraries(test_cuda_c_api PRIVATE libewald::c_api libewald::cuda)
         if(LIBEWALD_BUILD_C_API_KERNELS)
             link_libewald_c_extensions(test_cuda_c_api)

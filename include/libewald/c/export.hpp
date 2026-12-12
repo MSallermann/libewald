@@ -5,6 +5,7 @@
  * The library owns successful exports and calls their destruction callbacks.
  */
 #include <libewald/detail/c_bridge/conversion.hpp>
+#include <libewald/detail/c_bridge/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 
 #ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
@@ -217,6 +218,19 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
             if constexpr (LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 &&
                           SpatialDerivativeProvider<K, 1>)
                 impl.spatial_derivative_bundle = &X::derive;
+            if constexpr (StrainKernel<K>)
+                impl.reciprocal_strain = [](const void*                      p,
+                                            const ew_cell*                   c,
+                                            const ew_plan_options*           o,
+                                            const ew_tensor_view*            w,
+                                            const ew_execution*              e,
+                                            ew_kernel_strain_implementation* result) -> ew_status
+                {
+                    const auto* model = static_cast<const typename X::Model*>(
+                        static_cast<const typename X::Interface*>(p));
+                    return bridge::ReciprocalStrainExport<K, Executor>::create(
+                        model->kernel(), *c, *o, w, *e, result);
+                };
             bridge::check(ew_kernel_adopt(&impl, out));
             object.release();
         });

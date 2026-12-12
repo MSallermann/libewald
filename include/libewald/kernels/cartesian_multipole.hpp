@@ -395,7 +395,7 @@ class CartesianMultipoleKernel
      * @brief Construct a Cartesian multipole kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
      */
-    explicit CartesianMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
+    LIBEWALD_HOST_DEVICE explicit CartesianMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
     {
         assert(alpha > Real{0});
     }
@@ -633,7 +633,8 @@ class CartesianMultipoleKernel
      * @return Boundary field for a scalar charge or dipole field; zero for
      * higher source ranks and spatial derivatives.
      */
-    [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode(const zero_mode_context_type& context) const noexcept
     {
         if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
         {
@@ -665,9 +666,8 @@ class CartesianMultipoleKernel
      * Exterior permittivity stays fixed in both cases. Higher derivatives and
      * higher multipole ranks have identically zero boundary contributions.
      */
-    [[nodiscard]] result_type zero_mode_strain(const zero_mode_context_type& context,
-                                               std::size_t                   row,
-                                               std::size_t                   column) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
+        const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
         result_type result;

@@ -168,3 +168,44 @@ kernel satisfies ``SpatialDerivativeProvider<Kernel, 1>``, ``export_kernel``
 also advertises the generic spatial-derivative bundle operation. Callers can
 then pass the returned kernel to ``ew_kernel_spatial_derivative_bundle_create``
 without knowing its concrete type.
+
+Global reciprocal strain reduction
+----------------------------------
+
+``ew_reciprocal_strain_create`` prepares a global Fourier-space contraction for
+an ordinary field kernel. ``ew_reciprocal_strain_workspace_create`` allocates its
+reusable reduction scratch. After a PME reciprocal evaluation, call
+``ew_reciprocal_strain_evaluate`` with the source plan/workspace and target
+plan/workspace. It overwrites a contiguous nine-scalar ``(3,3)`` tensor without
+inverse FFTs or particle strain interpolation.
+
+When target coefficients differ from sources, use
+``ew_plan_assign_source_spectrum`` on a compatible target plan and independent
+workspace. This performs only assignment and the forward FFT. The target plan's
+source shape must match the ordinary kernel's result shape. The same workspace
+can supply both spectra when those coefficients coincide. Both plans must use
+the preparation's cell, grid and spline order; scalar precision and execution
+placement must also match. Cell updates invalidate retained spectra.
+
+The result is ``R[a,b] = sum_p,c weights[c] * target[p,c] *
+d(field[p,c])/d(epsilon[a,b])``, with fixed fractional particle positions and
+fixed Cartesian source/target components. ``weights`` is optional host metadata
+with the kernel's result shape; NULL means unit weights. Include packed target
+multiplicities and energy coefficients exactly once. Source multiplicities
+remain part of the kernel. No half factor, minus sign, or transpose is applied.
+For ``U = 0.5 * sum(target * field)`` and
+``W[i,j] = -dU/d(epsilon[j,i])``, the reciprocal contribution is ``-0.5 * R.T``.
+Real-space, self, boundary and application-specific deformation terms remain
+the caller's responsibility. The existing local strain-field API is unchanged.
+
+CUDA calls enqueue work on the executor stream. Keep all buffers and handles
+alive until completion, and order spectrum production before consumption when
+using different streams. Preparation weights are copied from host memory;
+reduction output resides in executor memory. Recreate the reduction when its
+cell, kernel, cutoff, or mesh changes.
+
+The extension descriptor now includes an optional ``reciprocal_strain`` factory.
+``export_kernel`` provides it for kernels satisfying ``StrainKernel``. Custom
+exporters can leave it NULL, in which case creation returns ``EW_UNSUPPORTED``.
+This changes the extension descriptor layout: **ABI version 6 requires rebuilding
+C/Python extensions and clients against the matching headers and library**.

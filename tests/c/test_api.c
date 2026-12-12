@@ -156,6 +156,52 @@ static void check_packed_result_shapes(void)
     }
 }
 
+static void reciprocal_reduction(void)
+{
+    ew_executor* e = NULL;
+    OK(ew_executor_create(EW_OPENMP, 2, -1, NULL, &e));
+    ew_kernel *               kernel = NULL, *strain = NULL;
+    ew_coulomb_kernel_options ko = {
+        EW_ABI_VERSION, sizeof(ko), .8, EW_FLOAT64, EW_OPENMP, EW_KERNEL_DEFAULT};
+    OK(ew_coulomb_create(&ko, &kernel));
+    ko.flags = EW_KERNEL_STRAIN;
+    OK(ew_coulomb_create(&ko, &strain));
+    ew_cell         cell    = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
+    ew_plan_options options = {EW_ABI_VERSION, EW_FLOAT64, EW_PME, 2, 2.5, {12, 12, 12}, 6, 1};
+    ew_plan*        plan    = NULL;
+    ew_workspace*   work    = NULL;
+    OK(ew_plan_create(&cell, &options, &strain, 1, e, &plan));
+    OK(ew_workspace_create(plan, e, &work));
+    ew_reciprocal_strain*           reduction = NULL;
+    ew_reciprocal_strain_workspace* scratch   = NULL;
+    OK(ew_reciprocal_strain_create(&cell, &options, kernel, NULL, e, &reduction));
+    OK(ew_reciprocal_strain_workspace_create(reduction, e, &scratch));
+    double          positions[6] = {.2, .3, .4, 1.2, 1.3, 1.4};
+    double          charges[2]   = {1, -1}, fields[18], result[9];
+    const size_t    ps[2] = {2, 3}, ss[1] = {2}, fs[3] = {2, 3, 3}, rs[2] = {3, 3};
+    const ptrdiff_t pt[2] = {24, 8}, st[1] = {8}, ft[3] = {72, 24, 8}, rt[2] = {24, 8};
+    ew_tensor_view  p     = {positions, EW_FLOAT64, 2, ps, pt, EW_HOST_MEMORY, -1};
+    ew_tensor_view  s     = {charges, EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1};
+    ew_output       field = {{fields, EW_FLOAT64, 3, fs, ft, EW_HOST_MEMORY, -1}, NULL};
+    ew_tensor_view  out   = {result, EW_FLOAT64, 2, rs, rt, EW_HOST_MEMORY, -1};
+    CHECK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e) ==
+          EW_INVALID_ARGUMENT);
+    OK(ew_evaluate(plan, EW_RECIPROCAL_SPACE, &p, &s, &field, 1, NULL, work, e, EW_OVERWRITE));
+    OK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e));
+    for (size_t i = 0; i < 9; ++i) CHECK(fabs(result[i] - (fields[i] - fields[9 + i])) < 2e-13);
+    OK(ew_plan_assign_source_spectrum(plan, &p, &s, work, e));
+    OK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e));
+    for (size_t i = 0; i < 9; ++i) CHECK(fabs(result[i] - (fields[i] - fields[9 + i])) < 2e-13);
+    /* The reduction retains its kernel; scratch can outlive the preparation. */
+    ew_kernel_destroy(kernel);
+    ew_reciprocal_strain_destroy(reduction);
+    ew_reciprocal_strain_workspace_destroy(scratch);
+    ew_workspace_destroy(work);
+    ew_plan_destroy(plan);
+    ew_kernel_destroy(strain);
+    ew_executor_destroy(e);
+}
+
 int main(void)
 {
     CHECK(ew_abi_version() == EW_ABI_VERSION);
@@ -281,6 +327,9 @@ int main(void)
     else
         CHECK(info.source_rank == 1 && info.source_shape[0] == 2 * compressed_order + 1);
     ew_kernel_destroy(compressed);
+#ifdef LIBEWALD_HAS_FFTW
+    reciprocal_reduction();
+#endif
     puts("C API stages, strides, ownership and validation passed");
     return 0;
 }
