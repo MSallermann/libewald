@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <limits>
 #include <type_traits>
 
 namespace libewald::multipole
@@ -210,12 +211,25 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t symmetric_multiplicity(std::size_t pa
     return result;
 }
 
+// The exponent range bounds the number of halving steps needed by Newton's
+// method with the initial estimate below, including subnormal values. Ordinary
+// inputs converge much earlier, so this is a safety bound rather than the
+// expected iteration count.
+inline constexpr unsigned constexpr_sqrt_max_iterations =
+    static_cast<unsigned>(std::numeric_limits<double>::max_exponent);
+
 LIBEWALD_HOST_DEVICE constexpr double constexpr_sqrt(double value) noexcept
 {
+    if (!(value >= 0.0)) return std::numeric_limits<double>::quiet_NaN();
     if (value == 0.0) return 0.0;
+    if (value == std::numeric_limits<double>::infinity()) return value;
     double estimate = value > 1.0 ? value : 1.0;
-    for (unsigned iteration = 0; iteration != 32; ++iteration)
-        estimate = 0.5 * (estimate + value / estimate);
+    for (unsigned iteration = 0; iteration != constexpr_sqrt_max_iterations; ++iteration)
+    {
+        const double next = 0.5 * (estimate + value / estimate);
+        if (next == estimate) return next;
+        estimate = next;
+    }
     return estimate;
 }
 
