@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstddef>
+#include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <libewald/execution/host.hpp>
 #include <numbers>
@@ -201,9 +203,9 @@ TEST_CASE("Separable B-spline gathers preserve assignment adjointness", "[mesh_i
 {
     const auto cell = unit_cell();
     // An axis shorter than the stencil exercises repeated periodic indices.
-    const libewald::GridShape                   shape{5, 9, 11};
-    const libewald::BSplineMeshInterpolation<8> interpolation;
-    libewald::TensorField<double, 3>            positions(2), sources(2), result(2);
+    const libewald::GridShape                     shape{5, 9, 11};
+    const libewald::DynamicBSplineInterpolation<> interpolation(GENERATE(1, 2, 3, 4, 5, 6, 7, 8));
+    libewald::TensorField<double, 3>              positions(2), sources(2), result(2);
     positions(0, 0) = -0.02;
     positions(0, 1) = 0.41;
     positions(0, 2) = 1.07;

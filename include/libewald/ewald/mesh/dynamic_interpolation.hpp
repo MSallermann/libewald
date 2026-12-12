@@ -22,6 +22,42 @@ struct DynamicBSplineInterpolation
     /// @brief Return the selected spline order (degree plus one).
     [[nodiscard]] std::size_t order() const noexcept { return order_; }
 
+    /// @brief Identify the exact policy for optimized CPU gather dispatch.
+    using dispatched_interpolation = DynamicBSplineInterpolation;
+
+    /// @brief Apply a visitor to the selected fixed-order interpolation policy.
+    template <class Visitor>
+    void visit(Visitor visitor) const
+    {
+        switch (order_)
+        {
+            case 1:
+                visitor(BSplineMeshInterpolation<1, Real>{});
+                break;
+            case 2:
+                visitor(BSplineMeshInterpolation<2, Real>{});
+                break;
+            case 3:
+                visitor(BSplineMeshInterpolation<3, Real>{});
+                break;
+            case 4:
+                visitor(BSplineMeshInterpolation<4, Real>{});
+                break;
+            case 5:
+                visitor(BSplineMeshInterpolation<5, Real>{});
+                break;
+            case 6:
+                visitor(BSplineMeshInterpolation<6, Real>{});
+                break;
+            case 7:
+                visitor(BSplineMeshInterpolation<7, Real>{});
+                break;
+            case 8:
+                visitor(BSplineMeshInterpolation<8, Real>{});
+                break;
+        }
+    }
+
     /// @brief Visit periodic stencil points with their interpolation weights.
     template <class Position, class Visitor>
     LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,

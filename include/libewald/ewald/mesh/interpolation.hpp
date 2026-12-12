@@ -508,6 +508,18 @@ LIBEWALD_HOST_DEVICE void gather_particle(
     using Real = typename Interpolation::scalar_type;
     Tensor<Real, Result::size> value;
 #ifndef __CUDA_ARCH__
+    // Dispatch only the gather, preserving fixed-size separable loops without
+    // instantiating an entire PME plan for each runtime spline order.
+    if constexpr (requires {
+                      requires std::same_as<Interpolation,
+                                            typename Interpolation::dispatched_interpolation>;
+                  })
+    {
+        interpolation.visit(
+            [&](const auto& fixed)
+            { gather_particle<Add>(fixed, cell, shape, points, position, mesh, result); });
+        return;
+    }
     // Tensor-product interpolation factors the weight multiplications and
     // visits each component grid along its contiguous z axis. The GPU retains
     // the point-major path below to avoid large per-thread stencil captures.
