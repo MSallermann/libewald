@@ -2,7 +2,20 @@
 
 /**
  * @file ewald/strain.hpp
- * @brief Adapt analytical cell-deformation derivatives to ordinary Ewald plans.
+ * @brief Evaluate how a field changes when the periodic cell is deformed.
+ *
+ * A deformation moves the cell vectors and particle positions together:
+ * @f$ A'=(I+\epsilon)A @f$ and @f$ r_i'=(I+\epsilon)r_i @f$.
+ * Here A has the cell vectors as columns. Fractional particle positions,
+ * Cartesian source components, and kernel parameters stay fixed. For example,
+ * epsilon_xy shifts the x coordinate by epsilon_xy times the y coordinate.
+ *
+ * StrainDerivativeKernel collects the nine derivatives of a kernel's field
+ * with respect to epsilon. It uses analytic formulas supplied by the kernel;
+ * it does not perturb the cell numerically or derive those formulas itself.
+ * The result is a field response, not an energy derivative or a virial. The
+ * application must supply its energy contraction and any response of moments
+ * or other quantities that are not held fixed in its physical deformation.
  */
 
 #include <array>
@@ -16,7 +29,8 @@
 namespace libewald
 {
 /**
- * @brief Kernel providing all four analytical cell-deformation contributions.
+ * @brief Check that a kernel supplies every contribution to a cell derivative.
+ * @tparam Kernel Base Ewald kernel whose field is to be differentiated.
  *
  * Derivatives are with respect to epsilon_ab in A' = (I + epsilon) A, at
  * fixed fractional particle positions, Cartesian sources, and kernel parameters.
@@ -24,6 +38,20 @@ namespace libewald
  * Reciprocal hooks include the derivative of 1/V, but leave the ordinary
  * outer 1/V factor to the evaluator. Zero-mode hooks differentiate both the
  * field and the cell-dependent global quantities in their context.
+ *
+ * Each hook takes zero-based Cartesian row a and column b (x=0, y=1, z=2):
+ * - real_space_strain(r, a, b) returns the operator response to epsilon_ab.
+ *   If cell dependence enters only through r, this is r_b times dK/dr_a.
+ * - reciprocal_space_strain(k, a, b) returns
+ *   @f$-\delta_{ab}K-k_a\partial K/\partial k_b@f$ when the only dependence
+ *   is through k and volume. The first term accounts for the change in 1/V.
+ * - self_strain(a, b) differentiates self() with its existing sign convention.
+ * - zero_mode_strain(context, a, b) returns the complete zero-mode field
+ *   response, already including its volume dependence and context response.
+ *
+ * The first three hooks return operators to contract with sources; the last
+ * returns field values. All hooks must be noexcept and return the exact types
+ * shown below. This concept checks those signatures, not the mathematics.
  */
 template <class Kernel>
 concept StrainKernel =
@@ -46,28 +74,58 @@ concept StrainKernel =
 
 namespace detail
 {
+/** @brief Describe a field tensor with two extra deformation axes.
+ * @tparam TensorType Base field tensor type.
+ * @tparam Axes All base axis indices, carried by the unnamed compile-time list.
+ *
+ * The described shape is (base extents..., 3, 3). The function has no body:
+ * decltype uses its return type without calling it. This preserves even a
+ * packed field's storage shape while adding separate deformation indices.
+ */
 template <class TensorType, std::size_t... Axes>
 auto strain_result(std::index_sequence<Axes...>)
     -> Tensor<typename TensorType::value_type, TensorType::extents[Axes]..., 3, 3>;
 
+/// Base field tensor type with trailing row/column axes for epsilon_ab.
 template <class TensorType>
 using strain_result_t =
     decltype(strain_result<TensorType>(std::make_index_sequence<TensorType::rank>{}));
 
-// Keep the base operator representation, including packed/custom operators.
-// Strain axes belong after the result axes, not after the source axes.
+/** @brief Store one base-format operator for each of the nine deformations.
+ * @tparam Operator The base kernel's operator type, including packed/custom types.
+ *
+ * components[3*a+b] represents the response to epsilon_ab. Keeping the operators
+ * separate lets the base kernel contract its source axes as usual. Only after
+ * contraction are deformation axes appended to the field result; they must not
+ * be mistaken for additional source indices.
+ */
 template <class Operator>
 struct StrainOperators
 {
-    std::array<Operator, 9> components;
+    std::array<Operator, 9> components;  ///< Row-major order: xx, xy, xz, yx, ..., zz.
 };
 
+/** @brief Select storage for nine Fourier-operator responses.
+ * @tparam Operator Base reciprocal operator type.
+ *
+ * An ordinary real operator uses one StrainOperators collection. The split
+ * complex specialization stores the real and imaginary collections separately
+ * so the evaluator can keep using its normal complex-operator handling.
+ */
 template <class Operator>
 struct StrainReciprocalOperator
 {
     using type = StrainOperators<Operator>;
 };
 
+/** @brief Preserve which complex parts exist when adding deformation axes.
+ * @tparam Operator Type of one real-valued Fourier operator component.
+ * @tparam Real Whether the base operator has a real part.
+ * @tparam Imaginary Whether the base operator has an imaginary part.
+ *
+ * Missing parts remain absent; this wrapper does not create nine full complex
+ * operators when the base kernel needs only one of the two parts.
+ */
 template <class Operator, bool Real, bool Imaginary>
 struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
 {
@@ -82,6 +140,16 @@ struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
  * If the base field has shape (d0, ...), the result has shape (d0, ..., 3, 3).
  * A packed symmetric field retains its packed axis: shape (components, 3, 3).
  * Deformation axes remain independent of the symmetric field indices.
+ * For a vector field, result(c, a, b) means dF_c/d epsilon_ab. With scalar
+ * potential energy U = (1/2) sum_p q_p phi_p and fixed charges, the convention
+ * W_ab = -dU/d epsilon_ba gives
+ * @f$ W_{ab}=-\tfrac12\sum_p q_p D_p(b,a) @f$.
+ * Other energy couplings require their own signs, factors, and chain rules.
+ * In particular, this adapter supplies no minus sign or pair-counting factor.
+ *
+ * All nine deformation entries are retained, even for symmetric fields. A
+ * symmetric strain response can be formed by symmetrizing the last two axes;
+ * the adapter does not assume that antisymmetric responses vanish.
  * Sources and zero-mode context retain their base types. The adapter owns a
  * copy of the kernel and applies its contraction to each strain operator.
  *
@@ -121,13 +189,28 @@ class StrainDerivativeKernel
     /// @brief Base context, including any global data needed for its cell derivative.
     using zero_mode_context_type = typename Kernel::zero_mode_context_type;
 
-    /// @brief Own a copy of the kernel whose analytical hooks define the response.
+    /** @brief Store the kernel whose analytic derivatives define the response.
+     * @param kernel Base kernel, including its current numerical parameters.
+     *        Passed by value and moved into the adapter.
+     */
     explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel)) {}
 
-    /// @brief Borrow the wrapped kernel for opt-in bilinear contractions.
+    /** @brief Inspect the stored base kernel without copying it.
+     * @return Const reference valid for the lifetime of this adapter. Evaluators
+     *         can also use it to access specialized global contractions.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE const Kernel& kernel() const noexcept { return kernel_; }
 
-    /// @brief Evaluate r_b dK/dr_a, plus any explicit cell dependence supplied by the kernel.
+    /** @brief Build the nine real-space operator derivatives for one pair image.
+     * @param r Source-to-target displacement including the periodic translation,
+     *        subject to the base kernel's valid-displacement requirements.
+     * @return Operators indexed by components[3*a+b] for epsilon_ab. No source
+     *         has been contracted and no other pairs have been summed.
+     *
+     * Moving the cell and positions changes r_a by epsilon_ab*r_b, which gives
+     * r_b*dK/dr_a. Each base hook supplies that derivative and any additional
+     * explicit cell dependence; this method only collects the nine responses.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& r) const noexcept
     {
@@ -138,7 +221,17 @@ class StrainDerivativeKernel
         return result;
     }
 
-    /// @brief Evaluate -delta_ab K - k_a dK/dk_b, including any explicit cell response.
+    /** @brief Build the nine reciprocal operator derivatives for one mode.
+     * @param k Nonzero Cartesian reciprocal vector of the current cell.
+     * @return Operator responses with the base real/imaginary representation
+     *         retained. The usual evaluator still supplies the outer 1/V factor.
+     *
+     * Under deformation, k becomes (I+epsilon)^(-T)*k. Differentiating both k
+     * and 1/V gives -delta_ab*K-k_a*dK/dk_b inside that factor. The base hook
+     * supplies this expression and any explicit response of its operator.
+     * This method neither runs FFTs nor contracts sources. The zero mode must
+     * be obtained separately through zero_mode(), not by passing k=0 here.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
     reciprocal_space(const coordinate_type& k) const noexcept
     {
@@ -162,7 +255,14 @@ class StrainDerivativeKernel
         return result;
     }
 
-    /// @brief Derivative of the self operator; the evaluator subtracts this contribution.
+    /** @brief Collect derivatives of the base kernel's self operator.
+     * @return Nine operators in components[3*a+b] order, to contract with the
+     *         corresponding particle's source. The evaluator handles the self
+     *         correction using the same convention as for the base kernel.
+     *
+     * The derivative is often zero at fixed kernel parameters, but the wrapper
+     * calls each hook rather than assuming this for all kernels.
+     */
     [[nodiscard]] self_operator_type self() const noexcept
     {
         self_operator_type result;
@@ -172,7 +272,17 @@ class StrainDerivativeKernel
         return result;
     }
 
-    /// @brief Derivative of the full zero-mode field, including context variation.
+    /** @brief Evaluate the complete zero-mode field response to deformation.
+     * @param context Current global quantities required by the base kernel,
+     *        such as volume and total dipole. The base hook must account for
+     *        how these quantities vary under the stated deformation.
+     * @return Field responses with trailing axes (a, b). These are ready to
+     *         accumulate, unlike the operators returned by the other methods.
+     *
+     * This method does not perturb or update the context. For example, a dipole
+     * moment carried by particle positions changes when those positions move;
+     * the kernel's zero_mode_strain() must include that change analytically.
+     */
     [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
     {
         result_type result;
@@ -188,7 +298,19 @@ class StrainDerivativeKernel
         return result;
     }
 
-    /// @brief Apply each operator using the wrapped kernel's contraction customization.
+    /** @brief Apply each deformation operator to a source and collect the fields.
+     * @tparam Operator Type of one base operator, not the nine-operator wrapper.
+     * @tparam Source Tensor or compatible view accepted by the base contraction.
+     * @param op Nine real-space or self operators, or one real-valued part of
+     *        the reciprocal response. Complex parts are handled by the evaluator.
+     * @param source Source values in the base kernel's shape and representation.
+     * @return Field response with deformation axes last; the flat index is
+     *         field_component*9 + 3*a+b for the epsilon_ab derivative.
+     *
+     * Delegating each contraction to the base kernel preserves its source
+     * multiplicities and custom operator representation. No target-energy
+     * contraction, virial sign, or global reduction is performed here.
+     */
     template <class Operator, class Source>
         requires detail::KernelOperatorContractible<Kernel, Operator, Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type

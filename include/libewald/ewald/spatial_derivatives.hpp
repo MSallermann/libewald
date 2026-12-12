@@ -44,28 +44,46 @@ namespace libewald
 {
 namespace detail::spatial_derivative
 {
-/// @brief Small recursive aggregate usable in host and device numerical tasks.
+/** @brief Store operators of different types in their derivative-order sequence.
+ * @tparam Values Types of the stored operators, one type per entry.
+ *
+ * Different derivative orders can produce different operator types, so an
+ * ordinary array cannot hold them. This small tuple-like container provides
+ * storage and access usable by both CPU and GPU code. Each node owns one
+ * value and the remaining nodes; it does not hold references to its inputs.
+ */
 template <class... Values>
 struct ValuePack;
 
+/// Empty end of the operator list; also represents a pack with no entries.
 template <>
 struct ValuePack<>
 {
 };
 
+/// One owned operator followed by the remaining operators in the list.
 template <class Head, class... Tail>
 struct ValuePack<Head, Tail...>
 {
-    Head               head;
-    ValuePack<Tail...> tail;
+    Head               head;  ///< Operator at this position in the list.
+    ValuePack<Tail...> tail;  ///< Remaining operators, in their original order.
 };
 
+/** @brief Finish constructing a pack when no input values remain.
+ * @return Empty pack used as the last node of the recursive construction.
+ */
 template <class... Values>
 LIBEWALD_HOST_DEVICE ValuePack<> make_value_pack() noexcept
 {
     return {};
 }
 
+/** @brief Collect operators into an owning pack, preserving their order.
+ * @param head First operator to store.
+ * @param tail Remaining operators, possibly of different types.
+ * @return Pack containing copies of lvalues and moved values from rvalues.
+ *         Reference and const qualifiers are removed from the stored types.
+ */
 template <class Head, class... Tail>
 LIBEWALD_HOST_DEVICE auto make_value_pack(Head&& head, Tail&&... tail) noexcept
     -> ValuePack<std::remove_cvref_t<Head>, std::remove_cvref_t<Tail>...>
@@ -73,6 +91,13 @@ LIBEWALD_HOST_DEVICE auto make_value_pack(Head&& head, Tail&&... tail) noexcept
     return {std::forward<Head>(head), make_value_pack(std::forward<Tail>(tail)...)};
 }
 
+/** @brief Access one operator without copying the pack.
+ * @tparam Index Zero-based position, known at compile time.
+ * @param values Pack whose entry is requested.
+ * @return Mutable reference to the entry at Index.
+ * @pre Index is less than the number of entries. An out-of-range index fails
+ *      to compile because the empty end node has no matching get() overload.
+ */
 template <std::size_t Index, class Head, class... Tail>
 LIBEWALD_HOST_DEVICE decltype(auto) get(ValuePack<Head, Tail...>& values) noexcept
 {
@@ -82,6 +107,13 @@ LIBEWALD_HOST_DEVICE decltype(auto) get(ValuePack<Head, Tail...>& values) noexce
         return get<Index - 1>(values.tail);
 }
 
+/** @brief Access one operator without copying the pack.
+ * @tparam Index Zero-based position, known at compile time.
+ * @param values Pack whose entry is requested.
+ * @return Const reference to the entry at Index.
+ * @pre Index is less than the number of entries. An out-of-range index fails
+ *      to compile because the empty end node has no matching get() overload.
+ */
 template <std::size_t Index, class Head, class... Tail>
 LIBEWALD_HOST_DEVICE decltype(auto) get(const ValuePack<Head, Tail...>& values) noexcept
 {
@@ -91,11 +123,22 @@ LIBEWALD_HOST_DEVICE decltype(auto) get(const ValuePack<Head, Tail...>& values) 
         return get<Index - 1>(values.tail);
 }
 
-/// Number of unordered Cartesian derivative components of one order.
+/** @brief Number of distinct derivatives of exactly Order in three dimensions.
+ * @tparam Order Number of spatial differentiations.
+ *
+ * Counts x/y/z combinations without counting permutations separately. Order
+ * two has six entries: xx, xy, xz, yy, yz, zz. Order zero has one: the field.
+ */
 template <std::size_t Order>
 inline constexpr std::size_t component_count = (Order + 1) * (Order + 2) / 2;
 
-/// Number of derivative slots, including the unchanged field (order zero).
+/** @brief Count derivative slots from order zero through MaxOrder inclusive.
+ * @tparam MaxOrder Highest additional derivative order to include.
+ * @return Sum of component_count for those orders: for MaxOrder=2, 1+3+6=10.
+ *
+ * A channel is a derivative slot, not a Cartesian field component. For an
+ * ordinary vector result, each of its three components has this many slots.
+ */
 template <std::size_t MaxOrder>
 consteval std::size_t channel_count() noexcept
 {
@@ -104,9 +147,15 @@ consteval std::size_t channel_count() noexcept
     return result;
 }
 
+/// Compile-time value of channel_count(), used when declaring tensor shapes.
 template <std::size_t MaxOrder>
 inline constexpr std::size_t total_channel_count = channel_count<MaxOrder>();
 
+/** @brief Find where one derivative order starts on the derivative-slot axis.
+ * @tparam Order Additional derivative order whose first slot is requested.
+ * @return Number of slots in lower orders: 0 for the field, 1 for first
+ *         derivatives, and 4 for second derivatives.
+ */
 template <std::size_t Order>
 consteval std::size_t channel_offset() noexcept
 {
@@ -115,15 +164,27 @@ consteval std::size_t channel_offset() noexcept
     return result;
 }
 
-/// Counts of x, y, and z in a symmetric Cartesian multi-index.
+/** @brief Count x, y, and z indices without recording their permutations.
+ * For example, {2, 1, 0} represents xxy, xyx, and yxx with the same counts.
+ * Used internally for both derivative indices and symmetric field indices.
+ */
 struct MultiIndex
 {
-    std::size_t x;
-    std::size_t y;
-    std::size_t z;
+    std::size_t x;  ///< Number of x indices.
+    std::size_t y;  ///< Number of y indices.
+    std::size_t z;  ///< Number of z indices.
 };
 
-/** @brief Return the local lexicographic component for one symmetric order. */
+/** @brief Decode a position within one derivative order into axis counts.
+ * @param order Total number of indices (x + y + z).
+ * @param local Zero-based position within this order, not within the whole bundle.
+ * @return Axis counts; for order=2, local=1 gives {1, 1, 0}, meaning xy.
+ * @pre local is less than (order+1)*(order+2)/2. An invalid position falls
+ *      through to {0, 0, 0}; that is not a distinguishable error indicator.
+ *
+ * Entries have decreasing x counts, then decreasing y counts: at order two,
+ * xx, xy, xz, yy, yz, zz. This defines the packing used throughout this file.
+ */
 LIBEWALD_HOST_DEVICE constexpr MultiIndex component_index(std::size_t order,
                                                           std::size_t local) noexcept
 {
@@ -139,7 +200,13 @@ LIBEWALD_HOST_DEVICE constexpr MultiIndex component_index(std::size_t order,
     return {};
 }
 
-/** @brief Decode the flattened bundle channel into its derivative multi-index. */
+/** @brief Decode a derivative slot spanning all included orders.
+ * @tparam MaxOrder Highest derivative order represented by the slots.
+ * @param channel Zero-based slot in [F, x, y, z, xx, xy, ...].
+ * @return Counts of derivatives along each axis; slot 5 is {1, 1, 0}.
+ * @pre channel is less than total_channel_count<MaxOrder>. Invalid inputs
+ *      return {0, 0, 0}, which also identifies the valid field slot.
+ */
 template <std::size_t MaxOrder>
 LIBEWALD_HOST_DEVICE constexpr MultiIndex channel_index(std::size_t channel) noexcept
 {
@@ -152,6 +219,13 @@ LIBEWALD_HOST_DEVICE constexpr MultiIndex channel_index(std::size_t channel) noe
     return {};
 }
 
+/** @brief Find the number of derivatives represented by a slot.
+ * @tparam MaxOrder Highest derivative order represented by the slots.
+ * @param channel Zero-based derivative slot, including the field at slot zero.
+ * @return Derivative order, for example 2 for the xy slot.
+ * @pre channel is less than total_channel_count<MaxOrder>. This internal helper
+ *      returns zero on invalid input; the public layout checks bounds separately.
+ */
 template <std::size_t MaxOrder>
 LIBEWALD_HOST_DEVICE constexpr std::size_t channel_order(std::size_t channel) noexcept
 {
@@ -164,6 +238,11 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t channel_order(std::size_t channel) no
     return 0;
 }
 
+/** @brief Count entries in Order full Cartesian axes, each of length three.
+ * @tparam Order Number of axes; zero gives one entry.
+ * @return 3 raised to Order. Used to step past all derivative entries of one
+ *         base field component before redundant permutations are removed.
+ */
 template <std::size_t Order>
 LIBEWALD_HOST_DEVICE constexpr std::size_t power_of_three() noexcept
 {
@@ -172,7 +251,14 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t power_of_three() noexcept
     return result;
 }
 
-/** @brief Linear index of x...xy...y z...z in a rank-Order Cartesian tensor. */
+/** @brief Locate one representative entry in a full Cartesian tensor.
+ * @param index Counts of x, y, and z indices; their sum is the tensor rank.
+ * @return Row-major flat index of the ordered tuple x...x y...y z...z,
+ *         using axis labels x=0, y=1, z=2. For xy, the index is 1; for yz, 5.
+ *
+ * This selects one entry from equal permutations when packing derivatives.
+ * The result is a full-tensor index, not an index into symmetric packed storage.
+ */
 LIBEWALD_HOST_DEVICE constexpr std::size_t ordered_component_index(MultiIndex index) noexcept
 {
     std::size_t result = 0;
@@ -182,23 +268,43 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t ordered_component_index(MultiIndex in
     return result;
 }
 
+/** @brief Describe the tensor type obtained by adding a derivative-slot axis.
+ * @tparam BaseResult Tensor type for the base field.
+ * @tparam Channels Length of the new final axis.
+ * @tparam Axes All base axis indices, from zero through BaseResult::rank-1.
+ *
+ * The unnamed argument supplies those axis indices at compile time. This
+ * function is declared only: decltype reads its return type without calling
+ * it. For a base shape (3) and Channels=10, the described shape is (3, 10).
+ */
 template <class BaseResult, std::size_t Channels, std::size_t... Axes>
 auto append_channel_axis(std::index_sequence<Axes...>)
     -> Tensor<typename BaseResult::value_type, BaseResult::extents[Axes]..., Channels>;
 
+/// BaseResult tensor shape with a final axis of Channels derivative slots.
 template <class BaseResult, std::size_t Channels>
 using appended_result_t = decltype(append_channel_axis<BaseResult, Channels>(
     std::make_index_sequence<BaseResult::rank>{}));
 
+/** @brief Select the kernel type that supplies Order additional derivatives.
+ * @tparam Kernel Base kernel, used unchanged for order zero.
+ * @tparam Order Number of additional derivatives.
+ *
+ * The last template parameter enables the positive-order specialization only
+ * when the kernel declares the requested derivative type. The primary template
+ * has no definition: unsupported requests do not produce a usable type.
+ */
 template <class Kernel, std::size_t Order, class = void>
 struct derivative_kernel_selector;
 
+/// Order zero means the original kernel, with no derivative factory needed.
 template <class Kernel>
 struct derivative_kernel_selector<Kernel, 0>
 {
     using type = Kernel;
 };
 
+/// Use the additional derivative kernel type advertised by the base kernel.
 template <class Kernel, std::size_t Order>
 struct derivative_kernel_selector<
     Kernel,
@@ -208,9 +314,18 @@ struct derivative_kernel_selector<
     using type = typename Kernel::template spatial_derivative_kernel<Order>;
 };
 
+/// Selected kernel type for Order additional derivatives of Kernel.
 template <class Kernel, std::size_t Order>
 using derivative_kernel_t = typename derivative_kernel_selector<Kernel, Order>::type;
 
+/** @brief Check that a kernel advertises and can construct a derivative kernel.
+ * @tparam Kernel Kernel being checked.
+ * @tparam Order Additional derivative order; zero needs no factory.
+ *
+ * For positive orders the factory must be noexcept and return the advertised
+ * type exactly. This checks availability only; valid_derivative() also checks
+ * the source and result types required to combine orders in a bundle.
+ */
 template <class Kernel, std::size_t Order>
 concept DerivativeProvider = (Order == 0) || requires(const Kernel& kernel) {
     typename Kernel::template spatial_derivative_kernel<Order>;
@@ -219,6 +334,17 @@ concept DerivativeProvider = (Order == 0) || requires(const Kernel& kernel) {
     } noexcept -> std::same_as<derivative_kernel_t<Kernel, Order>>;
 };
 
+/** @brief Check the unpacked shape of an ordinary derivative result.
+ * @tparam Base Base field tensor type, not a kernel type.
+ * @tparam Derivative Tensor type produced by its derivative kernel.
+ * @tparam Order Number of additional spatial derivatives.
+ * @return Whether Derivative preserves the base axes and appends Order axes
+ *         of length three, with the expected total size.
+ *
+ * For a vector and Order=2, the expected shape is (3, 3, 3). The bundle later
+ * selects the distinct derivatives to give (3, 6) for this order's block.
+ * Fully symmetric packed results are checked separately in valid_derivative().
+ */
 template <class Base, class Derivative, std::size_t Order>
 consteval bool derivative_result_layout() noexcept
 {
@@ -234,7 +360,12 @@ consteval bool derivative_result_layout() noexcept
     }
 }
 
-/// Zero selects the ordinary appended-axis layout; multipole fields have positive rank.
+/** @brief Read the kernel's declaration of symmetry across all result indices.
+ * A positive value is the base field rank and selects fully symmetric packing.
+ * Zero, including when the declaration is absent, selects the ordinary layout
+ * with a separate derivative axis. This trait trusts the kernel's declaration;
+ * it does not establish symmetry from the numerical values.
+ */
 template <class Kernel>
 inline constexpr std::size_t symmetric_rank = []
 {
@@ -244,6 +375,14 @@ inline constexpr std::size_t symmetric_rank = []
         return std::size_t{0};
 }();
 
+/** @brief Find the start of one order in a fully symmetric bundle result.
+ * @tparam BaseRank Rank of the base field tensor.
+ * @tparam Order Number of additional derivatives in the requested block.
+ * @return Total packed size of ranks BaseRank through BaseRank+Order-1.
+ *         For BaseRank=1, orders 0, 1, 2 start at offsets 0, 3, 9.
+ *
+ * Passing one beyond the last derivative order gives the entire bundle size.
+ */
 template <std::size_t BaseRank, std::size_t Order>
 consteval std::size_t symmetric_offset() noexcept
 {
@@ -254,6 +393,11 @@ consteval std::size_t symmetric_offset() noexcept
     return offset;
 }
 
+/** @brief Choose storage for a field and derivatives through MaxOrder.
+ * Ordinary kernels keep the base shape and append derivative slots. Kernels
+ * declaring a positive symmetric_rank use one flat axis containing successive
+ * packed field ranks. The source representation does not affect this choice.
+ */
 template <class Kernel, std::size_t MaxOrder>
 using bundle_result_t = std::conditional_t<
     symmetric_rank<Kernel> == 0,
@@ -261,6 +405,15 @@ using bundle_result_t = std::conditional_t<
     Tensor<typename Kernel::result_type::value_type,
            symmetric_offset<symmetric_rank<Kernel>, MaxOrder + 1>()>>;
 
+/** @brief Check whether one derivative order fits the bundle's conventions.
+ * @tparam Kernel Base kernel whose source, coordinates, and context are retained.
+ * @tparam Order Additional derivative order to check.
+ * @return Whether the derivative is an Ewald kernel with matching input types
+ *         and the required ordinary or fully symmetric result layout.
+ *
+ * This is a type/layout check, not a test of the derivative's mathematical
+ * correctness. It is used by the public SpatialDerivativeProvider constraint.
+ */
 template <class Kernel, std::size_t Order>
 consteval bool valid_derivative() noexcept
 {
@@ -288,20 +441,59 @@ consteval bool valid_derivative() noexcept
     }
 }
 
+/** @brief Require compatible derivative kernels for every listed order.
+ * @tparam Kernel Base kernel being checked.
+ * @tparam Orders Additional derivative orders carried by the unnamed argument.
+ * @return True only if valid_derivative() succeeds for every order.
+ *
+ * The compile-time list lets the bundle check all requested orders together.
+ */
 template <class Kernel, std::size_t... Orders>
 consteval bool valid_derivative_sequence(std::index_sequence<Orders...>) noexcept
 {
     return (valid_derivative<Kernel, Orders>() && ...);
 }
 
+/** @brief Describe the pack of real-space operator types for the listed orders.
+ * @tparam Kernel Base kernel providing the additional derivative kernels.
+ * @tparam Orders Derivative orders, supplied by the unnamed compile-time list.
+ *
+ * Declaration only: decltype obtains the pack type without calling a function
+ * or constructing operators. The pack preserves the supplied order sequence.
+ */
 template <class Kernel, std::size_t... Orders>
 auto real_operator_pack_type(std::index_sequence<Orders...>)
     -> ValuePack<typename derivative_kernel_t<Kernel, Orders>::real_space_operator_type...>;
 
+/** @brief Describe the pack of self operator types for the listed orders.
+ * @tparam Kernel Base kernel providing the additional derivative kernels.
+ * @tparam Orders Derivative orders, supplied by the unnamed compile-time list.
+ *
+ * Declaration only: decltype obtains the pack type without calling a function
+ * or constructing operators. The pack preserves the supplied order sequence.
+ */
 template <class Kernel, std::size_t... Orders>
 auto self_operator_pack_type(std::index_sequence<Orders...>)
     -> ValuePack<typename derivative_kernel_t<Kernel, Orders>::self_operator_type...>;
 
+/** @brief Write one order's field values into their bundle result positions.
+ * @tparam Result Destination tensor type for the complete bundle.
+ * @tparam MaxOrder Highest additional derivative order in that bundle.
+ * @tparam Order Additional derivative order supplied by value.
+ * @tparam BaseRank Positive base field rank for fully symmetric packing;
+ *         zero selects a separate derivative-slot axis.
+ * @param packed Destination result. Only entries for Order are written.
+ * @param value Result of the corresponding derivative kernel's contraction,
+ *        or its zero-mode result, in that kernel's native tensor layout.
+ * @pre Order is at most MaxOrder. Both tensors have the matching contiguous
+ *      layouts selected and checked for the bundle.
+ *
+ * Fully symmetric input is already packed and is copied into its rank block.
+ * Ordinary input has full trailing Cartesian derivative axes; select one
+ * representative of each equal permutation, e.g. xy rather than both xy and
+ * yx. No averaging or multiplicity factors are applied. Other orders in the
+ * destination are left untouched so successive calls can assemble the result.
+ */
 template <class Result, std::size_t MaxOrder, std::size_t Order, std::size_t BaseRank = 0>
 LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noexcept
 {
@@ -329,13 +521,32 @@ LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noe
     }
 }
 
+/** @brief Reuse a base Fourier operator with one real multiplier per derivative.
+ * @tparam BaseComponent Type of one real-valued part of the base operator.
+ * @tparam Real Scalar type for the multipliers.
+ * @tparam Channels Number of derivative slots, including the base field.
+ *
+ * One of these objects forms each part of the bundle's split complex operator.
+ * Contract operator_value with the source once, then multiply by the stored
+ * factors to obtain derivative values. reciprocal_space_impl() supplies the
+ * powers of wavevector components and the signs from powers of i; the factors
+ * themselves are real. This avoids storing a full base operator for every slot.
+ */
 template <class BaseComponent, class Real, std::size_t Channels>
 struct ReciprocalComponent
 {
-    BaseComponent              operator_value{};
-    std::array<Real, Channels> factors{};
+    BaseComponent              operator_value{};  ///< Base operator part to contract with a source.
+    std::array<Real, Channels> factors{};  ///< Signed wavevector products, one per derivative slot.
 };
 
+/** @brief Obtain the type of one real-valued part of a Fourier operator.
+ * @tparam Base Base kernel type.
+ * @tparam Split Whether its reciprocal operator stores real and imaginary parts
+ *         separately; normally inferred from that operator type.
+ *
+ * An ordinary operator is treated as entirely real and used directly. A split
+ * complex operator instead supplies its common real/imaginary component type.
+ */
 template <class Base,
           bool Split = SplitComplexOperatorType<typename Base::reciprocal_space_operator_type>>
 struct base_reciprocal_component
@@ -343,15 +554,19 @@ struct base_reciprocal_component
     using type = typename Base::reciprocal_space_operator_type;
 };
 
+/// Extract the shared component type from a split complex Fourier operator.
 template <class Base>
 struct base_reciprocal_component<Base, true>
 {
     using type = split_complex_operator_component_t<typename Base::reciprocal_space_operator_type>;
 };
 
+/// Real-valued component type selected by base_reciprocal_component.
 template <class Base>
 using base_reciprocal_component_t = typename base_reciprocal_component<Base>::type;
 
+/// Whether the base kernel declares a real Fourier part; ordinary operators
+/// are considered real. Used to omit contributions absent by construction.
 template <class Base>
 inline constexpr bool base_has_real_part = []
 {
@@ -361,6 +576,8 @@ inline constexpr bool base_has_real_part = []
         return true;
 }();
 
+/// Whether the base kernel declares an imaginary Fourier part; ordinary
+/// operators have none. This is a type property, not a test at a particular k.
 template <class Base>
 inline constexpr bool base_has_imaginary_part = []
 {
