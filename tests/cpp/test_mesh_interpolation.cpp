@@ -196,3 +196,50 @@ TEST_CASE("Cubic B-spline gather preserves a constant mesh", "[mesh_interpolatio
     REQUIRE(results(0) == Catch::Approx(3.25));
     REQUIRE(results(1) == Catch::Approx(3.25));
 }
+
+TEST_CASE("Separable B-spline gathers preserve assignment adjointness", "[mesh_interpolation]")
+{
+    const auto cell = unit_cell();
+    // An axis shorter than the stencil exercises repeated periodic indices.
+    const libewald::GridShape                   shape{5, 9, 11};
+    const libewald::BSplineMeshInterpolation<8> interpolation;
+    libewald::TensorField<double, 3>            positions(2), sources(2), result(2);
+    positions(0, 0) = -0.02;
+    positions(0, 1) = 0.41;
+    positions(0, 2) = 1.07;
+    positions(1, 0) = 0.37;
+    positions(1, 1) = 0.81;
+    positions(1, 2) = 0.53;
+    TestMeshBuffer mesh(3 * shape.point_count()), assigned(mesh.size());
+    for (std::size_t p = 0; p < mesh.size(); ++p) mesh.real(p) = std::sin(0.13 * p);
+    for (std::size_t p = 0; p < 2; ++p)
+        for (std::size_t c = 0; c < 3; ++c) sources(p, c) = 0.2 + 0.1 * p - 0.03 * c;
+    libewald::gather_from_mesh(
+        interpolation, cell, shape, positions, mesh, result, libewald::SerialExecutor{});
+    libewald::scatter_to_mesh(interpolation, cell, shape, positions, sources, assigned);
+    double particle_dot{}, mesh_dot{};
+    for (std::size_t p = 0; p < 2; ++p)
+    {
+        libewald::Tensor<double, 3> reference{};
+        interpolation.for_each_point(
+            cell,
+            shape,
+            positions[p],
+            [&](std::size_t point, double weight)
+            {
+                for (std::size_t c = 0; c < 3; ++c)
+                    reference(c) += weight * mesh.real(c * shape.point_count() + point);
+            });
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            REQUIRE(result(p, c) == Catch::Approx(reference(c)).epsilon(0).margin(2.e-14));
+            particle_dot += sources(p, c) * result(p, c);
+        }
+        libewald::detail::gather_particle<true>(
+            interpolation, cell, shape, shape.point_count(), positions[p], mesh, result[p]);
+        for (std::size_t c = 0; c < 3; ++c)
+            REQUIRE(result(p, c) == Catch::Approx(2 * reference(c)).epsilon(0).margin(4.e-14));
+    }
+    for (std::size_t p = 0; p < mesh.size(); ++p) mesh_dot += assigned.real(p) * mesh.real(p);
+    REQUIRE(particle_dot == Catch::Approx(mesh_dot).epsilon(0).margin(2.e-14));
+}

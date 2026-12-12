@@ -6,6 +6,7 @@
  * Memory placement and scatter races are handled by the selected executor.
  * This is not an application-facing mesh API.
  */
+#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <libewald/execution/memory.hpp>
@@ -68,7 +69,7 @@ struct ModeChannels
 {
     using Real = kernel_scalar_t<Kernel>;
     typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
-    const typename Kernel::reciprocal_space_operator_type*       operators;
+    const typename ReciprocalPreparation<Kernel>::type*          operators;
     std::size_t                                                  offset;
     Tail                                                         tail;
     template <class Source, class Mesh>
@@ -82,7 +83,7 @@ struct ModeChannels
         using Result = typename Kernel::result_type;
         SplitComplexOperator<Result> mode{};
         if (scale != Real{0})
-            mode = apply_reciprocal_operator(kernel, operators[point], real, imaginary);
+            mode = ReciprocalPreparation<Kernel>::apply(kernel, operators[point], real, imaginary);
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             output.real((offset + c) * points + point)      = scale * mode.real.data()[c];

@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
@@ -500,4 +501,220 @@ TEST_CASE("Pair virials reuse packed derivatives and preserve image conventions"
     SECTION("Hexadecapoles") { check_pair_virial<4>(SymmetricMultipoleKernel<4>(0.45)); }
     SECTION("Tesseral source") { check_pair_virial<4>(TesseralMultipoleKernel<2>(0.45)); }
     SECTION("Stone damped source") { check_pair_virial<4>(DampedPairKernel<4>{}); }
+}
+
+#ifdef LIBEWALD_HAS_FFTW
+namespace
+{
+template <std::size_t SourceRank, std::size_t TargetRank>
+void check_fourier_strain()
+{
+    using namespace libewald;
+    using Kernel        = SymmetricMultipoleKernel<SourceRank, TargetRank - 1>;
+    using TargetKernel  = SymmetricMultipoleKernel<TargetRank>;
+    using Interpolation = BSplineMeshInterpolation<8>;
+    using FK            = FieldKernel<double, OpenMPExecutor, Interpolation>;
+    const OpenMPExecutor           executor(2);
+    const auto                     cell = cell_for_strain();
+    const Kernel                   kernel(0.7);
+    const StrainDerivativeKernel   derivative(kernel);
+    const ParticleMeshParameters<> parameters{{10, 10, 10}, 2.3, 7.2};
+    TensorField<double, 3>         positions(3);
+    for (std::size_t p = 0; p < 3; ++p)
+        for (std::size_t c = 0; c < 3; ++c) positions(p, c) = 0.3 + 0.41 * p + 0.13 * c;
+    detail::field_for_tensor_t<typename Kernel::source_type>               sources(3);
+    detail::field_for_tensor_t<typename Kernel::result_type>               targets(3), fields(3);
+    detail::field_for_tensor_t<typename decltype(derivative)::result_type> strains(3);
+    for (std::size_t p = 0; p < 3; ++p)
+    {
+        for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
+            sources[p].data()[c] = std::sin(0.4 + p + c);
+        for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+            targets[p].data()[c] = std::cos(0.2 + p + c);
+    }
+    typename Kernel::result_type weights;
+    for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+        weights.data()[c] = multipole::detail::symmetric_multiplicity<TargetRank>(c);
+    int                      forwards = 0, backwards = 0;
+    const CountingFftBackend backend{&forwards, &backwards, FftwBackend<>{}};
+    PreparedPlan             plan(
+        cell, parameters, std::vector<FK>{kernel, derivative}, backend, Interpolation{}, executor);
+    PreparedPlan target_plan(
+        cell, parameters, std::vector<FK>{TargetKernel(0.7)}, backend, Interpolation{}, executor);
+    auto                      work        = plan.make_workspace(executor);
+    auto                      target_work = target_plan.make_workspace(executor);
+    const EvaluationNeighbors neighbors{AllPairsNeighborList(3)};
+    plan.evaluate_into(
+        positions.view(),
+        sources.view(),
+        std::array{FieldOutput<double>{fields.view()}, FieldOutput<double>{strains.view()}},
+        work,
+        neighbors,
+        executor,
+        EwaldStage::reciprocal_space);
+    target_plan.assign_source_spectrum(positions.view(), targets.view(), target_work, executor);
+    REQUIRE(forwards == 2);
+    REQUIRE(backwards == 1);
+    PreparedReciprocalStrain<Kernel, OpenMPExecutor, Interpolation> reduction(
+        cell, parameters, kernel, weights, Interpolation{}, executor);
+    auto                 reduction_work = reduction.make_workspace(executor);
+    Tensor<double, 3, 3> result;
+    reduction.evaluate_into(plan.source_spectrum(work),
+                            target_plan.source_spectrum(target_work),
+                            &result,
+                            reduction_work,
+                            executor);
+    REQUIRE(forwards == 2);
+    REQUIRE(backwards == 1);
+    for (std::size_t ab = 0; ab < 9; ++ab)
+    {
+        double reference = 0;
+        for (std::size_t p = 0; p < 3; ++p)
+            for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                reference +=
+                    weights.data()[c] * targets[p].data()[c] * strains[p].data()[9 * c + ab];
+        REQUIRE(result.data()[ab] == Catch::Approx(reference).epsilon(0).margin(2e-11));
+    }
+    // Deform the actual discrete calculation, keeping fractional positions and
+    // Cartesian moments fixed. This checks all nine index/sign conventions.
+    constexpr double step = 2e-6;
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b)
+        {
+            double energies[2]{};
+            for (std::size_t sign = 0; sign < 2; ++sign)
+            {
+                const double h         = sign == 0 ? step : -step;
+                auto         lattice   = cell.lattice();
+                auto         displaced = positions;
+                for (std::size_t c = 0; c < 3; ++c) lattice(a, c) += h * cell.lattice()(b, c);
+                for (std::size_t p = 0; p < 3; ++p) displaced(p, a) += h * positions(p, b);
+                PreparedPlan perturbed(PeriodicCell<>(lattice),
+                                       parameters,
+                                       std::vector<FK>{kernel},
+                                       FftwBackend<>{},
+                                       Interpolation{},
+                                       executor);
+                auto         pw = perturbed.make_workspace(executor);
+                perturbed.evaluate_into(displaced.view(),
+                                        sources.view(),
+                                        std::array{FieldOutput<double>{fields.view()}},
+                                        pw,
+                                        neighbors,
+                                        executor,
+                                        EwaldStage::reciprocal_space);
+                for (std::size_t p = 0; p < 3; ++p)
+                    for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                        energies[sign] +=
+                            weights.data()[c] * targets[p].data()[c] * fields[p].data()[c];
+            }
+            REQUIRE(
+                result(a, b) ==
+                Catch::Approx((energies[0] - energies[1]) / (2 * step)).epsilon(0).margin(2e-8));
+        }
+}
+}  // namespace
+TEST_CASE("Fourier strain reduction equals adjoint interpolation and discrete cell derivatives",
+          "[strain][particle_mesh]")
+{
+    check_fourier_strain<1, 1>();
+    check_fourier_strain<1, 2>();
+    check_fourier_strain<2, 1>();
+    check_fourier_strain<4, 3>();
+    check_fourier_strain<4, 4>();
+}
+#endif
+
+namespace
+{
+template <class Kernel>
+void check_separable_reciprocal(const Kernel& kernel)
+{
+    typename Kernel::source_type sr{}, si{};
+    typename Kernel::result_type tr{}, ti{};
+    for (std::size_t s = 0; s < sr.size; ++s)
+    {
+        sr.data()[s] = 0.13 + 0.02 * s;
+        si.data()[s] = -0.07 + 0.01 * s;
+    }
+    for (std::size_t c = 0; c < tr.size; ++c)
+    {
+        tr.data()[c] = -0.2 + 0.03 * c;
+        ti.data()[c] = 0.11 - 0.01 * c;
+    }
+    // Include a coordinate plane: monomial gradients must not divide by k_b.
+    for (double x : {0.0, 0.31})
+    {
+        typename Kernel::coordinate_type k;
+        k(0) = x;
+        k(1) = -0.47;
+        k(2) = 0.63;
+        const auto dense =
+            detail::apply_reciprocal_operator(kernel, kernel.reciprocal_space(k), sr, si);
+        const auto factored = kernel.prepare_reciprocal_space(k).apply(sr, si);
+        for (std::size_t c = 0; c < tr.size; ++c)
+        {
+            REQUIRE(factored.real.data()[c] ==
+                    Catch::Approx(dense.real.data()[c]).epsilon(0).margin(2.e-12));
+            REQUIRE(factored.imaginary.data()[c] ==
+                    Catch::Approx(dense.imaginary.data()[c]).epsilon(0).margin(2.e-12));
+        }
+        if constexpr (StrainKernel<Kernel>)
+        {
+            const StrainDerivativeKernel derivative(kernel);
+            const auto                   response = detail::apply_reciprocal_operator(
+                derivative, derivative.reciprocal_space(k), sr, si);
+            const auto strain = kernel.prepare_reciprocal_strain(k).contract(sr, si, tr, ti);
+            for (std::size_t ab = 0; ab < 9; ++ab)
+            {
+                double expected{};
+                for (std::size_t c = 0; c < tr.size; ++c)
+                    expected += tr.data()[c] * response.real.data()[9 * c + ab] +
+                                ti.data()[c] * response.imaginary.data()[9 * c + ab];
+                REQUIRE(strain.data()[ab] == Catch::Approx(expected).epsilon(0).margin(2.e-12));
+            }
+        }
+    }
+}
+}  // namespace
+
+TEST_CASE("Separable Fourier factors preserve complex multipole fields and strains",
+          "[strain][particle_mesh]")
+{
+    check_separable_reciprocal(SymmetricMultipoleKernel<0>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<1, 1>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<2, 2>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<3, 3>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<4, 4>(0.7));
+    check_separable_reciprocal(TesseralMultipoleKernel<4, 3>(0.7));
+    check_separable_reciprocal(
+        TesseralMultipoleKernel<3, 2, MultipoleKernelConvention::raw_derivative>(0.7));
+    check_separable_reciprocal(
+        SpatialDerivativeBundle<SymmetricMultipoleKernel<4>, 4>(SymmetricMultipoleKernel<4>(0.7)));
+    check_separable_reciprocal(
+        SpatialDerivativeBundle<TesseralMultipoleKernel<2>, 4>(TesseralMultipoleKernel<2>(0.7)));
+}
+
+TEST_CASE("Derived reciprocal kernels retain their dense override unless explicitly opted in",
+          "[particle_mesh]")
+{
+    struct ModifiedKernel : SymmetricMultipoleKernel<1>
+    {
+        using SymmetricMultipoleKernel<1>::SymmetricMultipoleKernel;
+        auto reciprocal_space(const coordinate_type& k) const noexcept
+        {
+            auto op = SymmetricMultipoleKernel<1>::reciprocal_space(k);
+            for (std::size_t c = 0; c < op.size; ++c) op.data()[c] *= 0.7;
+            return op;
+        }
+    };
+    static_assert(!detail::PreparedReciprocalKernel<ModifiedKernel>);
+    const ModifiedKernel            kernel(0.7);
+    ModifiedKernel::coordinate_type k;
+    k(0)                = 0.3;
+    k(1)                = -0.4;
+    k(2)                = 0.5;
+    const auto expected = kernel.reciprocal_space(k);
+    const auto actual   = detail::ReciprocalPreparation<ModifiedKernel>::prepare(kernel, k);
+    for (std::size_t c = 0; c < actual.size; ++c) REQUIRE(actual.data()[c] == expected.data()[c]);
 }

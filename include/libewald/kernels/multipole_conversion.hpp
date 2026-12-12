@@ -907,6 +907,42 @@ using detail::tesseral_reciprocal_operator;
 using detail::tesseral_short_range_operator;
 using detail::tesseral_short_range_strain_operator;
 
+/** @brief Fuse a dense packed strain matrix with complex source/target coefficients.
+ * Source multiplicities already belong to the matrix; targets are preweighted.
+ * Form Re(conj(T) S) or Re(conj(T) i S) once and reuse across all nine strains.
+ */
+template <std::size_t FieldComponents,
+          std::size_t SourceComponents,
+          class Operator,
+          class Source,
+          class Target>
+LIBEWALD_HOST_DEVICE auto contract_strain_bilinear(
+    const Operator& op, const Source& sr, const Source& si, const Target& tr, const Target& ti)
+{
+    using Real = typename Source::value_type;
+    Tensor<Real, 3, 3> result;
+    const auto         apply = [&](const auto& matrices, bool imaginary)
+    {
+        std::array<Real, FieldComponents * SourceComponents> products;
+        for (std::size_t c = 0; c < FieldComponents; ++c)
+            for (std::size_t s = 0; s < SourceComponents; ++s)
+                products[c * SourceComponents + s] =
+                    imaginary ? ti.data()[c] * sr.data()[s] - tr.data()[c] * si.data()[s]
+                              : tr.data()[c] * sr.data()[s] + ti.data()[c] * si.data()[s];
+        for (std::size_t ab = 0; ab < 9; ++ab)
+            for (std::size_t p = 0; p < products.size(); ++p)
+                result.data()[ab] += matrices.components[ab].data()[p] * products[p];
+    };
+    if constexpr (libewald::detail::SplitComplexOperatorType<Operator>)
+    {
+        if constexpr (Operator::has_real_part) apply(op.real, false);
+        if constexpr (Operator::has_imaginary_part) apply(op.imaginary, true);
+    }
+    else
+        apply(op, false);
+    return result;
+}
+
 /// @brief Expand a packed symmetric source into its redundant Cartesian tensor.
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)

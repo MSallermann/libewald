@@ -40,6 +40,7 @@
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -749,6 +750,41 @@ class SpatialDerivativeBundle
     real_space(const coordinate_type& displacement) const noexcept
     {
         return real_space_impl(displacement, orders{});
+    }
+
+    /// @brief Preserve explicit opt-in of the base kernel for prepared Fourier factors.
+    using reciprocal_preparation_kernel =
+        std::conditional_t<detail::PreparedReciprocalKernel<Kernel>, SpatialDerivativeBundle, void>;
+
+    /** @brief Pack field factors once; each mode projects its source only once.
+     * Each derivative order retains its own i*k phase and packed field layout.
+     */
+    [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
+        requires detail::PreparedReciprocalKernel<Kernel>
+    {
+        detail::SeparableReciprocalOperator<source_type, result_type> result{};
+        result.source = kernel_.prepare_reciprocal_space(k).source;
+        [&]<std::size_t... Order>(std::index_sequence<Order...>)
+        {
+            const auto pack = [&]<std::size_t D>()
+            {
+                const auto op = derivative_kernel<D>().prepare_reciprocal_space(k);
+                spatial_derivative_detail::pack_derivative<
+                    result_type,
+                    MaxDerivativeOrder,
+                    D,
+                    spatial_derivative_detail::symmetric_rank<Kernel>>(result.field.real,
+                                                                       op.field.real);
+                spatial_derivative_detail::pack_derivative<
+                    result_type,
+                    MaxDerivativeOrder,
+                    D,
+                    spatial_derivative_detail::symmetric_rank<Kernel>>(result.field.imaginary,
+                                                                       op.field.imaginary);
+            };
+            (pack.template operator()<Order>(), ...);
+        }(orders{});
+        return result;
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type

@@ -276,3 +276,136 @@ locally. Finite-difference checks must avoid moving an image or Fourier mode
 across a cutoff. The PME grid dimensions and spline order stay fixed too;
 assignment weights and Fourier-window corrections then stay fixed because
 fractional positions are unchanged.
+
+Global reciprocal contractions without inverse transforms
+---------------------------------------------------------
+
+``<libewald/ewald/reciprocal_strain.hpp>`` provides
+``PreparedReciprocalStrain<Kernel, Executor, Interpolation>`` for global
+observables. It contracts the strain operator with source and target spectra
+and reduces directly into nine components. It never builds a reciprocal
+strain-result mesh, runs an inverse transform, or interpolates strain fields.
+Ordinary field and force transforms remain unchanged.
+
+Let :math:`A_{gp}` be the existing particle-assignment stencil, and :math:`F`
+the unnormalized forward FFT. Interpolation uses the same real weights, hence
+is exactly :math:`A^T`. Both FFT directions are unnormalized. For real source
+and target tensors,
+
+.. math::
+
+   E=A^T\operatorname{Re}\left[F^\dagger
+       \frac{c_{\mathbf n}}{V}K(\mathbf k_{\mathbf n})FAS\right],
+   \qquad \widehat S=FAS,\quad \widehat T=FAT,
+
+   \sum_p T_p\cdot E_p
+       =\operatorname{Re}\sum_{\mathbf n}\widehat T_{\mathbf n}^*
+         \frac{c_{\mathbf n}}{V}K(\mathbf k_{\mathbf n})\widehat S_{\mathbf n}.
+
+Here :math:`c_{\mathbf n}` is the existing squared inverse assignment-window
+correction with the same active-mode mask. Consequently the contracted strain
+response is
+
+.. math::
+
+   R_{ab}=\operatorname{Re}\sum_{\mathbf n}\frac{c_{\mathbf n}}{V}
+       \widehat T_{\mathbf n}^* D_{ab}K(\mathbf k_{\mathbf n})
+       \widehat S_{\mathbf n},\qquad
+   D_{ab}K=-\delta_{ab}K-k_a\partial_{k_b}K.
+
+The existing kernel strain hook supplies :math:`D_{ab}K`, including the volume
+term and any explicit kernel response. There is **no additional mesh-size
+normalization** and **no extra factor of two** for conjugate modes: the sum
+visits every active mode of the full complex grid once. Split-complex kernel
+application preserves imaginary operators for odd total multipole ranks.
+
+At fixed fractional coordinates and mesh dimensions the assignment weights
+are constant. The window correction depends on integer frequencies and the
+mesh dimensions, so its derivative is also zero. This statement assumes fixed
+Cartesian source and target tensors, fixed kernel parameters, and no modes
+crossing the cutoff. Deforming moments or kernel parameters requires their
+additional response; this API does not silently assume such a deformation.
+
+After an ordinary PME evaluation, ``plan.source_spectrum(workspace)`` borrows
+the retained forward coefficients. Local self/zero-mode evaluations leave
+them intact. A subsequent reciprocal assignment, cell update, or workspace
+destruction invalidates the borrow. Use the same stream on CUDA, or explicitly
+establish ordering. A target plan with the required source tensor shape can
+call ``assign_source_spectrum(positions, targets, workspace, executor)`` to
+perform only adjoint assignment and a forward FFT. When targets are the same
+moments already assigned by an ordinary field plan, reuse that spectrum
+instead; constant component weights commute with assignment and the FFT.
+
+For example, after preparing compatible source and target plans:
+
+.. code-block:: cpp
+
+   PreparedReciprocalStrain<Kernel, Executor, Interpolation> reduction(
+       cell, parameters, kernel, target_weights, interpolation, executor);
+   auto reduction_work = reduction.make_workspace(executor);
+   // CPU output; on CUDA this pointer must address executor-accessible storage.
+   Tensor<double, 3, 3> response;
+   reduction.evaluate_into(source_plan.source_spectrum(source_work),
+                           target_plan.source_spectrum(target_work),
+                           &response, reduction_work, executor);
+
+``target_weights`` has ``Kernel::result_type``. Packed symmetric operators
+already include **source** Cartesian permutation multiplicities; place target
+multiplicities in these weights exactly once. Source and target spectra must
+use the preparation's interpolation policy, cell, and grid. The reduction
+checks tensor component counts, grid dimensions, and cell compatibility.
+Block sums use existing executor reduction facilities, with workspace storage
+allocated outside the evaluation loop.
+
+The result is :math:`R_{ab}`, not an energy-specific virial. For SCME's
+field-based energy convention, each ordered source/target rank pair contributes
+:math:`W_{ij}=\tfrac12 f_s f_t R_{ji}`, with
+:math:`f_r=1/(2r-1)!!`. All cross-rank pairs must remain included. Self and
+boundary responses, real-space pair virials, and local moment/polarizability
+force corrections remain separate. The local strain-field API remains
+available for particle-resolved observables and independent validation.
+
+Separable multipole Fourier operators
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Prepared symmetric and tesseral multipole kernels factor the same discrete
+operator into source and field polynomials. Write
+``K_cs(k) = A(k) f_c(k) p_s(k)``, with the multipole sign and ``i`` phase in
+``f``. Source factors ``p`` include packed permutation multiplicities (and,
+for tesseral sources, the basis conversion). For one Fourier mode, define
+
+.. math::
+
+   P = \sum_s p_s \widehat S_s, \qquad
+   Q = \sum_c \widehat T_c^* f_c, \qquad
+   B = \operatorname{Re}(QP).
+
+The contracted strain operator is
+
+.. math::
+
+   R_{ab} = -\delta_{ab} A B
+      - k_a A\left[L k_b B +
+        \operatorname{Re}\big((\partial_b Q)P + Q(\partial_b P)\big)\right],
+   \qquad L=-\frac{1}{2\alpha^2}-\frac{2}{k^2}.
+
+This evaluates source and target projections and their three gradients instead
+of nine dense matrix contractions. Implementation field factors already include
+``A``. Monomial gradients use products with an omitted factor, never division
+by a wavevector component. Modes on coordinate planes are therefore included.
+Volume, assignment correction, conjugate-mode counting and the caller's virial
+convention remain as described above.
+
+``reciprocal_space`` and the local strain-field API still return their existing
+dense operators. Prepared mesh evaluation uses an explicit exact-type opt-in,
+``reciprocal_preparation_kernel``, with ``prepare_reciprocal_space(k)`` and,
+for global strain, ``prepare_reciprocal_strain(k)``. An inherited marker does not
+enable a derived kernel: a wrapper must explicitly preserve its reciprocal law.
+Spatial derivative bundles pack the field factors for all requested orders and
+project the source once per mode. Generic kernels retain dense contraction.
+
+CPU B-spline gathers reuse a compact per-particle axis stencil and factor the
+same tensor-product interpolation into z, y and x sums. This preserves the
+assignment adjoint up to floating-point summation order. Stencils are local to
+the gather, so moving particles and changing cells need no cache invalidation.
+Custom interpolation policies and device gathers retain the point-visitor path.

@@ -289,24 +289,24 @@ class BSplineMeshInterpolation
     /** @brief Number of mesh points coupled along each fractional cell axis. */
     static constexpr std::size_t order = Order;
 
-    /**
-     * @brief Visit the ``Order^3`` periodic mesh points coupled to ``position``.
-     * @tparam Position Rank-one three-component Cartesian position tensor.
-     * @tparam Callback Callable accepting a flattened point index and weight.
-     * @param cell Periodic cell used to obtain fractional coordinates.
-     * @param shape Number of points along each fractional cell axis.
-     * @param position Cartesian particle position.
-     * @param callback Invoked once for every point in the assignment stencil.
-     *
-     * Repeated point indices are possible when an axis contains fewer than
-     * ``Order`` mesh points. Their individual contributions add to the
-     * correct periodic assignment weight.
+    /// @brief Exact policy type opting into tensor-product gathers.
+    using separable_interpolation = BSplineMeshInterpolation;
+
+    /// @brief Separable periodic indices and weights for one particle.
+    struct Stencil
+    {
+        std::array<std::array<std::size_t, Order>, 3> indices{};
+        std::array<std::array<Real, Order>, 3>        weights{};
+    };
+
+    /** @brief Prepare separable axis indices and weights once for a particle.
+     * The compact stencil can be reused across component blocks; it contains
+     * no particle values and is invalidated by changes to position, cell or grid.
      */
-    template <detail::TensorArgument Position, class Callback>
-    LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
-                                             const GridShape&          shape,
-                                             const Position&           position,
-                                             Callback&&                callback) const
+    template <detail::TensorArgument Position>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Stencil stencil(const PeriodicCell<Real>& cell,
+                                                       const GridShape&          shape,
+                                                       const Position&           position) const
     {
         static_assert(Position::rank == 1 && Position::size == 3);
         // Grid dimensions are validated during preparation, before device dispatch.
@@ -320,9 +320,10 @@ class BSplineMeshInterpolation
             }
         }
 
-        std::array<std::array<std::size_t, Order>, 3> indices{};
-        std::array<std::array<Real, Order>, 3>        weights{};
-        const std::size_t                             extents[3]{shape.x, shape.y, shape.z};
+        Stencil           result;
+        auto&             indices = result.indices;
+        auto&             weights = result.weights;
+        const std::size_t extents[3]{shape.x, shape.y, shape.z};
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             fractional(axis) -= std::floor(fractional(axis));
@@ -359,6 +360,31 @@ class BSplineMeshInterpolation
             }
         }
 
+        return result;
+    }
+
+    /**
+     * @brief Visit the ``Order^3`` periodic mesh points coupled to ``position``.
+     * @tparam Position Rank-one three-component Cartesian position tensor.
+     * @tparam Callback Callable accepting a flattened point index and weight.
+     * @param cell Periodic cell used to obtain fractional coordinates.
+     * @param shape Number of points along each fractional cell axis.
+     * @param position Cartesian particle position.
+     * @param callback Invoked once for every point in the assignment stencil.
+     *
+     * Repeated point indices are possible when an axis contains fewer than
+     * ``Order`` mesh points. Their individual contributions add to the
+     * correct periodic assignment weight.
+     */
+    template <detail::TensorArgument Position, class Callback>
+    LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
+                                             const GridShape&          shape,
+                                             const Position&           position,
+                                             Callback&&                callback) const
+    {
+        const auto  prepared = stencil(cell, shape, position);
+        const auto& indices  = prepared.indices;
+        const auto& weights  = prepared.weights;
         for (std::size_t x = 0; x < Order; ++x)
         {
             for (std::size_t y = 0; y < Order; ++y)
@@ -481,14 +507,43 @@ LIBEWALD_HOST_DEVICE void gather_particle(
 {
     using Real = typename Interpolation::scalar_type;
     Tensor<Real, Result::size> value;
-    interpolation.for_each_point(cell,
-                                 shape,
-                                 position,
-                                 [&](std::size_t point, Real weight)
-                                 {
-                                     for (std::size_t c = 0; c < Result::size; ++c)
-                                         value(c) += weight * mesh.real(c * points + point);
-                                 });
+#ifndef __CUDA_ARCH__
+    // Tensor-product interpolation factors the weight multiplications and
+    // visits each component grid along its contiguous z axis. The GPU retains
+    // the point-major path below to avoid large per-thread stencil captures.
+    if constexpr (requires {
+                      requires std::same_as<Interpolation,
+                                            typename Interpolation::separable_interpolation>;
+                  })
+    {
+        const auto stencil = interpolation.stencil(cell, shape, position);
+        for (std::size_t c = 0; c < Result::size; ++c)
+            for (std::size_t x = 0; x < stencil.indices[0].size(); ++x)
+            {
+                Real y_sum{};
+                for (std::size_t y = 0; y < stencil.indices[1].size(); ++y)
+                {
+                    const auto base =
+                        c * points +
+                        (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
+                    Real z_sum{};
+                    for (std::size_t z = 0; z < stencil.indices[2].size(); ++z)
+                        z_sum += stencil.weights[2][z] * mesh.real(base + stencil.indices[2][z]);
+                    y_sum += stencil.weights[1][y] * z_sum;
+                }
+                value(c) += stencil.weights[0][x] * y_sum;
+            }
+    }
+    else
+#endif
+        interpolation.for_each_point(cell,
+                                     shape,
+                                     position,
+                                     [&](std::size_t point, Real weight)
+                                     {
+                                         for (std::size_t c = 0; c < Result::size; ++c)
+                                             value(c) += weight * mesh.real(c * points + point);
+                                     });
     const auto offsets = logical_offsets<0, Result::rank>(result);
     for (std::size_t c = 0; c < Result::size; ++c)
     {

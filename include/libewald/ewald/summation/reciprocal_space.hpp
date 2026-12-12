@@ -15,6 +15,7 @@
 #include <libewald/core/tensor_field.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/execution/concepts.hpp>
+#include <libewald/execution/memory.hpp>
 #include <limits>
 #include <stdexcept>
 #include <tuple>

@@ -18,6 +18,19 @@ struct NoPreparedContractionLayout
 {
 };
 
+/** @brief Prepare offsets only for tensor operators.
+ * Keeping the constrained layout construction in a function template also
+ * avoids eager CUDA instantiation in the evaluator's nested dispatch lambdas.
+ */
+template <class Operator, class Source>
+[[nodiscard]] auto optional_contraction_layout(const Operator& op, const Source& source)
+{
+    if constexpr (TensorArgument<Operator>)
+        return make_contraction_layout(op, source);
+    else
+        return NoPreparedContractionLayout{};
+}
+
 /**
  * @brief Check whether a kernel can apply an operator to a source value.
  *

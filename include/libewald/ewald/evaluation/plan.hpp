@@ -6,6 +6,7 @@
 #include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
+#include <libewald/ewald/mesh/spectrum.hpp>
 #include <libewald/execution/host.hpp>
 #include <limits>
 
@@ -181,6 +182,7 @@ class PreparedPlan
         std::shared_ptr<const Mesh>                                         mesh;
         std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
         std::unique_ptr<detail::evaluation::MeshWork<Backend, Executor>>    fft;
+        bool                                                                spectrum_ready = false;
         Workspace(const PreparedPlan& p, const Executor& e) : state(p.state_), mesh(p.mesh_)
         {
             state->validate(e);
@@ -240,6 +242,46 @@ class PreparedPlan
     }
     /// @brief Allocate independent scratch outside the evaluation loop.
     Workspace make_workspace(const Executor& e) const { return Workspace(*this, e); }
+    /** @brief Borrow the most recently assigned source spectrum without copying.
+     * Only available after a reciprocal evaluation or assign_source_spectrum().
+     * Local stages leave the spectrum intact. The borrow expires on the next
+     * reciprocal assignment, cell update, or workspace destruction. On CUDA,
+     * consume on the same stream or explicitly establish stream ordering.
+     */
+    MeshSpectrum<Real> source_spectrum(const Workspace& work) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        if (!mesh_ || work.state != state_ || work.mesh != mesh_ || !work.spectrum_ready)
+            throw std::invalid_argument("No current source spectrum in this workspace");
+        const auto& buffer = std::as_const(work.fft->source_grid());
+        return {buffer.view(), cell(), grid_, mesh_->forward.batch_size()};
+    }
+
+    /** @brief Assign and forward-transform sources without evaluating fields.
+     * This is also the adjoint of interpolation for target coefficients whose
+     * shape matches this plan's source shape. Use a separate workspace when
+     * source and target spectra must coexist. No inverse transform is executed.
+     */
+    void assign_source_spectrum(const FieldView<const Real>& positions,
+                                const FieldView<const Real>& sources,
+                                Workspace&                   work,
+                                const Executor&              e) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        (void)positions.template as<3>();
+        if (positions.size() != sources.size() ||
+            !std::ranges::equal(sources.shape(), state_->kernels[0]->source_shape()))
+            throw std::invalid_argument("Source spectrum field shape mismatch");
+        if (!mesh_ || work.state != state_ || work.mesh != mesh_)
+            throw std::invalid_argument("Spectrum workspace requires the current PME plan");
+        state_->validate(e);
+        mesh_->validate(e);
+        work.fft->validate(e);
+        auto& input = work.fft->source_grid();
+        state_->kernels[0]->scatter(state_->geometry, positions, sources, input.view(), e);
+        mesh_->forward.execute(input, work.fft->fft_scratch(), e);
+        work.spectrum_ready = true;
+    }
     /// @brief Current periodic geometry.
     const PeriodicCell<Real>& cell() const noexcept { return state_->geometry.cell; }
     /// @brief Number of requested fields.
@@ -303,7 +345,14 @@ class PreparedPlan
                 mesh_->validate(e);
                 work.fft->validate(e);
             }
-        if (positions.size() == 0) return;
+        if (positions.size() == 0)
+        {
+            if constexpr (!std::same_as<Backend, NoFft>)
+                if (mesh_ &&
+                    (stage == EwaldStage::complete || stage == EwaldStage::reciprocal_space))
+                    assign_source_spectrum(positions, sources, work, e);
+            return;
+        }
         const auto& g     = state_->geometry;
         const auto  local = [&](EwaldStage part, WriteMode mode)
         {
@@ -326,6 +375,7 @@ class PreparedPlan
                     };
                     state_->kernels[0]->scatter(g, positions, sources, input.view(), e);
                     mesh_->forward.execute(input, work.fft->fft_scratch(), e);
+                    work.spectrum_ready = true;
                     for (std::size_t i = 0; i < field_count(); ++i)
                         state_->kernels[i]->modes(g, input.view(), slice(i), e);
                     mesh_->backward.execute(output, work.fft->fft_scratch(), e);

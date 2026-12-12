@@ -124,6 +124,9 @@ class StrainDerivativeKernel
     /// @brief Own a copy of the kernel whose analytical hooks define the response.
     explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel)) {}
 
+    /// @brief Borrow the wrapped kernel for opt-in bilinear contractions.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const Kernel& kernel() const noexcept { return kernel_; }
+
     /// @brief Evaluate r_b dK/dr_a, plus any explicit cell dependence supplied by the kernel.
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& r) const noexcept

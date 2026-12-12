@@ -161,7 +161,7 @@ class KernelModel final
     static_assert(std::same_as<typename Kernel::coordinate_type, Tensor<Real, 3>>);
     static_assert(std::same_as<typename Source::value_type, Real> &&
                   std::same_as<typename Result::value_type, Real>);
-    using Operator = typename Kernel::reciprocal_space_operator_type;
+    using Operator = typename libewald::detail::ReciprocalPreparation<Kernel>::type;
     Kernel                                     kernel_;
     typename Memory::template Buffer<Operator> operators_;
     struct Work final : Scratch<Executor>
@@ -200,7 +200,8 @@ class KernelModel final
             std::vector<Operator> operators(count);
             for (std::size_t i = 0; i < count; ++i)
                 if (geometry.host_corrections[i] != Real{0})
-                    operators[i] = kernel_.reciprocal_space(geometry.host_wavevectors[i]);
+                    operators[i] = libewald::detail::ReciprocalPreparation<Kernel>::prepare(
+                        kernel_, geometry.host_wavevectors[i]);
             operators_ = Memory::upload(std::move(operators), executor);
         }
     }
@@ -359,10 +360,9 @@ class KernelModel final
                             if constexpr (libewald::detail::TensorArgument<Operator> &&
                                           std::default_initializable<Operator>)
                             {
-                                using Layout =
-                                    libewald::TensorContractionLayout<Operator, decltype(s[0])>;
                                 const auto layout =
-                                    libewald::make_contraction_layout(Operator{}, s[0]);
+                                    libewald::detail::optional_contraction_layout(Operator{}, s[0]);
+                                using Layout = std::remove_cvref_t<decltype(layout)>;
                                 e.for_each(
                                     p.size(),
                                     libewald::detail::RealSpaceTarget<Kernel,
@@ -405,10 +405,8 @@ class KernelModel final
                 const Result zero{};
                 if constexpr (libewald::detail::TensorArgument<typename Kernel::self_operator_type>)
                 {
-                    using Layout =
-                        libewald::TensorContractionLayout<typename Kernel::self_operator_type,
-                                                          decltype(s[0])>;
-                    const auto layout = libewald::make_contraction_layout(op, s[0]);
+                    const auto layout = libewald::detail::optional_contraction_layout(op, s[0]);
+                    using Layout      = std::remove_cvref_t<decltype(layout)>;
                     e.for_each(s.size(),
                                libewald::detail::SelfAndZeroCorrection<Kernel,
                                                                        decltype(s),

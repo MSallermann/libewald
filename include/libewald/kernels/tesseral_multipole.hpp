@@ -13,6 +13,7 @@
 #include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
+#include <libewald/kernels/multipole_reciprocal.hpp>
 #include <numbers>
 #include <type_traits>
 
@@ -76,6 +77,38 @@ class TesseralMultipoleKernel
     }
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    /// @brief Exact-type opt-in for separable prepared Fourier operators.
+    using reciprocal_preparation_kernel = TesseralMultipoleKernel;
+
+    /// @brief Prepare source/field factors without a dense Cartesian product.
+    [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
+    {
+        return prepare_reciprocal_strain(k).value;
+    }
+
+    /// @brief Prepare factors and their k-gradients for the global strain reduction.
+    [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
+    {
+        return multipole::detail::
+            prepare_reciprocal_multipole<MultipoleOrder, field_rank, true, Convention>(k, alpha_);
+    }
+
+    /// @brief Exact-type opt-in for the standard packed matrix bilinear contraction.
+    using reciprocal_bilinear_kernel = TesseralMultipoleKernel;
+
+    /// @brief Contract all nine reciprocal strains without field-response temporaries.
+    template <class Operator>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto contract_reciprocal_strain_bilinear(
+        const Operator&    op,
+        const source_type& sr,
+        const source_type& si,
+        const result_type& tr,
+        const result_type& ti) const noexcept
+    {
+        return multipole::contract_strain_bilinear<result_type::size, source_type::size>(
+            op, sr, si, tr, ti);
+    }
 
     /** @brief Exact kernel type opting into shared real-space bundle preparation.
      * Derived kernels must opt in explicitly after preserving their own radial law.
