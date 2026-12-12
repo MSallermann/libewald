@@ -2,35 +2,31 @@
 
 /**
  * @file ewald/spatial_derivatives.hpp
- * @brief Explicit bundles of a field and its symmetric spatial derivatives.
+ * @brief Evaluate a field and its spatial derivatives together.
  *
- * A ``SpatialDerivativeBundle`` is an opt-in fast path for a related set of
- * fields.  It represents derivatives by unordered Cartesian multi-indices,
- * so mixed derivatives occur once rather than once for every permutation.  In
- * reciprocal space the bundle multiplies one kernel operator by the required
- * powers of ``i k``; this allows all requested derivatives to share the same
- * structure factor, forward FFT, and inverse FFT.
+ * SpatialDerivativeBundle wraps an existing kernel. For example, requesting
+ * two additional derivatives gives the field F, its first derivatives, and
+ * its second derivatives. Mixed derivatives such as xy and yx share storage
+ * because the supported kernels have commuting spatial derivatives.
+ * The source moments and their representation do not change.
  *
- * The source type is unchanged.  Therefore source-component derivatives remain
- * available through the same linear map: evaluating the bundle with a source
- * direction ``delta_s`` returns ``(dF/ds) delta_s`` for every packed spatial
- * derivative.  A complete source Jacobian can be assembled from basis
- * directions when it is needed.  For an energy coupling, the application still
- * supplies the coupling derivative with respect to the source components.
+ * A "channel" means one derivative slot: F, its x derivative, its y derivative,
+ * and so on. Order zero is the slot for F itself. An ordinary vector result
+ * has these slots for each vector component. A fully symmetric result shares
+ * entries between field components as well, so its storage size is not simply
+ * the number of field components times the number of derivative slots.
  *
- * A kernel participating in a bundle opts in through two compile-time
- * customization points: the nested type
- * ``spatial_derivative_kernel<Order>`` names the kernel type for an additional
- * ``Order`` spatial derivatives, and ``spatial_derivative<Order>()`` constructs
- * a value of that type.  The latter carries the same parameters as the base
- * kernel.  The built-in multipole kernels provide this interface.  The
- * ordinary output's final axis contains the channels in this
- * order: order zero, then ``(x)``, ``(y)``, ``(z)``, then ``(xx)``, ``(xy)``,
- * ``(xz)``, ``(yy)``, ``(yz)``, ``(zz)``, and so on.  The preceding axes are
- * the base kernel's result axes.  ``SpatialDerivativeLayout<MaxOrder>``
- * provides the channel count and maps a channel to its unordered Cartesian
- * multi-index. Kernels declaring ``symmetric_result_rank`` instead concatenate
- * fully symmetric field tensors; see ``SymmetricDerivativeLayout``.
+ * The wrapper uses analytic derivative kernels supplied by the base kernel;
+ * it does not estimate derivatives by moving particles or finite differences.
+ * Evaluating these quantities together allows shared work: real-space kernels
+ * can reuse radial derivatives, and PME can reuse the forward source transform.
+ * The output fields still require inverse transforms.
+ *
+ * There are two result layouts. SpatialDerivativeLayout appends a derivative
+ * axis to the base field shape. SymmetricDerivativeLayout packs all field and
+ * derivative indices together when the kernel declares that they are fully
+ * symmetric. See SpatialDerivativeBundle for examples and use its
+ * `result_layout` alias to select the matching indexing helper.
  */
 
 #include <array>
@@ -99,7 +95,7 @@ LIBEWALD_HOST_DEVICE decltype(auto) get(const ValuePack<Head, Tail...>& values) 
 template <std::size_t Order>
 inline constexpr std::size_t component_count = (Order + 1) * (Order + 2) / 2;
 
-/// Number of channels containing all derivatives from zero through MaxOrder.
+/// Number of derivative slots, including the unchanged field (order zero).
 template <std::size_t MaxOrder>
 consteval std::size_t channel_count() noexcept
 {
@@ -378,41 +374,48 @@ inline constexpr bool base_has_imaginary_part = []
 
 namespace spatial_derivative_detail = detail::spatial_derivative;
 
-/** @brief Unordered Cartesian multi-index identifying one spatial derivative.
+/** @brief How many times to differentiate along each Cartesian axis.
  *
- * For example, ``{2, 1, 0}`` identifies the symmetric ``xxy`` derivative.
- * The components count occurrences of each Cartesian axis, so permutations of
- * the same derivative have one shared representation.
+ * `{2, 1, 0}` means differentiate twice with respect to x and once with
+ * respect to y. `{0, 0, 0}` selects the unchanged field. These numbers are
+ * derivative counts, not coordinates or axis labels. The order of taking
+ * derivatives does not matter for the kernels supported here.
  */
 struct SpatialDerivativeIndex
 {
-    std::size_t x;
-    std::size_t y;
-    std::size_t z;
+    std::size_t x;  ///< Number of x derivatives.
+    std::size_t y;  ///< Number of y derivatives.
+    std::size_t z;  ///< Number of z derivatives.
 
     LIBEWALD_HOST_DEVICE constexpr bool operator==(const SpatialDerivativeIndex&) const noexcept =
         default;
 };
 
-/** @brief Public layout of the flattened channels in a spatial derivative bundle.
+/** @brief Locate derivatives on the final axis of an ordinary bundle result.
+ * @tparam MaxOrder Highest number of additional spatial derivatives.
  *
- * Channels are grouped by derivative order.  Order zero occupies the first
- * channel, followed by the first-order channels ``x``, ``y``, ``z``, then the
- * second-order channels ``xx``, ``xy``, ``xz``, ``yy``, ``yz``, ``zz``, and so
- * on.  The channel count includes every order from zero through ``MaxOrder``.
- * ``channel_for`` maps a symmetric multi-index back to its channel, so callers
- * do not need to depend on the flattening order.  ``channel_for`` and
- * ``channel_order`` return ``invalid_channel`` for invalid arguments;
- * ``channel_index`` requires a valid channel.
+ * A channel is one slot on this axis. Through order two the slots are
+ * `[F, x, y, z, xx, xy, xz, yy, yz, zz]`, where x means the x derivative
+ * of F. Each base field component has its own copy of this axis.
+ *
+ * For example, a vector field with two additional derivatives has shape
+ * `(3, 10)`. `channel_for({1, 1, 0})` returns 5, so `result(0, 5)` is
+ * the xy derivative of the first vector component. Use the bundle's
+ * `result_layout` alias: fully symmetric kernels use a different layout.
  */
 template <std::size_t MaxOrder>
 struct SpatialDerivativeLayout
 {
     static constexpr std::size_t channel_count =
         detail::spatial_derivative::total_channel_count<MaxOrder>;
+    /// Sentinel returned when a requested derivative or channel is out of range.
     static constexpr std::size_t invalid_channel = channel_count;
 
-    /** @brief Return the unordered Cartesian multi-index for one channel. */
+    /** @brief Decode a derivative slot into x, y, and z derivative counts.
+     * @param channel Slot on the result's final axis, starting at zero.
+     * @return Counts identifying the derivative; slot zero gives `{0, 0, 0}`.
+     * @pre `channel < channel_count`. This function does not check the bound.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr SpatialDerivativeIndex channel_index(
         std::size_t channel) noexcept
     {
@@ -420,7 +423,11 @@ struct SpatialDerivativeLayout
         return {index.x, index.y, index.z};
     }
 
-    /** @brief Return the derivative order represented by one channel. */
+    /** @brief Return how many derivatives a slot represents.
+     * @param channel Slot on the result's final axis, starting at zero.
+     * @return Sum of the x, y, and z derivative counts, or `invalid_channel`
+     *         if the slot is out of range.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr std::size_t channel_order(
         std::size_t channel) noexcept
     {
@@ -429,7 +436,10 @@ struct SpatialDerivativeLayout
     }
 
     /**
-     * @brief Return the flattened channel for an unordered Cartesian index.
+     * @brief Find the slot for a requested derivative.
+     * @param index Number of derivatives along each Cartesian axis.
+     * @return Slot on the final axis, or `invalid_channel` if the total
+     *         derivative order exceeds `MaxOrder`.
      *
      * ``{x, y, z}`` contains the number of derivatives with respect to each
      * Cartesian axis.  For example, ``{2, 0, 0}`` selects ``xx`` and
@@ -454,8 +464,19 @@ struct SpatialDerivativeLayout
     }
 };
 
-/** @brief Consecutive symmetric field tensors of ranks BaseRank through BaseRank+MaxOrder.
- * Unlike SpatialDerivativeLayout, the field indices share symmetry with derivative indices.
+/** @brief Locate components when field and derivative indices share symmetry.
+ * @tparam BaseRank Number of Cartesian indices in the base field tensor.
+ * @tparam MaxOrder Highest number of additional spatial derivatives.
+ *
+ * Results use one flat axis: the base field first, then its first derivatives,
+ * then its second derivatives, and so on. Each block stores only distinct
+ * Cartesian components, ordered x before y before z (rank two: xx, xy, xz,
+ * yy, yz, zz). Values are ordinary tensor entries, with no multiplicity weights.
+ *
+ * For a vector field through two additional derivatives, the blocks contain
+ * 3, 6, and 10 values: 19 in total. The y derivative of F_x and the x
+ * derivative of F_y share one entry. This layout is only valid when the
+ * kernel declares symmetry between field indices and derivative indices.
  */
 template <std::size_t BaseRank, std::size_t MaxOrder>
 struct SymmetricDerivativeLayout
@@ -463,11 +484,24 @@ struct SymmetricDerivativeLayout
     static constexpr std::size_t component_count =
         detail::spatial_derivative::symmetric_offset<BaseRank, MaxOrder + 1>();
 
+    /// First flat result index for additional derivative order Order.
+    /// Orders zero through MaxOrder select blocks; MaxOrder + 1 gives the end.
     template <std::size_t Order>
     static constexpr std::size_t offset =
         detail::spatial_derivative::symmetric_offset<BaseRank, Order>();
 
-    /// @brief Locate a Cartesian base-field component and an unordered spatial derivative.
+    /** @brief Find the flat result index for a field component and derivative.
+     * @param base_cartesian Base field component as a full Cartesian flat index,
+     *        not a packed index. Axis labels x, y, z are digits 0, 1, 2 in
+     *        base three: for rank two, xx=0, xy=1, xz=2, yx=3, and so on.
+     * @param derivative Number of additional derivatives along each axis.
+     * @return Index into the bundle's one-dimensional result tensor.
+     * @pre `base_cartesian < 3^BaseRank` and the sum of derivative counts
+     *      is at most MaxOrder. Both conditions are checked by assertions.
+     *
+     * For `SymmetricDerivativeLayout<1, 2>`, both `component_for(0, {0, 1, 0})`
+     * and `component_for(1, {1, 0, 0})` return 4: dF_x/dy equals dF_y/dx.
+     */
     LIBEWALD_HOST_DEVICE static constexpr std::size_t component_for(
         std::size_t base_cartesian, SpatialDerivativeIndex derivative) noexcept
     {
@@ -491,9 +525,11 @@ struct SymmetricDerivativeLayout
 /** @brief Whether a kernel supplies compatible analytic spatial derivatives.
  *
  * A participating kernel provides a ``spatial_derivative_kernel<Order>`` type
- * and a ``spatial_derivative<Order>()`` factory for every order through
+ * and a ``spatial_derivative<Order>()`` factory for every positive order through
  * ``MaxOrder``.  The resulting kernels must satisfy ``EwaldKernel`` and retain
- * compatible coordinate, source, context, and result layouts.
+ * compatible coordinate, source, context, and result layouts. Order zero uses
+ * the base kernel itself. This checks types and shapes at compile time; it
+ * does not generate derivative formulas or verify their mathematics.
  */
 template <class Kernel, std::size_t MaxOrder>
 concept SpatialDerivativeProvider =
@@ -501,21 +537,33 @@ concept SpatialDerivativeProvider =
                                std::make_index_sequence<MaxOrder + 1>{});
 
 /**
- * @brief Pack a field and symmetric spatial derivatives into one kernel.
+ * @brief Wrap a kernel to return its field and several spatial derivatives together.
+ * @tparam Kernel Kernel providing the field and analytic derivative kernels.
+ * @tparam MaxDerivativeOrder Number of additional derivatives to include.
  *
- * @tparam Kernel Base kernel producing the order-zero field.
- * @tparam MaxDerivativeOrder Highest spatial derivative order to include.
+ * Pass this wrapper to FieldKernel or PreparedPlan as you would the base
+ * kernel. Sources have exactly the same type and meaning as before. Order
+ * zero is the supplied kernel's result, even if that kernel already computes
+ * a derivative. The wrapper does not convert fields into energies or forces;
+ * the application still supplies the appropriate target-moment contractions.
  *
- * The bundle is itself an ordinary Ewald kernel and can therefore be passed
- * to ``FieldKernel`` and ``PreparedPlan``.  Its result shape is the base result
- * shape with one final axis of
- * ``sum(d + 2 choose 2, d = 0..MaxDerivativeOrder)`` channels.  In reciprocal
- * space one base operator is reused: each channel is generated by multiplying
- * it by the corresponding symmetric product of ``i*k``.
- * Kernels declaring ``symmetric_result_rank`` use a single packed result axis
- * containing consecutive full-field ranks instead. ``result_layout`` provides
- * its indexing, and ``result_type::size`` its storage size. ``channel_count``
- * counts derivative factors, not packed output components.
+ * Read the output using `result_layout`:
+ * - Ordinary kernels append a derivative axis to their result shape. For a
+ *   vector field through order two, the shape is `(3, 10)`; the final axis
+ *   is `[F, x, y, z, xx, xy, xz, yy, yz, zz]`. For example,
+ *   `result(0, result_layout::channel_for({1, 1, 0}))` selects d²F_x/dxdy.
+ * - Kernels with positive `symmetric_result_rank` pack field and derivative
+ *   indices together. For a rank-one field through order two, the result has
+ *   19 entries: 3 field values, 6 first derivatives, and 10 second derivatives.
+ *   `result(result_layout::component_for(0, {1, 1, 0}))` selects d²F_x/dxdy.
+ *
+ * `result_type::size` is the total number of stored values. `channel_count`
+ * counts derivative combinations only, so it is not the packed result size.
+ *
+ * In Fourier space, derivatives multiply the base operator by products of
+ * `i*k_x`, `i*k_y`, and `i*k_z`. In real space, kernels that explicitly support
+ * shared preparation reuse their radial calculations across orders; other
+ * kernels evaluate each derivative order separately.
  */
 template <class Kernel, std::size_t MaxDerivativeOrder>
     requires SpatialDerivativeProvider<Kernel, MaxDerivativeOrder>
@@ -526,6 +574,8 @@ class SpatialDerivativeBundle
     using coordinate_type  = typename Kernel::coordinate_type;
     using source_type      = typename Kernel::source_type;
     using base_result_type = typename Kernel::result_type;
+    /// Number of derivative slots (F, x, y, z, ...), not total stored values.
+    /// Use result_type::size for storage size, especially for symmetric results.
     static constexpr std::size_t channel_count =
         SpatialDerivativeLayout<MaxDerivativeOrder>::channel_count;
     using result_type   = spatial_derivative_detail::bundle_result_t<Kernel, MaxDerivativeOrder>;
@@ -542,6 +592,8 @@ class SpatialDerivativeBundle
     using zero_mode_context_type = typename Kernel::zero_mode_context_type;
 
    private:
+    // Compile-time list 0, 1, ..., MaxDerivativeOrder. Helpers unpack this list
+    // to call kernels whose derivative order is a template argument.
     using orders = std::make_index_sequence<MaxDerivativeOrder + 1>;
     using real_space_operator_pack_type =
         decltype(spatial_derivative_detail::real_operator_pack_type<Kernel>(orders{}));
@@ -558,6 +610,24 @@ class SpatialDerivativeBundle
             return kernel_.template spatial_derivative<Order>();
     }
 
+    /** @brief Build one real-space operator for each derivative order.
+     * @param displacement Same pair displacement passed to real_space().
+     * @return Operators for those orders, stored together for later contraction.
+     *
+     * real_space() is the public entry point. This private helper exists to
+     * unpack its list of orders into the template arguments `Order...`.
+     * The unnamed second argument is that compile-time list, including zero
+     * for the base field. Only its type is needed; it carries no runtime data.
+     * For orders 0, 1, and 2, the expression ending in `...` below expands
+     * into three calls, one to each derivative kernel. A runtime loop cannot
+     * supply these template arguments, and the operators can have different
+     * types. The two functions are stages of one evaluation, not two separate
+     * evaluations of the interaction.
+     *
+     * If the base kernel explicitly supports shared preparation, prepare the
+     * radial calculations once and reuse them for all orders. Otherwise call
+     * each derivative kernel's real_space() separately.
+     */
     template <std::size_t... Order>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto real_space_impl(
         const coordinate_type& displacement, std::index_sequence<Order...>) const noexcept
@@ -742,10 +812,23 @@ class SpatialDerivativeBundle
 
     static constexpr std::size_t derivative_order = MaxDerivativeOrder;
 
+    /** @brief Store a base kernel, including its numerical parameters.
+     * @param kernel Kernel whose field and additional derivatives are requested.
+     */
     explicit SpatialDerivativeBundle(Kernel kernel) noexcept : kernel_(std::move(kernel)) {}
 
+    /// Return the stored base kernel by reference, for inspecting its parameters.
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
 
+    /** @brief Build the real-space operators for all requested orders.
+     * @param displacement Pair displacement in the base kernel's convention.
+     * @return One operator per order, to be applied to a source by contract().
+     *         These are operators, not field values summed over particles.
+     *
+     * This public entry point forwards to real_space_impl(), which expands
+     * the compile-time list of derivative orders. It does not evaluate any
+     * operators itself or repeat the helper's work.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& displacement) const noexcept
     {
@@ -756,8 +839,14 @@ class SpatialDerivativeBundle
     using reciprocal_preparation_kernel =
         std::conditional_t<detail::PreparedReciprocalKernel<Kernel>, SpatialDerivativeBundle, void>;
 
-    /** @brief Pack field factors once; each mode projects its source only once.
-     * Each derivative order retains its own i*k phase and packed field layout.
+    /** @brief Prepare reusable source and field factors for one Fourier mode.
+     * @param k Cartesian wavevector in the base kernel's convention.
+     * @return Source factors shared by all orders, and field factors in the
+     *         bundle's result layout, including each derivative's complex phase.
+     *
+     * Used by the PME evaluator when the base kernel supports this factorization.
+     * This method prepares coefficients; it does not transform grids or evaluate
+     * particle fields.
      */
     [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
         requires detail::PreparedReciprocalKernel<Kernel>
@@ -787,20 +876,43 @@ class SpatialDerivativeBundle
         return result;
     }
 
+    /** @brief Build the Fourier operator for all requested derivatives.
+     * @param wavevector Cartesian wavevector in the base kernel's convention.
+     * @return Real and imaginary operator parts, including the powers of i*k
+     *         needed for each derivative. No source has been applied yet.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
     reciprocal_space(const coordinate_type& wavevector) const noexcept
     {
         return reciprocal_space_impl(wavevector);
     }
 
+    /** @brief Collect the base and derivative kernels' self operators.
+     * @return One self operator per order, to be applied using contract().
+     *         Their signs and conventions are inherited from those kernels.
+     */
     [[nodiscard]] self_operator_type self() const noexcept { return self_impl(orders{}); }
 
+    /** @brief Collect the zero-wavevector contributions for all orders.
+     * @param context System information required by the base kernel's zero mode.
+     * @return Field values in the bundle's result layout, ready to accumulate.
+     *         Unlike real_space() and self(), this returns values, not operators.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     zero_mode(const zero_mode_context_type& context) const noexcept
     {
         return zero_mode_impl(context, orders{});
     }
 
+    /** @brief Apply a bundle operator to one source and pack the field values.
+     * @param op Operator pack from real_space() or self(), or one real-valued
+     *        component of the split complex reciprocal operator. The evaluator
+     *        handles the real and imaginary Fourier components separately.
+     * @param source Source tensor or compatible tensor view in the base kernel's
+     *        representation, with the same component meaning and shape.
+     * @return Field and derivatives in result_layout, without a target-moment
+     *         contraction or a sum over other sources.
+     */
     template <class Operator, detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract(const Operator& op,
                                                             const Source&   source) const noexcept
