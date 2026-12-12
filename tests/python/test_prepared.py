@@ -140,6 +140,25 @@ def test_spatial_derivative_bundle_uses_layout_helpers():
     assert ew.spatial_derivative_channel(1, (1, 0, 0)) == 1
 
 
+@pytest.mark.parametrize("representation", ["symmetric", "tesseral"])
+def test_compressed_field_and_bundle_shapes(representation):
+    kernel = ew.MultipoleKernel(0.8, multipole_order=0, representation=representation)
+    assert kernel.spatial_derivative_bundle(order=1).result_shape == (9,)
+    derivative = ew.MultipoleKernel(
+        0.8, multipole_order=0, derivative_order=1, representation=representation
+    )
+    assert derivative.result_shape == (6,)
+    assert derivative.spatial_derivative_bundle(order=1).result_shape == (16,)
+    strain = ew.MultipoleKernel(
+        0.8,
+        multipole_order=0,
+        derivative_order=1,
+        representation=representation,
+        strain=True,
+    )
+    assert strain.result_shape == (6, 3, 3)
+
+
 def test_arbitrary_buffers_and_strides():
     e = ew.Executor(threads=1)
     p = ew.PreparedPlan(np.eye(3) * 6, [ew.CoulombPotentialKernel(0.8)], 2.0, 2.5, e)

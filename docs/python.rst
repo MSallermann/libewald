@@ -93,8 +93,15 @@ kernel and its strain variant in one list to share Fourier work.
 Call ``kernel.spatial_derivative_bundle(order=1)`` on a kernel that provides
 spatial derivatives. The requested order must have been compiled into the
 kernel; unsupported orders raise ``NotImplementedError``. The result contains
-the field and symmetric Cartesian derivatives through that order. Use
-``spatial_derivative_channel`` when indexing its final axis.
+the field and symmetric Cartesian derivatives through that order. For Cartesian
+kernels, use ``spatial_derivative_channel`` when indexing the final derivative
+axis. Symmetric and tesseral kernels instead return a single packed axis of
+fully symmetric field tensors, grouped by rank. With base field rank ``r``
+(``derivative_order + 1``), include the field indices in the x/y/z counts and
+use ``spatial_derivative_channel(r + order, counts) -
+spatial_derivative_channel_count(r - 1)`` as the flat component index.
+Always allocate from the returned kernel's result shape. See :doc:`kernels`
+for the component ordering and strain layout.
 
 Buffers, stages and reuse
 -------------------------

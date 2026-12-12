@@ -14,6 +14,7 @@
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>

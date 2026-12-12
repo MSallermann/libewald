@@ -143,3 +143,263 @@ TEST_CASE("Compressed multipole representations agree through PME", "[multipole]
         }
 }
 #endif
+
+#include <libewald/ewald/spatial_derivatives.hpp>
+#include <libewald/ewald/strain.hpp>
+
+namespace
+{
+template <std::size_t Rank, class Packed, class Full>
+void require_symmetric_close(const Packed& packed, const Full& full)
+{
+    static_assert(Packed::size == libewald::SymmetricCartesianLayout<Rank>::component_count);
+    for (std::size_t i = 0; i < Full::size; ++i)
+        REQUIRE(packed.data()[libewald::SymmetricCartesianLayout<Rank>::from_cartesian(i)] ==
+                Catch::Approx(full.data()[i]).margin(2e-10));
+}
+
+template <class Base, class Source, class FullSource, std::size_t... Orders>
+void check_packed_derivatives(const Source&     source,
+                              const FullSource& full_source,
+                              std::index_sequence<Orders...>)
+{
+    constexpr auto base_rank = Base::symmetric_result_rank;
+    using Bundle             = libewald::SpatialDerivativeBundle<Base, 4>;
+    using Layout             = typename Bundle::result_layout;
+    static_assert(Bundle::result_type::size == Layout::component_count);
+    const Base                  base(0.7);
+    const Bundle                bundle(base);
+    libewald::Tensor<double, 3> r;
+    r(0)   = 0.7;
+    r(1)   = -0.3;
+    r(2)   = 0.4;
+    auto k = r;
+    // Exercise reciprocal coordinate planes: reconstruction must not divide by k.
+    k(0)                            = 0;
+    const auto real                 = bundle.contract(bundle.real_space(r), source);
+    const auto self                 = bundle.contract(bundle.self(), source);
+    const auto reciprocal           = bundle.reciprocal_space(k);
+    const auto reciprocal_real      = bundle.contract(reciprocal.real, source);
+    const auto reciprocal_imaginary = bundle.contract(reciprocal.imaginary, source);
+    typename Base::zero_mode_context_type context;
+    context.volume                = 10;
+    context.external_permittivity = 1;
+    context.total_dipole(0)       = 0.3;
+    const auto zero               = bundle.zero_mode(context);
+
+    const auto check = [&]<std::size_t Order>()
+    {
+        constexpr auto rank = base_rank + Order;
+        using Kernel        = typename Base::template spatial_derivative_kernel<Order>;
+        using Cartesian     = libewald::CartesianMultipoleKernel<Base::multipole_order, rank - 1>;
+        const Kernel    kernel(0.7);
+        const Cartesian cartesian(0.7);
+        const auto      op = kernel.real_space(r);
+        static_assert(decltype(op)::size == Kernel::result_type::size * Source::size);
+        const auto value    = kernel.contract(op, source);
+        const auto expected = libewald::contract(cartesian.real_space(r), full_source);
+        require_symmetric_close<rank>(value, expected);
+        require_symmetric_close<rank>(kernel.contract(kernel.self(), source),
+                                      libewald::contract(cartesian.self(), full_source));
+        require_symmetric_close<rank>(kernel.zero_mode(context), cartesian.zero_mode(context));
+        require_close(kernel.contract(op, source, libewald::make_contraction_layout(op, source)),
+                      value);
+        const auto                   reciprocal_op        = kernel.reciprocal_space(k);
+        const auto                   cartesian_reciprocal = cartesian.reciprocal_space(k);
+        typename Kernel::result_type rec_real{}, rec_imaginary{};
+        if constexpr (libewald::detail::SplitComplexOperatorType<decltype(reciprocal_op)>)
+        {
+            rec_imaginary = kernel.contract(reciprocal_op.imaginary, source);
+            require_symmetric_close<rank>(
+                rec_imaginary, libewald::contract(cartesian_reciprocal.imaginary, full_source));
+        }
+        else
+        {
+            rec_real = kernel.contract(reciprocal_op, source);
+            require_symmetric_close<rank>(rec_real,
+                                          libewald::contract(cartesian_reciprocal, full_source));
+        }
+        const auto self_value = kernel.contract(kernel.self(), source);
+        const auto zero_value = kernel.zero_mode(context);
+        for (std::size_t i = 0; i < Kernel::result_type::size; ++i)
+        {
+            const auto offset = Layout::template offset<Order> + i;
+            REQUIRE(real.data()[offset] == Catch::Approx(value.data()[i]).margin(2e-10));
+            REQUIRE(self.data()[offset] == Catch::Approx(self_value.data()[i]).margin(2e-10));
+            REQUIRE(zero.data()[offset] == Catch::Approx(zero_value.data()[i]).margin(2e-10));
+            REQUIRE(reciprocal_real.data()[offset] ==
+                    Catch::Approx(rec_real.data()[i]).margin(2e-10));
+            REQUIRE(reciprocal_imaginary.data()[offset] ==
+                    Catch::Approx(rec_imaginary.data()[i]).margin(2e-10));
+        }
+        // Every Cartesian permutation maps to the same stored bundle component.
+        for (std::size_t i = 0; i < decltype(expected)::size; ++i)
+        {
+            auto derivative = i % libewald::detail::spatial_derivative::power_of_three<Order>();
+            libewald::SpatialDerivativeIndex counts{};
+            for (std::size_t d = 0; d < Order; ++d)
+            {
+                if (derivative % 3 == 0) ++counts.x;
+                if (derivative % 3 == 1) ++counts.y;
+                if (derivative % 3 == 2) ++counts.z;
+                derivative /= 3;
+            }
+            const auto component =
+                i / libewald::detail::spatial_derivative::power_of_three<Order>();
+            REQUIRE(real.data()[Layout::component_for(component, counts)] ==
+                    Catch::Approx(expected.data()[i]).margin(2e-10));
+        }
+
+        const libewald::StrainDerivativeKernel strain(kernel);
+        const libewald::StrainDerivativeKernel cartesian_strain(cartesian);
+        static_assert(decltype(strain)::result_type::size == Kernel::result_type::size * 9);
+        const auto strain_value = strain.contract(strain.real_space(r), source);
+        const auto full_strain =
+            cartesian_strain.contract(cartesian_strain.real_space(r), full_source);
+        for (std::size_t i = 0; i < decltype(expected)::size; ++i)
+            for (std::size_t ab = 0; ab < 9; ++ab)
+                REQUIRE(
+                    strain_value
+                        .data()[libewald::SymmetricCartesianLayout<rank>::from_cartesian(i) * 9 +
+                                ab] == Catch::Approx(full_strain.data()[i * 9 + ab]).margin(2e-9));
+    };
+    (check.template operator()<Orders>(), ...);
+}
+}  // namespace
+
+TEST_CASE("Symmetric and tesseral results retain full field symmetry through bundles",
+          "[multipole][derivatives][strain]")
+{
+    using Symmetric = libewald::SymmetricMultipoleKernel<2>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<2>;
+    static_assert(std::same_as<Symmetric::result_type, Tesseral::result_type>);
+    static_assert(libewald::SpatialDerivativeBundle<Symmetric, 4>::result_type::size == 55);
+    static_assert(libewald::SpatialDerivativeBundle<Tesseral, 4>::result_type::size == 55);
+    Symmetric::source_type symmetric;
+    Tesseral::source_type  tesseral;
+    for (std::size_t i = 0; i < symmetric.size; ++i) symmetric(i) = 0.2 * (i + 1);
+    for (std::size_t i = 0; i < tesseral.size; ++i) tesseral(i) = 0.3 * (i + 1);
+    check_packed_derivatives<Symmetric>(symmetric,
+                                        libewald::multipole::expand_symmetric<2>(symmetric),
+                                        std::make_index_sequence<5>{});
+    check_packed_derivatives<Tesseral>(
+        tesseral, libewald::multipole::expand_tesseral<2>(tesseral), std::make_index_sequence<5>{});
+}
+
+TEST_CASE("Packed bundles support scalar sources and nonzero base derivative order",
+          "[multipole][derivatives]")
+{
+    libewald::Tensor<double> charge;
+    charge() = 0.8;
+    check_packed_derivatives<libewald::SymmetricMultipoleKernel<0>>(
+        charge, charge, std::make_index_sequence<5>{});
+    check_packed_derivatives<libewald::TesseralMultipoleKernel<0, 1>>(
+        charge, charge, std::make_index_sequence<5>{});
+    libewald::SymmetricMultipoleKernel<1>::source_type dipole;
+    dipole(0) = 0.2;
+    dipole(1) = -0.5;
+    dipole(2) = 0.3;
+    check_packed_derivatives<libewald::SymmetricMultipoleKernel<1>>(
+        dipole, dipole, std::make_index_sequence<5>{});
+}
+
+#ifdef LIBEWALD_HAS_FFTW
+TEST_CASE("Packed derivative bundles preserve direct and PME evaluations",
+          "[multipole][derivatives][pme]")
+{
+    using Cartesian = libewald::SpatialDerivativeBundle<libewald::CartesianMultipoleKernel<1>, 4>;
+    using Symmetric = libewald::SpatialDerivativeBundle<libewald::SymmetricMultipoleKernel<1>, 4>;
+    using Tesseral  = libewald::SpatialDerivativeBundle<libewald::TesseralMultipoleKernel<1>, 4>;
+    libewald::TensorField<double, 3> positions(2), sources(2), tesseral_sources(2);
+    positions(1, 0) = 1.2;
+    positions(1, 1) = 0.4;
+    positions(1, 2) = -0.3;
+    for (std::size_t p = 0; p < 2; ++p)
+    {
+        for (std::size_t a = 0; a < 3; ++a) sources(p, a) = (p ? -0.2 : 0.3) * (a + 1);
+        const auto tesseral = libewald::multipole::pack_tesseral<1>(sources[p]);
+        for (std::size_t a = 0; a < 3; ++a) tesseral_sources(p, a) = tesseral(a);
+    }
+    libewald::Tensor<double, 3, 3> lattice;
+    for (std::size_t a = 0; a < 3; ++a) lattice(a, a) = 6;
+    const libewald::PeriodicCell<double> cell(lattice);
+    const libewald::EwaldCutoffs<double> cutoffs{2.0, 2.01};
+    const libewald::GridShape            grid{8, 8, 8};
+    Cartesian::zero_mode_context_type    context;
+    context.volume                = cell.volume();
+    context.external_permittivity = 1;
+    context.total_dipole(0)       = 0.1;
+    const Cartesian cartesian(libewald::CartesianMultipoleKernel<1>(0.7));
+    const Symmetric symmetric(libewald::SymmetricMultipoleKernel<1>(0.7));
+    const Tesseral  tesseral(libewald::TesseralMultipoleKernel<1>(0.7));
+    for (bool mesh : {false, true})
+    {
+        const auto evaluate = [&](const auto& kernel, const auto& input)
+        {
+            if (mesh)
+                return test_support::mesh(cell,
+                                          kernel,
+                                          positions,
+                                          input,
+                                          cutoffs,
+                                          grid,
+                                          context,
+                                          libewald::FftwBackend<>{1});
+            return test_support::direct(cell, kernel, positions, input, cutoffs, context);
+        };
+        const auto expected  = evaluate(cartesian, sources);
+        const auto packed    = evaluate(symmetric, sources);
+        const auto spherical = evaluate(tesseral, tesseral_sources);
+        for (std::size_t p = 0; p < 2; ++p)
+            for (std::size_t a = 0; a < 3; ++a)
+                for (std::size_t c = 0; c < Cartesian::channel_count; ++c)
+                {
+                    const auto index = Symmetric::result_layout::component_for(
+                        a, libewald::SpatialDerivativeLayout<4>::channel_index(c));
+                    REQUIRE(packed(p, index) == Catch::Approx(expected(p, a, c)).margin(1e-10));
+                    REQUIRE(spherical(p, index) == Catch::Approx(expected(p, a, c)).margin(1e-10));
+                }
+    }
+}
+#endif
+
+TEST_CASE("Packed field operators retain conversion, strides and reciprocal strain",
+          "[multipole][contraction][strain]")
+{
+    using Cartesian = libewald::CartesianMultipoleKernel<2, 2>;
+    using Symmetric = libewald::SymmetricMultipoleKernel<2, 2>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<2, 2>;
+    libewald::Tensor<double, 3> r;
+    r(0) = 0.7;
+    r(1) = -0.3;
+    r(2) = 0.4;
+    const Cartesian cartesian(0.7);
+    const Symmetric symmetric(0.7);
+    const Tesseral  tesseral(0.7);
+    require_close(symmetric.real_space(r),
+                  libewald::multipole::pack_symmetric_operator<3, 2>(cartesian.real_space(r)));
+    require_close(tesseral.real_space(r),
+                  libewald::multipole::pack_tesseral_operator<3, 2>(cartesian.real_space(r)));
+    std::array<double, 12>          storage{};
+    libewald::TensorView<double, 6> source(storage.data(), {2});
+    for (std::size_t i = 0; i < 6; ++i) source(i) = 0.2 * (i + 1);
+    const auto full_source = libewald::multipole::expand_symmetric<2>(source);
+    const auto op          = symmetric.real_space(r);
+    require_symmetric_close<3>(
+        symmetric.contract(op, source, libewald::make_contraction_layout(op, source)),
+        libewald::contract(cartesian.real_space(r), full_source));
+    const auto tesseral_source  = libewald::multipole::pack_tesseral<2>(full_source);
+    const auto traceless_source = libewald::multipole::expand_tesseral<2>(tesseral_source);
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b)
+        {
+            const auto full = cartesian.reciprocal_space_strain(r, a, b).imaginary;
+            require_symmetric_close<3>(
+                symmetric.contract(symmetric.reciprocal_space_strain(r, a, b).imaginary, source),
+                libewald::contract(full, full_source));
+            require_symmetric_close<3>(
+                tesseral.contract(tesseral.reciprocal_space_strain(r, a, b).imaginary,
+                                  tesseral_source),
+                libewald::contract(full, traceless_source));
+        }
+}

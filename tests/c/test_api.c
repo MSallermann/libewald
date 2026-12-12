@@ -119,9 +119,47 @@ static void run(ew_method method)
     ew_context_destroy(c);
     ew_executor_destroy(e);
 }
+/* Compressed kernels pack the field axes as well as their sources. */
+static void check_packed_result_shapes(void)
+{
+    ew_status (*factories[])(const ew_multipole_kernel_options*, ew_kernel**) = {
+        ew_symmetric_multipole_create, ew_tesseral_multipole_create};
+    const unsigned order = LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 ? 1 : 0;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        ew_multipole_kernel_options options = {EW_ABI_VERSION,
+                                               sizeof(ew_multipole_kernel_options),
+                                               .8,
+                                               0,
+                                               order,
+                                               EW_FLOAT64,
+                                               EW_OPENMP,
+                                               EW_KERNEL_DEFAULT};
+        ew_kernel*                  kernel  = NULL;
+        ew_kernel*                  bundle  = NULL;
+        ew_kernel_info              info;
+        OK(factories[i](&options, &kernel));
+        OK(ew_kernel_get_info(kernel, &info));
+        const size_t count = (order + 2) * (order + 3) / 2;
+        CHECK(info.result_rank == 1 && info.result_shape[0] == count);
+        OK(ew_kernel_spatial_derivative_bundle_create(kernel, order, &bundle));
+        OK(ew_kernel_get_info(bundle, &info));
+        CHECK(info.result_rank == 1 && info.result_shape[0] == (order ? 16 : 3));
+        ew_kernel_destroy(bundle);
+        ew_kernel_destroy(kernel);
+        options.flags = EW_KERNEL_STRAIN;
+        OK(factories[i](&options, &kernel));
+        OK(ew_kernel_get_info(kernel, &info));
+        CHECK(info.result_rank == 3 && info.result_shape[0] == count && info.result_shape[1] == 3 &&
+              info.result_shape[2] == 3);
+        ew_kernel_destroy(kernel);
+    }
+}
+
 int main(void)
 {
     CHECK(ew_abi_version() == EW_ABI_VERSION);
+    check_packed_result_shapes();
     run(EW_DIRECT);
 #ifdef LIBEWALD_HAS_FFTW
     run(EW_PME);

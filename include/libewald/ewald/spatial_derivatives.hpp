@@ -24,18 +24,20 @@
  * ``Order`` spatial derivatives, and ``spatial_derivative<Order>()`` constructs
  * a value of that type.  The latter carries the same parameters as the base
  * kernel.  The built-in multipole kernels provide this interface.  The
- * output's final axis contains the channels in this
+ * ordinary output's final axis contains the channels in this
  * order: order zero, then ``(x)``, ``(y)``, ``(z)``, then ``(xx)``, ``(xy)``,
  * ``(xz)``, ``(yy)``, ``(yz)``, ``(zz)``, and so on.  The preceding axes are
  * the base kernel's result axes.  ``SpatialDerivativeLayout<MaxOrder>``
  * provides the channel count and maps a channel to its unordered Cartesian
- * multi-index.
+ * multi-index. Kernels declaring ``symmetric_result_rank`` instead concatenate
+ * fully symmetric field tensors; see ``SymmetricDerivativeLayout``.
  */
 
 #include <array>
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
 #include <type_traits>
@@ -235,6 +237,33 @@ consteval bool derivative_result_layout() noexcept
     }
 }
 
+/// Zero selects the ordinary appended-axis layout; multipole fields have positive rank.
+template <class Kernel>
+inline constexpr std::size_t symmetric_rank = []
+{
+    if constexpr (requires { Kernel::symmetric_result_rank; })
+        return Kernel::symmetric_result_rank;
+    else
+        return std::size_t{0};
+}();
+
+template <std::size_t BaseRank, std::size_t Order>
+consteval std::size_t symmetric_offset() noexcept
+{
+    std::size_t offset = 0;
+    if constexpr (Order > 0)
+        for (std::size_t d = 0; d < Order; ++d)
+            offset += (BaseRank + d + 1) * (BaseRank + d + 2) / 2;
+    return offset;
+}
+
+template <class Kernel, std::size_t MaxOrder>
+using bundle_result_t = std::conditional_t<
+    symmetric_rank<Kernel> == 0,
+    appended_result_t<typename Kernel::result_type, total_channel_count<MaxOrder>>,
+    Tensor<typename Kernel::result_type::value_type,
+           symmetric_offset<symmetric_rank<Kernel>, MaxOrder + 1>()>>;
+
 template <class Kernel, std::size_t Order>
 consteval bool valid_derivative() noexcept
 {
@@ -249,9 +278,16 @@ consteval bool valid_derivative() noexcept
                std::same_as<typename Derivative::source_type, typename Kernel::source_type> &&
                std::same_as<typename Derivative::zero_mode_context_type,
                             typename Kernel::zero_mode_context_type> &&
-               derivative_result_layout<typename Kernel::result_type,
-                                        typename Derivative::result_type,
-                                        Order>();
+               ([] {
+                   if constexpr (symmetric_rank<Kernel> != 0)
+                       return symmetric_rank<Derivative> == symmetric_rank<Kernel> + Order &&
+                              Derivative::result_type::size ==
+                                  component_count<symmetric_rank<Kernel> + Order>;
+                   else
+                       return derivative_result_layout<typename Kernel::result_type,
+                                                       typename Derivative::result_type,
+                                                       Order>();
+               }());
     }
 }
 
@@ -269,19 +305,29 @@ template <class Kernel, std::size_t... Orders>
 auto self_operator_pack_type(std::index_sequence<Orders...>)
     -> ValuePack<typename derivative_kernel_t<Kernel, Orders>::self_operator_type...>;
 
-template <class Result, std::size_t MaxOrder, std::size_t Order>
+template <class Result, std::size_t MaxOrder, std::size_t Order, std::size_t BaseRank = 0>
 LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noexcept
 {
-    constexpr std::size_t channels = total_channel_count<MaxOrder>;
-    constexpr std::size_t offset   = channel_offset<Order>();
-    for (std::size_t component = 0; component < Result::size / channels; ++component)
+    if constexpr (BaseRank != 0)
     {
-        for (std::size_t local = 0; local < component_count<Order>; ++local)
+        constexpr auto offset = symmetric_offset<BaseRank, Order>();
+        for (std::size_t i = 0; i < component_count<BaseRank + Order>; ++i)
+            packed.data()[offset + i] = value.data()[i];
+    }
+    else
+    {
+        constexpr std::size_t channels = total_channel_count<MaxOrder>;
+        constexpr std::size_t offset   = channel_offset<Order>();
+        for (std::size_t component = 0; component < Result::size / channels; ++component)
         {
-            const auto indices = component_index(Order, local);
-            const auto source_component =
-                component * power_of_three<Order>() + ordered_component_index(indices);
-            packed.data()[component * channels + offset + local] = value.data()[source_component];
+            for (std::size_t local = 0; local < component_count<Order>; ++local)
+            {
+                const auto indices = component_index(Order, local);
+                const auto source_component =
+                    component * power_of_three<Order>() + ordered_component_index(indices);
+                packed.data()[component * channels + offset + local] =
+                    value.data()[source_component];
+            }
         }
     }
 }
@@ -407,6 +453,40 @@ struct SpatialDerivativeLayout
     }
 };
 
+/** @brief Consecutive symmetric field tensors of ranks BaseRank through BaseRank+MaxOrder.
+ * Unlike SpatialDerivativeLayout, the field indices share symmetry with derivative indices.
+ */
+template <std::size_t BaseRank, std::size_t MaxOrder>
+struct SymmetricDerivativeLayout
+{
+    static constexpr std::size_t component_count =
+        detail::spatial_derivative::symmetric_offset<BaseRank, MaxOrder + 1>();
+
+    template <std::size_t Order>
+    static constexpr std::size_t offset =
+        detail::spatial_derivative::symmetric_offset<BaseRank, Order>();
+
+    /// @brief Locate a Cartesian base-field component and an unordered spatial derivative.
+    LIBEWALD_HOST_DEVICE static constexpr std::size_t component_for(
+        std::size_t base_cartesian, SpatialDerivativeIndex derivative) noexcept
+    {
+        const auto order = derivative.x + derivative.y + derivative.z;
+        assert(order <= MaxOrder);
+        std::array<std::size_t, 3> counts{derivative.x, derivative.y, derivative.z};
+        for (std::size_t i = 0; i < BaseRank; ++i)
+        {
+            ++counts[base_cartesian % 3];
+            base_cartesian /= 3;
+        }
+        assert(base_cartesian == 0);
+        std::size_t start = 0;
+        for (std::size_t d = 0; d < order; ++d)
+            start += (BaseRank + d + 1) * (BaseRank + d + 2) / 2;
+        const auto remainder = counts[1] + counts[2];
+        return start + remainder * (remainder + 1) / 2 + counts[2];
+    }
+};
+
 /** @brief Whether a kernel supplies compatible analytic spatial derivatives.
  *
  * A participating kernel provides a ``spatial_derivative_kernel<Order>`` type
@@ -428,9 +508,13 @@ concept SpatialDerivativeProvider =
  * The bundle is itself an ordinary Ewald kernel and can therefore be passed
  * to ``FieldKernel`` and ``PreparedPlan``.  Its result shape is the base result
  * shape with one final axis of
- * ``sum(d + 1 choose 2, d = 0..MaxDerivativeOrder)`` channels.  In reciprocal
+ * ``sum(d + 2 choose 2, d = 0..MaxDerivativeOrder)`` channels.  In reciprocal
  * space one base operator is reused: each channel is generated by multiplying
  * it by the corresponding symmetric product of ``i*k``.
+ * Kernels declaring ``symmetric_result_rank`` use a single packed result axis
+ * containing consecutive full-field ranks instead. ``result_layout`` provides
+ * its indexing, and ``result_type::size`` its storage size. ``channel_count``
+ * counts derivative factors, not packed output components.
  */
 template <class Kernel, std::size_t MaxDerivativeOrder>
     requires SpatialDerivativeProvider<Kernel, MaxDerivativeOrder>
@@ -443,8 +527,12 @@ class SpatialDerivativeBundle
     using base_result_type = typename Kernel::result_type;
     static constexpr std::size_t channel_count =
         SpatialDerivativeLayout<MaxDerivativeOrder>::channel_count;
-    using result_type =
-        spatial_derivative_detail::appended_result_t<base_result_type, channel_count>;
+    using result_type   = spatial_derivative_detail::bundle_result_t<Kernel, MaxDerivativeOrder>;
+    using result_layout = std::conditional_t<
+        spatial_derivative_detail::symmetric_rank<Kernel> != 0,
+        SymmetricDerivativeLayout<spatial_derivative_detail::symmetric_rank<Kernel>,
+                                  MaxDerivativeOrder>,
+        SpatialDerivativeLayout<MaxDerivativeOrder>>;
     using base_component_type = spatial_derivative_detail::base_reciprocal_component_t<Kernel>;
     using reciprocal_component_type = spatial_derivative_detail::
         ReciprocalComponent<base_component_type, scalar_type, channel_count>;
@@ -492,8 +580,11 @@ class SpatialDerivativeBundle
     {
         const auto value = detail::contract_with_kernel(
             derivative_kernel<Order>(), spatial_derivative_detail::get<Order>(operators), source);
-        spatial_derivative_detail::pack_derivative<result_type, MaxDerivativeOrder, Order>(result,
-                                                                                           value);
+        spatial_derivative_detail::pack_derivative<
+            result_type,
+            MaxDerivativeOrder,
+            Order,
+            spatial_derivative_detail::symmetric_rank<Kernel>>(result, value);
     }
 
     template <std::size_t... Order, class OperatorPack, class Source>
@@ -510,7 +601,11 @@ class SpatialDerivativeBundle
         const zero_mode_context_type& context, std::index_sequence<Order...>) const noexcept
     {
         result_type result;
-        (spatial_derivative_detail::pack_derivative<result_type, MaxDerivativeOrder, Order>(
+        (spatial_derivative_detail::pack_derivative<
+             result_type,
+             MaxDerivativeOrder,
+             Order,
+             spatial_derivative_detail::symmetric_rank<Kernel>>(
              result, derivative_kernel<Order>().zero_mode(context)),
          ...);
         return result;
@@ -523,10 +618,46 @@ class SpatialDerivativeBundle
         const auto value =
             detail::contract_with_kernel(kernel_, operator_value.operator_value, source);
         result_type result;
-        for (std::size_t component = 0; component < base_result_type::size; ++component)
-            for (std::size_t channel = 0; channel < channel_count; ++channel)
-                result.data()[component * channel_count + channel] =
-                    value.data()[component] * operator_value.factors[channel];
+        if constexpr (spatial_derivative_detail::symmetric_rank<Kernel> != 0)
+        {
+            // Split a canonical full index into a base field and appended derivatives.
+            // No division by k is needed, including on reciprocal coordinate planes.
+            constexpr auto mapping = []
+            {
+                std::array<std::array<std::size_t, 2>, result_type::size> mapping{};
+                constexpr auto base_rank = spatial_derivative_detail::symmetric_rank<Kernel>;
+                std::size_t    output    = 0;
+                for (std::size_t order = 0; order <= MaxDerivativeOrder; ++order)
+                    for (std::size_t local = 0;
+                         local < (base_rank + order + 1) * (base_rank + order + 2) / 2;
+                         ++local)
+                    {
+                        auto index =
+                            spatial_derivative_detail::component_index(base_rank + order, local);
+                        std::size_t remaining = base_rank;
+                        const auto  x         = index.x < remaining ? index.x : remaining;
+                        remaining -= x;
+                        const auto y = index.y < remaining ? index.y : remaining;
+                        remaining -= y;
+                        const auto z = remaining;
+                        const auto base_component =
+                            SymmetricCartesianLayout<base_rank>::component_for(x, y, z);
+                        const auto channel =
+                            SpatialDerivativeLayout<MaxDerivativeOrder>::channel_for(
+                                {index.x - x, index.y - y, index.z - z});
+                        mapping[output++] = {base_component, channel};
+                    }
+                return mapping;
+            }();
+            for (std::size_t output = 0; output < result_type::size; ++output)
+                result.data()[output] =
+                    value.data()[mapping[output][0]] * operator_value.factors[mapping[output][1]];
+        }
+        else
+            for (std::size_t component = 0; component < base_result_type::size; ++component)
+                for (std::size_t channel = 0; channel < channel_count; ++channel)
+                    result.data()[component * channel_count + channel] =
+                        value.data()[component] * operator_value.factors[channel];
         return result;
     }
 

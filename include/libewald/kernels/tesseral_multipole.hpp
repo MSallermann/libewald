@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
@@ -24,6 +25,8 @@ namespace libewald
  * by cosine/sine pairs ``(1c, 1s, 2c, 2s, ...)``.  The corresponding Cartesian
  * tensor is symmetric and traceless.  Operators use the same compact source
  * axis, so the real-space path evaluates only independent source components.
+ * The result and operator field axis are packed symmetric Cartesian tensors;
+ * no tracelessness constraint is imposed on the field.
  */
 template <std::size_t               MultipoleOrder,
           std::size_t               DerivativeOrder = 0,
@@ -39,7 +42,7 @@ class TesseralMultipoleKernel
     using scalar_type              = Real;
     using coordinate_type          = Tensor<Real, 3>;
     using source_type              = multipole::TesseralSource<MultipoleOrder, Real>;
-    using result_type              = detail::CartesianTensor<DerivativeOrder + 1, Real>;
+    using result_type              = SymmetricCartesianTensor<DerivativeOrder + 1, Real>;
     using real_space_operator_type = TesseralOperator;
     using reciprocal_space_operator_type =
         std::conditional_t<operator_rank % 2 == 0,
@@ -49,6 +52,8 @@ class TesseralMultipoleKernel
     using zero_mode_context_type                  = MultipoleZeroModeContext<Real>;
     static constexpr std::size_t multipole_order  = MultipoleOrder;
     static constexpr std::size_t derivative_order = DerivativeOrder;
+    /// Rank of the fully symmetric field, independent of its single storage axis.
+    static constexpr std::size_t symmetric_result_rank = field_rank;
 
     /** @brief Kernel type for an additional spatial derivative order. */
     template <std::size_t AdditionalOrder>
@@ -57,7 +62,10 @@ class TesseralMultipoleKernel
                                                               Convention,
                                                               Real>;
 
-    explicit TesseralMultipoleKernel(Real alpha) noexcept : alpha_(alpha) { assert(alpha > 0); }
+    LIBEWALD_HOST_DEVICE explicit TesseralMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
+    {
+        assert(alpha > 0);
+    }
 
     /** @brief Construct the kernel used for an additional spatial derivative. */
     template <std::size_t AdditionalOrder>

@@ -342,6 +342,35 @@ and contraction stages:
   packing an arbitrary Cartesian tensor projects it onto its symmetric-traceless
   part.
 
+Both kernels return ``SymmetricCartesianTensor<D + 1, Real>``: one packed
+axis of ``binomial(D + 3, 2)`` ordinary Cartesian field components. The
+field is symmetric, but is not assumed traceless, including for tesseral
+sources. Components follow lexicographic unordered Cartesian indices:
+``xx, xy, xz, yy, yz, zz`` for rank two. Use
+``SymmetricCartesianLayout<Rank>::from_cartesian(linear)`` to map a full
+row-major Cartesian component to packed storage, or
+``multipole::expand_symmetric<Rank>`` to explicitly expand it. No permutation
+weights are attached to result components; a contraction over packed symmetric
+indices must account for their multiplicities.
+
+Operators pack both their field and source axes. The strain wrapper retains
+this field packing and appends the two independent deformation axes, giving
+shape ``(binomial(D + 3, 2), 3, 3)``.
+
+``SpatialDerivativeBundle<Kernel, MaxOrder>`` preserves the full field symmetry
+for these kernels. Its one-dimensional result concatenates tensors of ranks
+``D + 1`` through ``D + MaxOrder + 1``. For a base vector field and derivatives
+through order four, the blocks contain ``3, 6, 10, 15, 21`` values (55 total).
+``Bundle::result_layout`` names ``SymmetricDerivativeLayout<D + 1, MaxOrder>``;
+its ``offset<Order>`` locates a block, and
+``component_for(base_cartesian_component, {dx, dy, dz})`` locates any Cartesian
+field derivative, including permutations. ``Bundle::channel_count`` still
+counts the spatial derivative factors used internally; it is not the packed
+result size. Allocate outputs from ``Bundle::result_type``.
+
+This changes result shapes for compressed kernels with nonzero derivative
+order and for their bundles. Cartesian kernels retain their existing layouts.
+
 Both templates accept every compile-time source rank. The C and Python
 built-in factories precompile ranks through the configured maximum, which is
 4 by default and can be changed with

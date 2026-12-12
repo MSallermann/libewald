@@ -53,10 +53,14 @@ Preparation and evaluation
    A kernel that provides spatial derivatives can be transformed with
    ``ew_kernel_spatial_derivative_bundle_create``. The requested order is
    selected at runtime from the derivative orders compiled into that kernel;
-   unsupported orders return ``EW_UNSUPPORTED``. The final result axis contains
-   the field followed by symmetric Cartesian derivative channels. Use
-   ``ew_spatial_derivative_channel`` to locate a channel rather than relying on
-   a numeric layout.
+   unsupported orders return ``EW_UNSUPPORTED``. Cartesian kernels append a
+   symmetric derivative axis, indexed with ``ew_spatial_derivative_channel``.
+   Symmetric and tesseral kernels concatenate fully symmetric field tensors
+   into one packed axis. For base field rank ``r``, pass the combined field
+   and derivative index counts to ``ew_spatial_derivative_channel`` with maximum
+   order ``r + derivative_order``, then subtract
+   ``ew_spatial_derivative_channel_count(r - 1)``. Query the kernel's result
+   shape to allocate outputs; see :doc:`kernels` for layout details.
    Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
    its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
    unsigned multipole derivatives. These factory flags require the current ABI

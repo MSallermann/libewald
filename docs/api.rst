@@ -228,6 +228,15 @@ Tensor contraction
 
 .. doxygenfunction:: libewald::contract
 
+Symmetric Cartesian layouts
+---------------------------
+
+.. doxygenstruct:: libewald::SymmetricCartesianLayout
+   :members:
+
+.. doxygenstruct:: libewald::SymmetricDerivativeLayout
+   :members:
+
 C interface
 -----------
 

@@ -31,10 +31,14 @@ extern "C"
     /** @brief Create a full Cartesian multipole kernel. */
     ew_status ew_cartesian_multipole_create(const ew_multipole_kernel_options* options,
                                             ew_kernel**                        result);
-    /** @brief Create a packed symmetric Cartesian multipole kernel. */
+    /** @brief Create a packed symmetric Cartesian multipole kernel.
+     * Result shape is (binomial(derivative_order + 3, 2)); strain appends (3, 3).
+     */
     ew_status ew_symmetric_multipole_create(const ew_multipole_kernel_options* options,
                                             ew_kernel**                        result);
-    /** @brief Create a real tesseral multipole kernel. */
+    /** @brief Create a real tesseral source kernel with a symmetric Cartesian field.
+     * Result layout is identical to ew_symmetric_multipole_create.
+     */
     ew_status ew_tesseral_multipole_create(const ew_multipole_kernel_options* options,
                                            ew_kernel**                        result);
 

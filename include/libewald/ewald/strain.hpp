@@ -80,6 +80,8 @@ struct StrainReciprocalOperator<SplitComplexOperator<Operator, Real, Imaginary>>
  * @tparam Kernel Kernel satisfying StrainKernel; no energy or multipole traits needed.
  *
  * If the base field has shape (d0, ...), the result has shape (d0, ..., 3, 3).
+ * A packed symmetric field retains its packed axis: shape (components, 3, 3).
+ * Deformation axes remain independent of the symmetric field indices.
  * Sources and zero-mode context retain their base types. The adapter owns a
  * copy of the kernel and applies its contraction to each strain operator.
  *
