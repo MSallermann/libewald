@@ -4,11 +4,48 @@
  * @file kernels/multipole_conversion.hpp
  * @brief Conversions between Cartesian, packed-symmetric, and tesseral moments.
  *
- * The packed-symmetric representation stores one value for each unordered
- * Cartesian index tuple.  The tesseral representation used here is the real,
- * orthonormal solid-harmonic basis for every compile-time rank.  Both
- * conversions are device-callable so kernels can perform them inside their
- * contraction operation without temporary host-side expansion.
+ * Representation conventions:
+ * - Cartesian tensors have Rank axes of length three, in row-major order,
+ *   with x=0, y=1, z=2. Rank zero is a scalar.
+ * - Symmetric sources store (Rank+1)*(Rank+2)/2 ordinary tensor values in
+ *   lexicographic order of nondecreasing index tuples: xx, xy, xz, yy, yz, zz
+ *   at rank two. No permutation weights are stored in the source.
+ * - Tesseral sources store 2*Rank+1 coefficients in the order
+ *   m=0, 1c, 1s, 2c, 2s, ... . The basis tensors are symmetric and traceless,
+ *   orthonormal under the full Cartesian (Frobenius) inner product, not the
+ *   unweighted packed-component inner product or a unit-sphere integral.
+ *   At rank one the basis order is z, x, y. At rank two its polynomials are
+ *   (2*z*z-x*x-y*y)/sqrt(6), sqrt(2)*x*z, sqrt(2)*y*z,
+ *   (x*x-y*y)/sqrt(2), sqrt(2)*x*y, where a polynomial is B_ij*r_i*r_j.
+ *
+ * Source conversion and operator conversion have different weighting rules.
+ * Packed operators include source permutation multiplicities so that ordinary
+ * matrix-vector multiplication reproduces a full Cartesian contraction. Field
+ * rows remain unweighted symmetric Cartesian components, even for tesseral
+ * sources; they are not projected onto a traceless basis.
+ *
+ * pack_symmetric() selects representatives and assumes symmetry; it does not
+ * symmetrize. pack_tesseral() projects onto the symmetric-traceless subspace,
+ * so a Cartesian-to-tesseral round trip generally discards information.
+ * Rank-zero source aliases are Tensor<Real>, without a length-one axis.
+ *
+ * The helpers below also construct real-space, reciprocal-space, self, and
+ * strain operators directly in these layouts. All conversions are device-callable.
+ * Kernel-specific signs and Fourier phases are supplied by their callers.
+ *
+ * Which path to use:
+ * - Existing Cartesian moments: pack_symmetric() or pack_tesseral(); expand_*
+ *   converts back to Cartesian storage for interoperability or reference checks.
+ * - Existing Cartesian operators: pack_symmetric_operator() or
+ *   pack_tesseral_operator(); contract_* then applies the converted operator.
+ * - Kernel construction: packed_*_operator() and tesseral_*_operator() avoid
+ *   full Cartesian intermediates. Reuse prepare_short_range() when evaluating
+ *   several derivative orders at one displacement.
+ * - Global Fourier strain reduction: contract_strain_bilinear() consumes the
+ *   strain matrices and complex source/target coefficients for one mode.
+ *
+ * The indexing, combinatorial, and polynomial helpers in detail support those
+ * paths; application code normally uses the moment conversions or kernel APIs.
  */
 
 #include <array>
@@ -27,7 +64,16 @@ namespace libewald::multipole
 {
 namespace detail
 {
-/// @brief Compile-time binomial coefficient for small tensor dimensions.
+/**
+ * @brief Compile-time binomial coefficient for small tensor dimensions.
+ *
+ * Packed index lookup uses this to count blocks of equivalent Cartesian tuples without
+ * generating a list of them.
+ *
+ * @param n Size of the set from which k elements are chosen.
+ * @param k Number of selected elements.
+ * @return The integer n-choose-k value, or zero when k exceeds n.
+ */
 LIBEWALD_HOST_DEVICE constexpr std::size_t binomial(std::size_t n, std::size_t k) noexcept
 {
     if (k > n) return 0;
@@ -40,7 +86,7 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t binomial(std::size_t n, std::size_t k
     return result;
 }
 
-/// @brief Number of unordered triples of Cartesian indices with repetition.
+/// @brief Number of nondecreasing Cartesian index tuples of length Rank.
 template <std::size_t Rank>
 inline constexpr std::size_t symmetric_component_count =
     SymmetricCartesianLayout<Rank>::component_count;
@@ -94,6 +140,19 @@ struct tesseral_operator_type<FieldRank, 0, Real>
     using type = Tensor<Real, symmetric_component_count<FieldRank>>;
 };
 
+/**
+ * @brief Count nondecreasing suffixes drawn from Cartesian axes [minimum, 2].
+ *
+ * Used to rank/unrank lexicographically ordered packed components.
+ * @pre minimum is in [0, 2]. A zero-length suffix has one choice.
+ *
+ * symmetric_index() and canonical_symmetric_indices() use this block size to skip whole ranges
+ * of canonical tuples.
+ *
+ * @param remaining Number of axis positions still to fill in the canonical tuple.
+ * @param minimum Smallest allowed axis label, with x=0, y=1, z=2.
+ * @return Number of allowed suffixes, including one for an empty suffix.
+ */
 LIBEWALD_HOST_DEVICE constexpr std::size_t combinations_from(std::size_t remaining,
                                                              std::size_t minimum) noexcept
 {
@@ -103,6 +162,21 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t combinations_from(std::size_t remaini
     return binomial(remaining + 2 - minimum, 2 - minimum);
 }
 
+/**
+ * @brief Map a full row-major Cartesian offset to its packed symmetric component.
+ *
+ * Permutations of the same index tuple map to the same slot (xy and yx map
+ * to slot 1 at rank two). Rank zero maps to slot zero.
+ * @pre linear is less than 3^Rank.
+ *
+ * Packing and expansion need the same lookup so every Cartesian permutation reads or writes
+ * the same stored symmetric value.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param linear Zero-based logical row-major offset in a full Cartesian tensor.
+ * @return Zero-based packed slot of the sorted Cartesian tuple.
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr std::size_t symmetric_index(std::size_t linear) noexcept
 {
@@ -150,6 +224,20 @@ using PackedSymmetricOperator = typename packed_operator_type<FieldRank, SourceR
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real = double>
 using TesseralOperator = typename tesseral_operator_type<FieldRank, SourceRank, Real>::type;
 
+/**
+ * @brief Decode a packed slot into its nondecreasing Cartesian index tuple.
+ *
+ * For rank two, slots 0 through 5 give xx, xy, xz, yy, yz, zz.
+ * @pre packed is less than symmetric_component_count<Rank>.
+ *
+ * Operator builders need actual axis labels to evaluate derivatives and wavevector products
+ * for each stored component. This is the inverse lookup for canonical representatives.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param packed Zero-based component slot in canonical packed order.
+ * @return Rank axis labels, sorted nondecreasingly; an empty array for rank zero.
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr auto canonical_symmetric_indices(std::size_t packed)
     -> std::array<std::size_t, Rank>
@@ -182,7 +270,17 @@ LIBEWALD_HOST_DEVICE constexpr auto canonical_symmetric_indices(std::size_t pack
     }
 }
 
-/// @brief Cartesian offset of the canonical representative of a packed component.
+/**
+ * @brief Cartesian offset of the canonical representative of a packed component.
+ *
+ * Operator packing uses this to read one representative field row from contiguous Cartesian
+ * storage without expanding the packed layout.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param packed Zero-based component slot in canonical packed order.
+ * @return Row-major Cartesian offset of the canonical tuple; zero at rank zero.
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr std::size_t canonical_cartesian_offset(std::size_t packed) noexcept
 {
@@ -191,6 +289,21 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t canonical_cartesian_offset(std::size_
     return result;
 }
 
+/**
+ * @brief Count full Cartesian entries represented by one packed component.
+ *
+ * For axis counts nx, ny, nz, the weight is Rank!/(nx!*ny!*nz!).
+ * Rank-two weights are 1, 2, 2, 1, 2, 1; rank zero has weight one.
+ * This weight belongs to operator columns, not packed source values.
+ *
+ * A packed contraction must count the Cartesian permutations omitted by compression. Builders
+ * attach this factor to source columns so contraction itself is an ordinary dot product.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param packed Zero-based component slot in canonical packed order.
+ * @return Number of distinct permutations of the selected tuple.
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr std::size_t symmetric_multiplicity(std::size_t packed) noexcept
 {
@@ -211,6 +324,18 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t symmetric_multiplicity(std::size_t pa
 inline constexpr unsigned constexpr_sqrt_max_iterations =
     static_cast<unsigned>(std::numeric_limits<double>::max_exponent);
 
+/**
+ * @brief Evaluate a nonnegative double square root in constant or device code.
+ *
+ * Newton iteration stops at a fixed point or the iteration bound. Negative
+ * inputs and NaN return NaN; zero and positive infinity are returned unchanged.
+ *
+ * Tesseral normalization tables must be constructible at compile time and usable on CUDA
+ * devices without depending on a constexpr standard-library sqrt implementation.
+ *
+ * @param value Input to the square-root calculation.
+ * @return An approximation to sqrt(value), with the exceptional cases described above.
+ */
 LIBEWALD_HOST_DEVICE constexpr double constexpr_sqrt(double value) noexcept
 {
     if (!(value >= 0.0)) return std::numeric_limits<double>::quiet_NaN();
@@ -226,6 +351,17 @@ LIBEWALD_HOST_DEVICE constexpr double constexpr_sqrt(double value) noexcept
     return estimate;
 }
 
+/**
+ * @brief Compute n! in double precision for the small compile-time ranks used here.
+ *
+ * Returns one for n=0; large n can overflow and no overflow check is performed.
+ *
+ * Solid-harmonic coefficients and their normalization are factorial ratios; this small helper
+ * keeps their construction available in constexpr/device code.
+ *
+ * @param n Nonnegative factorial order.
+ * @return n! as a double, including one for n=0.
+ */
 LIBEWALD_HOST_DEVICE constexpr double factorial(std::size_t n) noexcept
 {
     double result = 1.0;
@@ -233,6 +369,20 @@ LIBEWALD_HOST_DEVICE constexpr double factorial(std::size_t n) noexcept
     return result;
 }
 
+/**
+ * @brief Return total!/(first!*second!*third!) for Cartesian axis counts.
+ *
+ * @pre first + second + third equals total. Uses double factorial arithmetic.
+ *
+ * The solid-harmonic expansion uses this both to expand powers of x*x+y*y+z*z and to convert
+ * monomial coefficients to ordinary Cartesian tensor entries.
+ *
+ * @param total Sum of the three axis counts.
+ * @param first Count assigned to the first axis or category.
+ * @param second Count assigned to the second axis or category.
+ * @param third Count assigned to the third axis or category.
+ * @return The multinomial coefficient as a double.
+ */
 LIBEWALD_HOST_DEVICE constexpr double multinomial(std::size_t total,
                                                   std::size_t first,
                                                   std::size_t second,
@@ -241,7 +391,27 @@ LIBEWALD_HOST_DEVICE constexpr double multinomial(std::size_t total,
     return factorial(total) / (factorial(first) * factorial(second) * factorial(third));
 }
 
-/** @brief Unnormalized real solid-harmonic tensor component. */
+/**
+ * @brief Unnormalized real solid-harmonic tensor component for an index tuple.
+ *
+ * Expand the real (cosine) or imaginary (sine) part of
+ * (x+i*y)^m * sum_k a_k*z^(Rank-m-2*k)*(x*x+y*y+z*z)^k,
+ * where a_k is the differentiated Legendre-polynomial coefficient below.
+ * There is no additional Condon-Shortley (-1)^m phase. Divide the monomial
+ * coefficient by its Cartesian permutation count to obtain a tensor entry.
+ * tesseral_basis_coefficient() supplies the Frobenius normalization.
+ * @pre indices contains Cartesian axes in [0, 2]; basis is in [0, 2*Rank].
+ *
+ * This constructs the harmonic basis for arbitrary compile-time ranks rather than maintaining
+ * hand-written rank-specific conversion matrices. Normalization is deliberately deferred to
+ * tesseral_basis_coefficient().
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param indices Cartesian axis tuple selecting a tensor entry; each label is 0, 1, or 2.
+ * @param basis Zero-based tesseral basis slot in m=0, 1c, 1s, 2c, 2s, ... order.
+ * @return One unnormalized Cartesian entry of the selected basis tensor.
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr double raw_tesseral_component(
     const std::array<std::size_t, Rank>& indices, std::size_t basis) noexcept
@@ -283,6 +453,21 @@ LIBEWALD_HOST_DEVICE constexpr double raw_tesseral_component(
     return value / multinomial(Rank, counts[0], counts[1], counts[2]);
 }
 
+/**
+ * @brief Return the full Cartesian squared norm of an unnormalized basis tensor.
+ *
+ * The closed form is (2*Rank)!/(2^Rank*(Rank!)^2) times
+ * (Rank+m)!/(Rank-m)!, with an extra factor 1/2 for m>0.
+ * @pre basis is in [0, 2*Rank], ordered m=0, 1c, 1s, ... .
+ *
+ * Normalizing analytically avoids enumerating all 3^Rank Cartesian components just to measure
+ * a basis tensor.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @param basis Zero-based tesseral basis slot in m=0, 1c, 1s, 2c, 2s, ... order.
+ * @return Squared Frobenius norm used to normalize raw_tesseral_component().
+ */
 template <std::size_t Rank>
 LIBEWALD_HOST_DEVICE constexpr double tesseral_norm_squared(std::size_t basis) noexcept
 {
@@ -295,7 +480,19 @@ LIBEWALD_HOST_DEVICE constexpr double tesseral_norm_squared(std::size_t basis) n
     return central_binomial * associated_factor * (m == 0 ? 1.0 : 0.5);
 }
 
-/// @brief Coefficient of a tesseral source component in one canonical Cartesian component.
+/**
+ * @brief Coefficient of a tesseral source component in one canonical Cartesian component.
+ *
+ * Both moment conversion and operator conversion must use exactly the same basis entries; this
+ * is their shared normalization step.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param indices Cartesian axis tuple selecting a tensor entry; each label is 0, 1, or 2.
+ * @param basis Zero-based tesseral basis slot in m=0, 1c, 1s, 2c, 2s, ... order.
+ * @return The ordinary Cartesian entry B[indices,basis], without a permutation weight.
+ */
 template <std::size_t Rank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE constexpr Real tesseral_basis_coefficient(
     const std::array<std::size_t, Rank>& indices, std::size_t basis)
@@ -307,9 +504,23 @@ LIBEWALD_HOST_DEVICE constexpr Real tesseral_basis_coefficient(
 /**
  * @brief Compile-time coefficients for the packed-to-tesseral transformation.
  *
+ * The table stores B[component,basis] at component*(2*Rank+1)+basis.
+ * B contains ordinary Cartesian basis entries, without permutation weights.
+ * Expansion uses B directly; projection requires the full Cartesian inner
+ * product, or equivalently a multiplicity-weighted packed inner product.
+ *
  * Operator construction runs once per displacement or reciprocal mode. Keeping
  * these coefficients in a static table removes factorial and normalization work
  * from those hot paths while preserving the same device-callable representation.
+ *
+ * Packed operator builders reuse this constexpr table so factorials and normalization do not
+ * run for every displacement or Fourier mode.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @return A component-major table with symmetric_component_count<Rank> rows and 2*Rank+1
+ * columns.
  */
 template <std::size_t Rank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
@@ -327,7 +538,11 @@ LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
     return result;
 }
 
-/** @brief Pair-dependent radial derivatives and Cartesian powers shared by tensor orders. */
+/** @brief Pair-dependent radial derivatives and Cartesian powers shared by tensor orders.
+ * radial[n] differentiates with respect to squared radius, not radius;
+ * powers[axis][n] stores the nth power of that Cartesian coordinate.
+ * Both arrays include order zero. Initialize with prepare_short_range().
+ */
 template <std::size_t MaximumRank, class Real>
 struct ShortRangePreparation
 {
@@ -335,6 +550,25 @@ struct ShortRangePreparation
     std::array<std::array<Real, MaximumRank + 1>, 3> powers;
 };
 
+/**
+ * @brief Prepare radial derivatives and coordinate powers for one displacement.
+ *
+ * radial[n] is d^n f(s)/ds^n for f(s)=erfc(alpha*sqrt(s))/sqrt(s),
+ * s=dot(r,r); powers[axis][n] is r(axis)^n. Orders 0 through MaximumRank
+ * are included, allowing several Cartesian derivative orders to reuse the work.
+ * @pre r is nonzero and alpha is nonnegative. Stone damping is not included.
+ *
+ * Several derivative orders at the same displacement share the same radial recurrence and
+ * coordinate powers. Preparing them once avoids repeating that work in a derivative bundle.
+ *
+ * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
+ * shared preparation.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
+ * as the displacement.
+ * @param r Nonzero Cartesian displacement at which to prepare the radial function.
+ * @return A ShortRangePreparation containing orders zero through MaximumRank.
+ */
 template <std::size_t MaximumRank, class Real>
 LIBEWALD_HOST_DEVICE auto prepare_short_range(Real alpha, const Tensor<Real, 3>& r) noexcept
 {
@@ -353,7 +587,7 @@ LIBEWALD_HOST_DEVICE auto prepare_short_range(Real alpha, const Tensor<Real, 3>&
     return result;
 }
 
-/// @brief One grouped term of a Cartesian derivative of f(x*x + y*y + z*z).
+/// @brief Term coefficient*x^x*y^y*z^z*f^(radial_order)(s), with s=x*x+y*y+z*z.
 struct RadialPolynomialTerm
 {
     std::size_t x, y, z, radial_order;
@@ -363,6 +597,19 @@ struct RadialPolynomialTerm
 // For n derivatives along one axis and p equal-axis pairs, the coefficient
 // is n! * 2^(n-2p) / (p! * (n-2p)!). It groups all identical pairing terms;
 // no pair enumeration, delta tests, or ldexp calls remain in the pair loop.
+/**
+ * @brief Return the chain-rule weight for n same-axis derivatives with p pairs.
+ *
+ * The weight is n!*2^(n-2*p)/(p!*(n-2*p)!).
+ * @pre 2*p <= n.
+ *
+ * Many recursive derivative pairings produce identical monomials. This coefficient combines
+ * their weights before runtime evaluation.
+ *
+ * @param n Number of Cartesian derivatives taken along this one axis.
+ * @param p Number of same-axis derivative pairs, between zero and floor(n/2).
+ * @return The grouped one-axis chain-rule coefficient as a double.
+ */
 LIBEWALD_HOST_DEVICE constexpr double radial_polynomial_coefficient(std::size_t n,
                                                                     std::size_t p) noexcept
 {
@@ -373,6 +620,22 @@ LIBEWALD_HOST_DEVICE constexpr double radial_polynomial_coefficient(std::size_t 
     return value;
 }
 
+/**
+ * @brief Build the grouped chain-rule terms for one canonical Cartesian derivative.
+ *
+ * Component selects a packed rank-Rank derivative. Each term represents
+ * coefficient*x^x*y^y*z^z*f^(radial_order)(s), with s=x*x+y*y+z*z.
+ * Equal-axis pair counts determine the powers and radial derivative order.
+ * @pre Component is less than symmetric_component_count<Rank>.
+ *
+ * This converts a Cartesian derivative into a small constexpr polynomial, replacing recursive
+ * enumeration of derivative pairings during pair evaluation.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Component Zero-based packed Cartesian derivative component selected at compile time.
+ * @return An array of monomial exponents, radial derivative orders, and coefficients.
+ */
 template <std::size_t Rank, std::size_t Component>
 LIBEWALD_HOST_DEVICE constexpr auto radial_polynomial_terms() noexcept
 {
@@ -399,6 +662,26 @@ LIBEWALD_HOST_DEVICE constexpr auto radial_polynomial_terms() noexcept
     return terms;
 }
 
+/**
+ * @brief Evaluate one packed Cartesian derivative using a prepared radial function.
+ *
+ * Rank must not exceed MaximumRank. Component uses the canonical packed
+ * ordering; the compile-time term list avoids runtime pairing enumeration.
+ *
+ * This is the runtime step after radial_polynomial_terms() has grouped the derivative algebra
+ * at compile time.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Component Zero-based packed Cartesian derivative component selected at compile time.
+ * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
+ * shared preparation.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param prepared Radial derivatives and coordinate powers for the displacement being
+ * evaluated; must cover the requested total derivative rank.
+ * @return The requested Cartesian derivative value, without kernel sign or source
+ * multiplicity.
+ */
 template <std::size_t Rank, std::size_t Component, std::size_t MaximumRank, class Real>
 LIBEWALD_HOST_DEVICE Real
 evaluate_radial_polynomial(const ShortRangePreparation<MaximumRank, Real>& prepared) noexcept
@@ -414,6 +697,29 @@ evaluate_radial_polynomial(const ShortRangePreparation<MaximumRank, Real>& prepa
     return value;
 }
 
+/**
+ * @brief Evaluate the requested canonical derivatives of one total Cartesian rank.
+ *
+ * Callers supply the complete index sequence 0..symmetric_component_count<Rank>-1;
+ * the returned array follows that sequence. Radial preparation is reused.
+ *
+ * Different field/source pairs can request the same combined derivative. Evaluating each
+ * canonical component once lets operator builders reuse it across those pairs.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
+ * shared preparation.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @tparam Component Pack of canonical component slots; callers pass the complete sequence in
+ * increasing order.
+ * @param prepared Radial derivatives and coordinate powers for the displacement being
+ * evaluated; must cover the requested total derivative rank.
+ * @par Unnamed sequence argument
+ * The std::index_sequence carries Component... for compile-time expansion; it has no runtime
+ * data.
+ * @return An array of symmetric_component_count<Rank> unweighted Cartesian derivatives.
+ */
 template <std::size_t Rank, std::size_t MaximumRank, class Real, std::size_t... Component>
 LIBEWALD_HOST_DEVICE auto unique_short_range_derivatives(
     const ShortRangePreparation<MaximumRank, Real>& prepared,
@@ -423,7 +729,20 @@ LIBEWALD_HOST_DEVICE auto unique_short_range_derivatives(
         evaluate_radial_polynomial<Rank, Component>(prepared)...};
 }
 
-/// @brief Map each field/source slot to its unique combined Cartesian derivative.
+/**
+ * @brief Map each field/source slot to its unique combined Cartesian derivative.
+ *
+ * The operator has separate field and source axes, but commuting derivatives depend only on
+ * their combined index counts. This table connects operator slots to the shared derivative
+ * array.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @return A row-major field/source table of indices into packed rank-(FieldRank+SourceRank)
+ * derivatives.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank>
 LIBEWALD_HOST_DEVICE constexpr auto packed_derivative_indices() noexcept
 {
@@ -443,6 +762,19 @@ LIBEWALD_HOST_DEVICE constexpr auto packed_derivative_indices() noexcept
     return indices;
 }
 
+/**
+ * @brief Build the source permutation weights in packed component order.
+ *
+ * The rank-zero array contains one. Values are cast to the operator scalar type.
+ *
+ * Packed builders reuse these constexpr weights instead of recounting source permutations for
+ * every field row and pair.
+ *
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @return One scalar weight per packed source component.
+ */
 template <std::size_t SourceRank, class Real>
 LIBEWALD_HOST_DEVICE constexpr auto packed_source_multiplicities() noexcept
 {
@@ -453,11 +785,29 @@ LIBEWALD_HOST_DEVICE constexpr auto packed_source_multiplicities() noexcept
 }
 
 /**
- * @brief Build a packed real-space operator without materializing Cartesian sources.
+ * @brief Build sign*d^(FieldRank+SourceRank)[erfc(alpha*r)/r] in packed form.
  *
- * Each packed source component requests only its canonical Cartesian derivative
- * and receives the corresponding permutation multiplicity. The full Cartesian
- * source tensor and ``CartesianMultipoleKernel`` are never constructed.
+ * Reuse prepared radial derivatives through at least FieldRank+SourceRank.
+ * Source multiplicities are included; field rows are unweighted. sign is a
+ * caller-supplied convention factor, not inferred from either rank.
+ *
+ * Symmetric multipole kernels use this to build only independent Cartesian derivatives,
+ * avoiding a redundant full Cartesian operator. The prepared overload also shares radial work
+ * across derivative orders.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
+ * shared preparation.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param prepared Radial derivatives and coordinate powers for the displacement being
+ * evaluated; must cover the requested total derivative rank.
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return A packed field-by-source operator, with source columns weighted for direct
+ * contraction.
  */
 template <std::size_t         FieldRank,
           std::size_t         SourceRank,
@@ -478,6 +828,30 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_operator(
     return result;
 }
 
+/**
+ * @brief Prepare one displacement and build its packed screened-Coulomb operator.
+ *
+ * Equivalent to prepare_short_range<FieldRank+SourceRank>() followed by the
+ * prepared overload. For repeated derivative orders, reuse preparation instead.
+ * @pre displacement is nonzero and alpha is nonnegative.
+ *
+ * Symmetric multipole kernels use this to build only independent Cartesian derivatives,
+ * avoiding a redundant full Cartesian operator. The prepared overload also shares radial work
+ * across derivative orders.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
+ * as the displacement.
+ * @param displacement Nonzero Cartesian displacement at which to evaluate the operator.
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return A packed field-by-source operator, with source columns weighted for direct
+ * contraction.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alpha,
                                                       const Tensor<Real, 3>& displacement,
@@ -488,6 +862,29 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alp
         prepare_short_range<FieldRank + SourceRank>(alpha, displacement), sign);
 }
 
+/**
+ * @brief Build prefactor times the field/source wavevector monomial.
+ *
+ * Each source column includes its permutation multiplicity; field rows do not.
+ * The caller supplies the radial Fourier coefficient and real sign in prefactor
+ * and places the result in the appropriate real or imaginary operator part.
+ * No volume normalization, zero-mode treatment, or Fourier phase is added here.
+ *
+ * Fourier differentiation is multiplication by wavevector components. This constructs those
+ * products directly in packed storage while leaving kernel-specific Fourier conventions to the
+ * caller.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param wavevector Cartesian reciprocal vector in inverse-length units; the caller handles
+ * the zero mode separately.
+ * @param prefactor Signed real radial Fourier coefficient, before multiplication by Cartesian
+ * wavevector factors; imaginary-phase placement is handled by the caller.
+ * @return A real matrix of wavevector products with multiplicity-weighted source columns.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_reciprocal_operator(const Tensor<Real, 3>& wavevector,
                                                      Real                   prefactor)
@@ -511,6 +908,39 @@ LIBEWALD_HOST_DEVICE auto packed_reciprocal_operator(const Tensor<Real, 3>& wave
     return result;
 }
 
+/**
+ * @brief Differentiate a reciprocal operator under an affine cell deformation.
+ *
+ * For A=(I+epsilon), k transforms as A^(-T)*k. The returned (row,column)
+ * strain derivative is -delta(row,column)*K - k(row)*dK/dk(column), including
+ * the inverse-volume derivative but not multiplying by the inverse volume.
+ * coefficient is the signed radial Fourier coefficient; radial_log_derivative
+ * is defined by d(coefficient)/dk(j) = coefficient*radial_log_derivative*k(j).
+ * For the Coulomb Ewald factor it is -1/(2*alpha^2)-2/|k|^2.
+ * Source/target deformation and the energy-to-virial sign are handled elsewhere.
+ * @pre row and column are Cartesian axes in [0, 2].
+ *
+ * Reciprocal stress needs the response of both the radial Fourier coefficient and every
+ * wavevector factor to cell deformation. The volume term is included in this same operator
+ * derivative.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param wavevector Cartesian reciprocal vector in inverse-length units; the caller handles
+ * the zero mode separately.
+ * @param row First strain index: the displaced coordinate axis in epsilon(row,column), in
+ * [0,2].
+ * @param column Second strain index: the coordinate feeding the affine displacement, in [0,2].
+ * @param coefficient Signed radial Fourier coefficient evaluated at wavevector, without
+ * Cartesian monomial factors or inverse-volume normalization.
+ * @param radial_log_derivative Radial factor L defined by
+ * d(coefficient)/dk(j)=coefficient*L*k(j); it has units of length squared.
+ * @return The selected strain derivative matrix, with packed Cartesian field/source axes and
+ * source multiplicities.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_reciprocal_strain_operator(const Tensor<Real, 3>& wavevector,
                                                             std::size_t            row,
@@ -569,6 +999,28 @@ LIBEWALD_HOST_DEVICE auto packed_reciprocal_strain_operator(const Tensor<Real, 3
     return result;
 }
 
+/**
+ * @brief Build derivatives of erf(alpha*r)/r at r=0, with source multiplicities.
+ *
+ * Odd total derivative ranks vanish. Even ranks use complete Kronecker-delta
+ * pairings. sign supplies the kernel convention; this helper does not decide
+ * whether the assembled Ewald evaluation adds or subtracts the self term.
+ *
+ * Ewald self correction requires the smooth long-range kernel at the origin, where the
+ * singular short-range evaluator cannot be used. Isotropy reduces its derivatives to delta
+ * pairings.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units for the smooth erf(alpha*r)/r
+ * kernel.
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return The signed, source-weighted self matrix; a zero matrix for odd total rank.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_self_operator(Real alpha, Real sign)
     -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
@@ -610,7 +1062,26 @@ LIBEWALD_HOST_DEVICE auto packed_self_operator(Real alpha, Real sign)
     return result;
 }
 
-/** @brief Transform a packed symmetric operator directly into tesseral components. */
+/** @brief Transform only the source columns of a packed operator to tesseral components.
+ * Computes K_tesseral[field,basis] = sum_component K_packed[field,component]
+ * * B[component,basis]. The input already includes source multiplicities;
+ * applying them again would double-count off-diagonal components.
+ * Field rows keep their symmetric Cartesian layout, including traces.
+ *
+ * A packed Cartesian operator can be reused with tesseral sources by changing only its source
+ * basis. This avoids expanding either the operator or the source to redundant Cartesian
+ * storage.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param packed Packed Cartesian field/source matrix with source permutation multiplicities
+ * already included.
+ * @return An operator with the same packed field rows and 2*SourceRank+1 tesseral source
+ * columns.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_from_packed_operator(
     const PackedSymmetricOperator<FieldRank, SourceRank, Real>& packed)
@@ -632,6 +1103,30 @@ LIBEWALD_HOST_DEVICE auto tesseral_from_packed_operator(
     return result;
 }
 
+/**
+ * @brief Build a screened-Coulomb operator with tesseral source columns.
+ *
+ * Fuse the source basis transformation with the prepared Cartesian derivatives;
+ * field rows remain packed symmetric Cartesian values. The preparation must
+ * cover FieldRank+SourceRank. sign is the caller's kernel convention factor.
+ *
+ * Tesseral kernels need the same Cartesian field derivatives as symmetric kernels. Fusing
+ * their source-basis transformation into construction avoids a second temporary field/source
+ * matrix.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
+ * shared preparation.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param prepared Radial derivatives and coordinate powers for the displacement being
+ * evaluated; must cover the requested total derivative rank.
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return A packed Cartesian-field/tesseral-source real-space operator ready for contraction.
+ */
 template <std::size_t         FieldRank,
           std::size_t         SourceRank,
           std::size_t         MaximumRank,
@@ -662,6 +1157,28 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(
     return result;
 }
 
+/**
+ * @brief Prepare one displacement and build its tesseral-source real-space operator.
+ *
+ * Uses the same screening and sign convention as packed_short_range_operator().
+ * @pre displacement is nonzero and alpha is nonnegative.
+ *
+ * Tesseral kernels need the same Cartesian field derivatives as symmetric kernels. Fusing
+ * their source-basis transformation into construction avoids a second temporary field/source
+ * matrix.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
+ * as the displacement.
+ * @param displacement Nonzero Cartesian displacement at which to evaluate the operator.
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return A packed Cartesian-field/tesseral-source real-space operator ready for contraction.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   alpha,
                                                         const Tensor<Real, 3>& displacement,
@@ -672,6 +1189,26 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   a
         prepare_short_range<FieldRank + SourceRank>(alpha, displacement), sign);
 }
 
+/**
+ * @brief Transform packed_reciprocal_operator() to tesseral source columns.
+ *
+ * The caller supplies the radial prefactor, Fourier phase placement, and volume
+ * normalization. Field rows remain symmetric Cartesian components.
+ *
+ * This reuses the packed Fourier monomial builder so symmetric and tesseral kernels share
+ * their wavevector and multiplicity conventions.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param wavevector Cartesian reciprocal vector in inverse-length units; the caller handles
+ * the zero mode separately.
+ * @param prefactor Signed real radial Fourier coefficient, before multiplication by Cartesian
+ * wavevector factors; imaginary-phase placement is handled by the caller.
+ * @return A real coefficient matrix with packed field rows and tesseral source columns.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_reciprocal_operator(const Tensor<Real, 3>& wavevector,
                                                        Real                   prefactor)
@@ -681,6 +1218,33 @@ LIBEWALD_HOST_DEVICE auto tesseral_reciprocal_operator(const Tensor<Real, 3>& wa
         packed_reciprocal_operator<FieldRank, SourceRank>(wavevector, prefactor));
 }
 
+/**
+ * @brief Build the displacement contribution to a real-space strain derivative.
+ *
+ * For r -> (I+epsilon)*r, the (row,column) entry is
+ * r(column)*dK/dr(row), with source permutation weights already included.
+ * alpha and moment components are held fixed; this is not yet a virial.
+ * @pre displacement is nonzero; row and column are in [0, 2].
+ *
+ * The generic local strain-field API needs a deformation derivative for each matrix entry.
+ * This helper supplies that derivative even when a caller does not use a fused pair-virial
+ * path.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
+ * as the displacement.
+ * @param displacement Nonzero Cartesian displacement at which to evaluate the operator.
+ * @param row First strain index: the displaced coordinate axis in epsilon(row,column), in
+ * [0,2].
+ * @param column Second strain index: the coordinate feeding the affine displacement, in [0,2].
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return The selected real-space strain derivative matrix, with source multiplicities.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_short_range_strain_operator(
     Real alpha, const Tensor<Real, 3>& displacement, std::size_t row, std::size_t column, Real sign)
@@ -708,6 +1272,30 @@ LIBEWALD_HOST_DEVICE auto packed_short_range_strain_operator(
     return result;
 }
 
+/**
+ * @brief Transform a real-space strain derivative to tesseral source columns.
+ *
+ * Uses the deformation convention of packed_short_range_strain_operator();
+ * field rows stay symmetric Cartesian. No energy or virial prefactor is added.
+ *
+ * This lets the local strain-field API handle tesseral sources using the same real-space
+ * deformation formula as symmetric sources.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
+ * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
+ * as the displacement.
+ * @param displacement Nonzero Cartesian displacement at which to evaluate the operator.
+ * @param row First strain index: the displaced coordinate axis in epsilon(row,column), in
+ * [0,2].
+ * @param column Second strain index: the coordinate feeding the affine displacement, in [0,2].
+ * @param sign Caller-supplied multiplicative kernel-convention factor (normally +1 or -1); no
+ * rank-dependent sign is inferred here.
+ * @return The selected strain derivative with packed field rows and tesseral source columns.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_short_range_strain_operator(
     Real alpha, const Tensor<Real, 3>& displacement, std::size_t row, std::size_t column, Real sign)
@@ -718,6 +1306,28 @@ LIBEWALD_HOST_DEVICE auto tesseral_short_range_strain_operator(
             alpha, displacement, row, column, sign));
 }
 
+/**
+ * @brief Pack a full Cartesian operator and weight its source columns.
+ *
+ * Select canonical field and source entries and multiply each source column
+ * by its permutation multiplicity. For rank two, the xy column is doubled,
+ * whereas the xy field row is not. Contract with an unweighted SymmetricSource.
+ * @pre full has contiguous row-major field axes followed by source axes,
+ * and is separately symmetric within each group. No symmetry check is made.
+ *
+ * This adapts an existing full Cartesian operator to packed sources and results, for example
+ * when comparing a specialized builder with a Cartesian reference implementation.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Full Full Cartesian tensor or view type supplying scalar values and dimensions.
+ * @param full Contiguous Cartesian operator with FieldRank field axes followed by SourceRank
+ * source axes, each of length three.
+ * @return A packed operator whose ordinary contraction with a symmetric source reproduces the
+ * selected Cartesian field components.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, libewald::detail::TensorArgument Full>
 LIBEWALD_HOST_DEVICE auto pack_symmetric_operator(const Full& full)
     -> PackedSymmetricOperator<FieldRank,
@@ -743,6 +1353,27 @@ LIBEWALD_HOST_DEVICE auto pack_symmetric_operator(const Full& full)
     return result;
 }
 
+/**
+ * @brief Pack Cartesian field rows and transform source columns to the tesseral basis.
+ *
+ * Equivalent to packing a symmetric operator and then applying
+ * tesseral_from_packed_operator(). Field traces are retained.
+ * @pre full has contiguous row-major field axes followed by source axes,
+ * and is separately symmetric within each group.
+ *
+ * This adapts a Cartesian reference operator to tesseral inputs without changing the
+ * representation of the output field.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Full Full Cartesian tensor or view type supplying scalar values and dimensions.
+ * @param full Contiguous Cartesian operator with FieldRank field axes followed by SourceRank
+ * source axes, each of length three.
+ * @return A packed Cartesian-field/tesseral-source operator with the source transformation
+ * already applied.
+ */
 template <std::size_t FieldRank, std::size_t SourceRank, libewald::detail::TensorArgument Full>
 LIBEWALD_HOST_DEVICE auto pack_tesseral_operator(const Full& full)
     -> TesseralOperator<FieldRank, SourceRank, typename std::remove_cvref_t<Full>::value_type>
@@ -770,6 +1401,31 @@ LIBEWALD_HOST_DEVICE auto pack_tesseral_operator(const Full& full)
     return result;
 }
 
+/**
+ * @brief Contract a multiplicity-weighted packed operator with an unweighted source.
+ *
+ * layout supplies logical operator/source offsets, including view strides.
+ * Result stores the field components; no extra multiplicity is applied.
+ * @pre layout describes op and source, with compatible Result storage size.
+ *
+ * Compressed source axes have fewer entries than their physical Cartesian ranks suggest. This
+ * contraction explicitly sums stored entries and can reuse a precomputed view layout.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Operator Operator tensor or view type whose source axes match Source.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @tparam Result Owning result tensor type with space for the packed field components.
+ * @param op Operator whose source columns already include the required multiplicities or basis
+ * transformation.
+ * @param source Unweighted canonical symmetric source components, with view strides
+ * described by layout when supplied.
+ * @param layout Precomputed logical offsets for this operator/source pair, including their
+ * view strides.
+ * @return A Result tensor containing unweighted packed Cartesian field components.
+ */
 template <std::size_t                      FieldRank,
           std::size_t                      SourceRank,
           libewald::detail::TensorArgument Operator,
@@ -791,6 +1447,27 @@ contract_packed_operator(const Operator&                                        
     return result;
 }
 
+/**
+ * @brief Contract a packed operator after constructing its tensor-view offset layout.
+ *
+ * Use the layout-taking overload when the same layout can be reused.
+ *
+ * Compressed source axes have fewer entries than their physical Cartesian ranks suggest. This
+ * contraction explicitly sums stored entries and can reuse a precomputed view layout.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Operator Operator tensor or view type whose source axes match Source.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @tparam Result Owning result tensor type with space for the packed field components.
+ * @param op Operator whose source columns already include the required multiplicities or basis
+ * transformation.
+ * @param source Unweighted canonical symmetric source components, with view strides
+ * described by layout when supplied.
+ * @return A Result tensor containing unweighted packed Cartesian field components.
+ */
 template <std::size_t                      FieldRank,
           std::size_t                      SourceRank,
           libewald::detail::TensorArgument Operator,
@@ -802,6 +1479,31 @@ LIBEWALD_HOST_DEVICE Result contract_packed_operator(const Operator& op, const S
         op, source, libewald::make_contraction_layout(op, source));
 }
 
+/**
+ * @brief Contract tesseral source columns into symmetric Cartesian field components.
+ *
+ * layout accounts for tensor-view strides. The operator already includes the
+ * source basis transformation; this contraction adds no permutation weights.
+ * @pre layout describes op and source, with compatible Result storage size.
+ *
+ * A tesseral source has 2*SourceRank+1 entries, while its result remains Cartesian. This
+ * contraction uses that source width and supports cached view layouts.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Operator Operator tensor or view type whose source axes match Source.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @tparam Result Owning result tensor type with space for the packed field components.
+ * @param op Operator whose source columns already include the required multiplicities or basis
+ * transformation.
+ * @param source Tesseral source coefficients in m=0, 1c, 1s, ... order, with view
+ * strides described by layout when supplied.
+ * @param layout Precomputed logical offsets for this operator/source pair, including their
+ * view strides.
+ * @return A Result tensor containing unweighted packed Cartesian field components.
+ */
 template <std::size_t                      FieldRank,
           std::size_t                      SourceRank,
           libewald::detail::TensorArgument Operator,
@@ -822,6 +1524,27 @@ contract_tesseral_operator(const Operator&                                      
     return result;
 }
 
+/**
+ * @brief Contract a tesseral-source operator after constructing its offset layout.
+ *
+ * Use the layout-taking overload when the same layout can be reused.
+ *
+ * A tesseral source has 2*SourceRank+1 entries, while its result remains Cartesian. This
+ * contraction uses that source width and supports cached view layouts.
+ *
+ * @tparam FieldRank Physical Cartesian rank of the output field; its independent components
+ * form the operator rows.
+ * @tparam SourceRank Physical multipole rank of the input moment; its chosen representation
+ * forms the operator columns.
+ * @tparam Operator Operator tensor or view type whose source axes match Source.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @tparam Result Owning result tensor type with space for the packed field components.
+ * @param op Operator whose source columns already include the required multiplicities or basis
+ * transformation.
+ * @param source Tesseral source coefficients in m=0, 1c, 1s, ... order, with view
+ * strides described by layout when supplied.
+ * @return A Result tensor containing unweighted packed Cartesian field components.
+ */
 template <std::size_t                      FieldRank,
           std::size_t                      SourceRank,
           libewald::detail::TensorArgument Operator,
@@ -833,6 +1556,20 @@ LIBEWALD_HOST_DEVICE Result contract_tesseral_operator(const Operator& op, const
         op, source, libewald::make_contraction_layout(op, source));
 }
 
+/**
+ * @brief Read a logical row-major component while honoring a tensor view's strides.
+ *
+ * The scalar case has index zero. index must be within the logical tensor size.
+ *
+ * Conversions must read logical tensor entries rather than assume that a view is contiguous.
+ * This centralizes the stride-aware offset lookup.
+ *
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @param source Tensor or view whose logical scalar entry is read; no representation-specific
+ * weights are applied.
+ * @param index Zero-based logical row-major component offset, not a physical storage offset.
+ * @return The scalar at the requested logical offset.
+ */
 template <libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto component(const Source& source, std::size_t index) noexcept ->
     typename std::remove_cvref_t<Source>::value_type
@@ -841,6 +1578,21 @@ LIBEWALD_HOST_DEVICE auto component(const Source& source, std::size_t index) noe
     return source.data()[offsets[index]];
 }
 
+/**
+ * @brief Expand unweighted packed values into all Cartesian permutations.
+ *
+ * Source access respects tensor-view strides; the result is contiguous.
+ *
+ * Use this when an API or reference calculation requires full Cartesian storage; compressed
+ * kernels themselves can consume packed sources directly.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @param source Unweighted canonical symmetric components, possibly supplied as a strided
+ * view.
+ * @return A contiguous Cartesian tensor with all permutations filled; a scalar at rank zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)
     -> libewald::detail::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
@@ -855,6 +1607,21 @@ LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)
     return result;
 }
 
+/**
+ * @brief Reconstruct a full symmetric-traceless tensor from tesseral coefficients.
+ *
+ * Sum the orthonormal basis tensors; source view strides are honored.
+ *
+ * This reconstructs Cartesian moments for interoperability or reference calculations. It
+ * cannot recover traces discarded by a previous projection.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @param source Orthonormal tesseral coefficients in m=0, 1c, 1s, ... order, possibly a
+ * strided view.
+ * @return A contiguous symmetric-traceless Cartesian tensor; a scalar at rank zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_tesseral(const Source& source)
     -> libewald::detail::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
@@ -877,11 +1644,12 @@ LIBEWALD_HOST_DEVICE auto expand_tesseral(const Source& source)
 template <std::size_t Rank>
 inline constexpr std::size_t symmetric_component_count = detail::symmetric_component_count<Rank>;
 
-/// @brief Packed source type containing one value per unordered Cartesian index tuple.
+/// @brief Unweighted symmetric source values in canonical tuple order; scalar at rank zero.
 template <std::size_t Rank, std::floating_point Real = double>
 using SymmetricSource = typename detail::symmetric_source<Rank, Real>::type;
 
-/// @brief Real tesseral source type with ``2 * Rank + 1`` components.
+/// @brief Frobenius-orthonormal tesseral coefficients in m=0, 1c, 1s, ... order; scalar at rank
+/// zero.
 template <std::size_t Rank, std::floating_point Real = double>
 using TesseralSource = typename detail::tesseral_source<Rank, Real>::type;
 
@@ -907,9 +1675,40 @@ using detail::tesseral_reciprocal_operator;
 using detail::tesseral_short_range_operator;
 using detail::tesseral_short_range_strain_operator;
 
-/** @brief Fuse a dense packed strain matrix with complex source/target coefficients.
- * Source multiplicities already belong to the matrix; targets are preweighted.
- * Form Re(conj(T) S) or Re(conj(T) i S) once and reuse across all nine strains.
+/** @brief Contract all nine strain matrices with one complex source/target pair.
+ *
+ * sr/si and tr/ti are the real/imaginary parts of source S and target T.
+ * Returns Re(conj(T) * op * S) for each row-major strain component.
+ * For a real matrix the product is tr*sr+ti*si; for an imaginary matrix
+ * it is ti*sr-tr*si. Products are reused across all nine strain matrices.
+ *
+ * Source multiplicities already belong to op; targets must be preweighted
+ * for any field multiplicities and target contraction factors. This helper
+ * adds no FFT normalization, mode-counting weight, energy factor, or virial
+ * sign/transposition. Those belong to the enclosing reciprocal reduction.
+ * @pre Matrices and coefficient vectors are contiguous, with FieldComponents
+ * target entries and SourceComponents source entries. Strided views are not
+ * interpreted here.
+ *
+ * Global reciprocal virial reduction needs a source/target contraction, not a
+ * particle-resolved strain field. This helper contracts one Fourier mode and reuses complex
+ * products across all nine strain components.
+ *
+ * @tparam FieldComponents Number of stored target/field components per Fourier mode.
+ * @tparam SourceComponents Number of stored source components per Fourier mode.
+ * @tparam Operator Dense strain-matrix container, either real or a split-complex operator.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @tparam Target Target coefficient vector type, with contiguous real scalar storage.
+ * @param op Nine dense row-major FieldComponents-by-SourceComponents strain matrices,
+ * optionally split into real and imaginary parts.
+ * @param sr Contiguous real source coefficients for one Fourier mode (SourceComponents
+ * entries).
+ * @param si Contiguous imaginary source coefficients for the same mode.
+ * @param tr Contiguous real target coefficients (FieldComponents entries), already weighted
+ * for the target contraction.
+ * @param ti Contiguous imaginary target coefficients, with the same weights as tr.
+ * @return A real Tensor<Real,3,3> of strain bilinear contractions, before global reduction and
+ * virial prefactors.
  */
 template <std::size_t FieldComponents,
           std::size_t SourceComponents,
@@ -943,21 +1742,71 @@ LIBEWALD_HOST_DEVICE auto contract_strain_bilinear(
     return result;
 }
 
-/// @brief Expand a packed symmetric source into its redundant Cartesian tensor.
+/**
+ * @brief Expand a packed symmetric source into a full Cartesian tensor.
+ *
+ * Each ordinary source value is copied to all permutations, without scaling.
+ * Rank zero returns a scalar. Strided source views are supported.
+ * @pre source contains symmetric_component_count<Rank> logical components.
+ *
+ * Use this when an API or reference calculation requires full Cartesian storage; compressed
+ * kernels themselves can consume packed sources directly.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @param source Unweighted canonical symmetric components, possibly supplied as a strided
+ * view.
+ * @return A contiguous Cartesian tensor with all permutations filled; a scalar at rank zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)
 {
     return detail::expand_symmetric<Rank>(source);
 }
 
-/// @brief Expand an orthonormal real tesseral source into a Cartesian tensor.
+/**
+ * @brief Reconstruct a symmetric-traceless Cartesian tensor from tesseral coefficients.
+ *
+ * The basis order and Frobenius normalization are specified in the file header.
+ * Rank zero returns a scalar. Strided source views are supported.
+ * @pre source contains 2*Rank+1 logical components.
+ *
+ * This reconstructs Cartesian moments for interoperability or reference calculations. It
+ * cannot recover traces discarded by a previous projection.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Source Input tensor or view type supplying scalar values and dimensions.
+ * @param source Orthonormal tesseral coefficients in m=0, 1c, 1s, ... order, possibly a
+ * strided view.
+ * @return A contiguous symmetric-traceless Cartesian tensor; a scalar at rank zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_tesseral(const Source& source)
 {
     return detail::expand_tesseral<Rank>(source);
 }
 
-/// @brief Pack one component from a symmetric Cartesian tensor.
+/** @brief Select one canonical component per Cartesian permutation class.
+ *
+ * For rank two, returns [xx, xy, xz, yy, yz, zz] without multiplicity weights.
+ * The input is assumed symmetric: xy is selected, not averaged with yx.
+ * No symmetry check or trace removal is performed. Input view strides are
+ * honored; rank zero returns a scalar.
+ * @pre source is a rank-Rank Cartesian tensor (each axis has length three).
+ *
+ * Use this to supply an existing symmetric Cartesian moment to a packed kernel without storing
+ * its repeated permutations. It preserves traces, unlike tesseral packing.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Full Full Cartesian tensor or view type supplying scalar values and dimensions.
+ * @param source Full Cartesian moment with Rank axes of length three;
+ * see the symmetry/projection contract above.
+ * @return A SymmetricSource with one ordinary value per canonical tuple; a scalar at rank
+ * zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Full>
 LIBEWALD_HOST_DEVICE auto pack_symmetric(const Full& source)
     -> SymmetricSource<Rank, typename Full::value_type>
@@ -978,7 +1827,29 @@ LIBEWALD_HOST_DEVICE auto pack_symmetric(const Full& source)
     return result;
 }
 
-/// @brief Pack a Cartesian rank tensor in the real tesseral basis.
+/** @brief Project a Cartesian tensor onto the orthonormal tesseral basis.
+ *
+ * Each coefficient is the full Cartesian inner product sum_I B[basis,I]*M[I].
+ * Thus expand_tesseral(pack_tesseral(M)) is the symmetric-traceless projection
+ * of M, not a lossless conversion for general moments. For a symmetric rank-two
+ * tensor this removes delta_ij*trace(M)/3. In contrast, packing an expanded
+ * tesseral source recovers its coefficients up to roundoff.
+ *
+ * Basis order and normalization are specified in the file header. Input view
+ * strides are honored; rank zero returns a scalar.
+ * @pre source is a rank-Rank Cartesian tensor (each axis has length three).
+ *
+ * Use this to express a Cartesian moment in the harmonic source basis. This is a projection,
+ * so callers must decide whether discarding its trace components is appropriate for their
+ * kernel.
+ *
+ * @tparam Rank Physical Cartesian tensor or derivative rank, not the number of packed storage
+ * axes.
+ * @tparam Full Full Cartesian tensor or view type supplying scalar values and dimensions.
+ * @param source Full Cartesian moment with Rank axes of length three;
+ * see the symmetry/projection contract above.
+ * @return A TesseralSource of Frobenius projection coefficients; a scalar at rank zero.
+ */
 template <std::size_t Rank, libewald::detail::TensorArgument Full>
 LIBEWALD_HOST_DEVICE auto pack_tesseral(const Full& source)
     -> TesseralSource<Rank, typename Full::value_type>

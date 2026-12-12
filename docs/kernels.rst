@@ -342,6 +342,44 @@ and contraction stages:
   packing an arbitrary Cartesian tensor projects it onto its symmetric-traceless
   part.
 
+Conversion conventions
+~~~~~~~~~~~~~~~~~~~~~~
+
+Symmetric source packing selects canonical components; it neither averages
+permutations nor checks symmetry. For rank two, ``pack_symmetric<2>`` selects
+``xx, xy, xz, yy, yz, zz`` and does not multiply the off-diagonal entries by two.
+In contrast, ``pack_symmetric_operator`` includes those source multiplicities
+in its columns, so an ordinary matrix-vector contraction gives the full
+Cartesian contraction. Do not apply those weights a second time.
+
+The tesseral basis is orthonormal under the **full Cartesian tensor inner
+product**, counting all permutations. It is not normalized under an unweighted
+dot product of packed components. At rank one its order is ``z, x, y``.
+At rank two, the first basis tensor is ``diag(-1, -1, 2)/sqrt(6)``; the
+``1c`` basis has ``xz = zx = 1/sqrt(2)``. The header documents the complete
+ordering and signs.
+
+For example, the two round trips have different meanings:
+
+.. code-block:: cpp
+
+   // moment is a symmetric Cartesian Tensor<double, 3, 3>.
+   const auto packed = libewald::multipole::pack_symmetric<2>(moment);
+   const auto restored = libewald::multipole::expand_symmetric<2>(packed);
+   // restored == moment: traces are retained.
+
+   const auto tesseral = libewald::multipole::pack_tesseral<2>(moment);
+   const auto traceless = libewald::multipole::expand_tesseral<2>(tesseral);
+   // traceless_ij = moment_ij - delta_ij * trace(moment) / 3.
+
+Tesseral conversion is therefore not a lossless compression of arbitrary
+symmetric moments. Both source representations use a scalar ``Tensor<Real>``
+at rank zero. Source conversion functions accept strided tensor views; the
+operator-packing helpers require contiguous Cartesian operator storage.
+
+Packed fields and derivative bundles
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 Both kernels return ``SymmetricCartesianTensor<D + 1, Real>``: one packed
 axis of ``binomial(D + 3, 2)`` ordinary Cartesian field components. The
 field is symmetric, but is not assumed traceless, including for tesseral
