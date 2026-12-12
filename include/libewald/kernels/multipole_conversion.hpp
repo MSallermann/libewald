@@ -21,6 +21,7 @@
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace libewald::multipole
 {
@@ -326,27 +327,129 @@ LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
     return result;
 }
 
-/** @brief Evaluate one packed source component of a short-range operator. */
-template <std::size_t         FieldRank,
-          std::size_t         SourceRank,
-          std::floating_point Real,
-          class RadialDerivatives>
-LIBEWALD_HOST_DEVICE Real
-packed_short_range_component(const std::array<std::size_t, FieldRank>&  output_indices,
-                             const std::array<std::size_t, SourceRank>& source_indices,
-                             const Tensor<Real, 3>&                     displacement,
-                             const RadialDerivatives&                   radial_derivatives,
-                             Real                                       sign,
-                             std::size_t                                source_multiplicity)
+/** @brief Pair-dependent radial derivatives and Cartesian powers shared by tensor orders. */
+template <std::size_t MaximumRank, class Real>
+struct ShortRangePreparation
 {
-    std::array<std::size_t, FieldRank + SourceRank> indices{};
-    for (std::size_t i = 0; i < FieldRank; ++i) indices[i] = output_indices[i];
-    if constexpr (SourceRank > 0)
-        for (std::size_t i = 0; i < SourceRank; ++i) indices[FieldRank + i] = source_indices[i];
-    std::array<bool, FieldRank + SourceRank> used{};
-    const Real derivative = libewald::detail::sum_radial_derivative_pairings(
-        indices, displacement, radial_derivatives, used, 0, Real{1});
-    return sign * static_cast<Real>(source_multiplicity) * derivative;
+    std::array<Real, MaximumRank + 1>                radial;
+    std::array<std::array<Real, MaximumRank + 1>, 3> powers;
+};
+
+template <std::size_t MaximumRank, class Real>
+LIBEWALD_HOST_DEVICE auto prepare_short_range(Real alpha, const Tensor<Real, 3>& r) noexcept
+{
+    ShortRangePreparation<MaximumRank, Real> result;
+    Real                                     radius_squared = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        radius_squared += r(axis) * r(axis);
+        result.powers[axis][0] = Real{1};
+        for (std::size_t n = 1; n <= MaximumRank; ++n)
+            result.powers[axis][n] = result.powers[axis][n - 1] * r(axis);
+    }
+    assert(radius_squared > Real{0});
+    result.radial =
+        libewald::detail::short_range_radial_derivatives<MaximumRank>(alpha, radius_squared);
+    return result;
+}
+
+/// @brief One grouped term of a Cartesian derivative of f(x*x + y*y + z*z).
+struct RadialPolynomialTerm
+{
+    std::size_t x, y, z, radial_order;
+    double      coefficient;
+};
+
+// For n derivatives along one axis and p equal-axis pairs, the coefficient
+// is n! * 2^(n-2p) / (p! * (n-2p)!). It groups all identical pairing terms;
+// no pair enumeration, delta tests, or ldexp calls remain in the pair loop.
+LIBEWALD_HOST_DEVICE constexpr double radial_polynomial_coefficient(std::size_t n,
+                                                                    std::size_t p) noexcept
+{
+    double value = 1;
+    for (std::size_t i = 0; i < 2 * p; ++i) value *= static_cast<double>(n - i);
+    for (std::size_t i = 1; i <= p; ++i) value /= static_cast<double>(i);
+    for (std::size_t i = 0; i < n - 2 * p; ++i) value *= 2;
+    return value;
+}
+
+template <std::size_t Rank, std::size_t Component>
+LIBEWALD_HOST_DEVICE constexpr auto radial_polynomial_terms() noexcept
+{
+    constexpr auto counts = []
+    {
+        std::array<std::size_t, 3> result{};
+        for (auto axis : canonical_symmetric_indices<Rank>(Component)) ++result[axis];
+        return result;
+    }();
+    std::array<RadialPolynomialTerm,
+               (counts[0] / 2 + 1) * (counts[1] / 2 + 1) * (counts[2] / 2 + 1)>
+                terms{};
+    std::size_t index = 0;
+    for (std::size_t x = 0; x <= counts[0] / 2; ++x)
+        for (std::size_t y = 0; y <= counts[1] / 2; ++y)
+            for (std::size_t z = 0; z <= counts[2] / 2; ++z)
+                terms[index++] = {counts[0] - 2 * x,
+                                  counts[1] - 2 * y,
+                                  counts[2] - 2 * z,
+                                  Rank - x - y - z,
+                                  radial_polynomial_coefficient(counts[0], x) *
+                                      radial_polynomial_coefficient(counts[1], y) *
+                                      radial_polynomial_coefficient(counts[2], z)};
+    return terms;
+}
+
+template <std::size_t Rank, std::size_t Component, std::size_t MaximumRank, class Real>
+LIBEWALD_HOST_DEVICE Real
+evaluate_radial_polynomial(const ShortRangePreparation<MaximumRank, Real>& prepared) noexcept
+{
+    static_assert(Rank <= MaximumRank);
+    // Function-local constexpr arrays are also accessible in CUDA device code.
+    constexpr auto terms = radial_polynomial_terms<Rank, Component>();
+    Real           value = 0;
+    for (const auto& term : terms)
+        value += static_cast<Real>(term.coefficient) * prepared.radial[term.radial_order] *
+                 prepared.powers[0][term.x] * prepared.powers[1][term.y] *
+                 prepared.powers[2][term.z];
+    return value;
+}
+
+template <std::size_t Rank, std::size_t MaximumRank, class Real, std::size_t... Component>
+LIBEWALD_HOST_DEVICE auto unique_short_range_derivatives(
+    const ShortRangePreparation<MaximumRank, Real>& prepared,
+    std::index_sequence<Component...>) noexcept
+{
+    return std::array<Real, symmetric_component_count<Rank>>{
+        evaluate_radial_polynomial<Rank, Component>(prepared)...};
+}
+
+/// @brief Map each field/source slot to its unique combined Cartesian derivative.
+template <std::size_t FieldRank, std::size_t SourceRank>
+LIBEWALD_HOST_DEVICE constexpr auto packed_derivative_indices() noexcept
+{
+    std::array<std::size_t,
+               symmetric_component_count<FieldRank> * symmetric_component_count<SourceRank>>
+        indices{};
+    for (std::size_t field = 0; field < symmetric_component_count<FieldRank>; ++field)
+        for (std::size_t source = 0; source < symmetric_component_count<SourceRank>; ++source)
+        {
+            std::array<std::size_t, 3> counts{};
+            for (auto axis : canonical_symmetric_indices<FieldRank>(field)) ++counts[axis];
+            for (auto axis : canonical_symmetric_indices<SourceRank>(source)) ++counts[axis];
+            indices[field * symmetric_component_count<SourceRank> + source] =
+                SymmetricCartesianLayout<FieldRank + SourceRank>::component_for(
+                    counts[0], counts[1], counts[2]);
+        }
+    return indices;
+}
+
+template <std::size_t SourceRank, class Real>
+LIBEWALD_HOST_DEVICE constexpr auto packed_source_multiplicities() noexcept
+{
+    std::array<Real, symmetric_component_count<SourceRank>> values{};
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = static_cast<Real>(symmetric_multiplicity<SourceRank>(i));
+    return values;
 }
 
 /**
@@ -356,38 +459,33 @@ packed_short_range_component(const std::array<std::size_t, FieldRank>&  output_i
  * and receives the corresponding permutation multiplicity. The full Cartesian
  * source tensor and ``CartesianMultipoleKernel`` are never constructed.
  */
+template <std::size_t         FieldRank,
+          std::size_t         SourceRank,
+          std::size_t         MaximumRank,
+          std::floating_point Real>
+LIBEWALD_HOST_DEVICE auto packed_short_range_operator(
+    const ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
+    -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
+{
+    constexpr auto indices        = packed_derivative_indices<FieldRank, SourceRank>();
+    constexpr auto multiplicities = packed_source_multiplicities<SourceRank, Real>();
+    const auto     derivatives    = unique_short_range_derivatives<FieldRank + SourceRank>(
+        prepared, std::make_index_sequence<symmetric_component_count<FieldRank + SourceRank>>{});
+    PackedSymmetricOperator<FieldRank, SourceRank, Real> result;
+    for (std::size_t i = 0; i < result.size; ++i)
+        result.data()[i] = sign * multiplicities[i % symmetric_component_count<SourceRank>] *
+                           derivatives[indices[i]];
+    return result;
+}
+
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_short_range_operator(Real                   alpha,
                                                       const Tensor<Real, 3>& displacement,
                                                       Real                   sign)
     -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
 {
-    using Result = PackedSymmetricOperator<FieldRank, SourceRank, Real>;
-    Result result{};
-    Real   radius_squared = Real{0};
-    for (std::size_t axis = 0; axis < 3; ++axis)
-        radius_squared += displacement(axis) * displacement(axis);
-    assert(radius_squared > Real{0});
-    const auto radial_derivatives =
-        libewald::detail::short_range_radial_derivatives<FieldRank + SourceRank>(alpha,
-                                                                                 radius_squared);
-    for (std::size_t output = 0; output < symmetric_component_count<FieldRank>; ++output)
-    {
-        const auto output_indices = canonical_symmetric_indices<FieldRank>(output);
-        for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
-        {
-            const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            result.data()[output * symmetric_component_count<SourceRank> + packed] =
-                packed_short_range_component<FieldRank, SourceRank>(
-                    output_indices,
-                    source_indices,
-                    displacement,
-                    radial_derivatives,
-                    sign,
-                    symmetric_multiplicity<SourceRank>(packed));
-        }
-    }
-    return result;
+    return packed_short_range_operator<FieldRank, SourceRank>(
+        prepare_short_range<FieldRank + SourceRank>(alpha, displacement), sign);
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
@@ -534,48 +632,44 @@ LIBEWALD_HOST_DEVICE auto tesseral_from_packed_operator(
     return result;
 }
 
+template <std::size_t         FieldRank,
+          std::size_t         SourceRank,
+          std::size_t         MaximumRank,
+          std::floating_point Real>
+LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(
+    const ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
+    -> TesseralOperator<FieldRank, SourceRank, Real>
+{
+    TesseralOperator<FieldRank, SourceRank, Real> result;
+    constexpr std::size_t basis_count    = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    constexpr auto        coefficients   = tesseral_basis_coefficients<SourceRank, Real>();
+    constexpr auto        indices        = packed_derivative_indices<FieldRank, SourceRank>();
+    constexpr auto        multiplicities = packed_source_multiplicities<SourceRank, Real>();
+    const auto            derivatives    = unique_short_range_derivatives<FieldRank + SourceRank>(
+        prepared, std::make_index_sequence<symmetric_component_count<FieldRank + SourceRank>>{});
+    // Retain the fused transform: only the unique derivatives, not a second
+    // field/source operator, need temporary storage.
+    for (std::size_t output = 0; output < symmetric_component_count<FieldRank>; ++output)
+        for (std::size_t source = 0; source < symmetric_component_count<SourceRank>; ++source)
+        {
+            const Real value =
+                sign * multiplicities[source] *
+                derivatives[indices[output * symmetric_component_count<SourceRank> + source]];
+            for (std::size_t basis = 0; basis < basis_count; ++basis)
+                result.data()[output * basis_count + basis] +=
+                    value * coefficients[source * basis_count + basis];
+        }
+    return result;
+}
+
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(Real                   alpha,
                                                         const Tensor<Real, 3>& displacement,
                                                         Real                   sign)
     -> TesseralOperator<FieldRank, SourceRank, Real>
 {
-    using Result = TesseralOperator<FieldRank, SourceRank, Real>;
-    Result                result{};
-    constexpr std::size_t basis_count  = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
-    constexpr auto        coefficients = tesseral_basis_coefficients<SourceRank, Real>();
-
-    Real radius_squared = Real{0};
-    for (std::size_t axis = 0; axis < 3; ++axis)
-        radius_squared += displacement(axis) * displacement(axis);
-    assert(radius_squared > Real{0});
-    const auto radial_derivatives =
-        libewald::detail::short_range_radial_derivatives<FieldRank + SourceRank>(alpha,
-                                                                                 radius_squared);
-
-    // Fuse packed-operator construction with the basis transform. The packed
-    // temporary used by the generic conversion is especially costly here,
-    // because this function is called for every real-space image pair.
-    for (std::size_t output = 0; output < symmetric_component_count<FieldRank>; ++output)
-    {
-        const auto output_indices = canonical_symmetric_indices<FieldRank>(output);
-        auto*      output_data    = result.data() + output * basis_count;
-        for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
-        {
-            const auto source_indices = canonical_symmetric_indices<SourceRank>(packed);
-            const Real packed_value   = packed_short_range_component<FieldRank, SourceRank>(
-                output_indices,
-                source_indices,
-                displacement,
-                radial_derivatives,
-                sign,
-                symmetric_multiplicity<SourceRank>(packed));
-            const auto* basis_data = coefficients.data() + packed * basis_count;
-            for (std::size_t basis = 0; basis < basis_count; ++basis)
-                output_data[basis] += packed_value * basis_data[basis];
-        }
-    }
-    return result;
+    return tesseral_short_range_operator<FieldRank, SourceRank>(
+        prepare_short_range<FieldRank + SourceRank>(alpha, displacement), sign);
 }
 
 template <std::size_t FieldRank, std::size_t SourceRank, std::floating_point Real>

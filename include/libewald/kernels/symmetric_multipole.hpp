@@ -75,6 +75,31 @@ class SymmetricMultipoleKernel
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
+    /** @brief Exact kernel type opting into shared real-space bundle preparation.
+     * Derived kernels must opt in explicitly after preserving their own radial law.
+     */
+    using real_space_preparation_kernel = SymmetricMultipoleKernel;
+
+    /** @brief Prepare radial derivatives and coordinate powers for all bundle orders. */
+    template <std::size_t AdditionalOrder>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space(
+        const coordinate_type& displacement) const noexcept
+    {
+        return multipole::detail::prepare_short_range<operator_rank + AdditionalOrder>(
+            alpha_, displacement);
+    }
+
+    /** @brief Build this derivative order from a shared pair preparation. */
+    template <std::size_t MaximumRank>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_prepared(
+        const multipole::detail::ShortRangePreparation<MaximumRank, Real>& prepared) const noexcept
+    {
+        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
+                                  ? Real{1}
+                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+        return multipole::packed_short_range_operator<field_rank, MultipoleOrder>(prepared, sign);
+    }
+
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& displacement) const noexcept
     {

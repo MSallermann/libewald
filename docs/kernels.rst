@@ -368,6 +368,28 @@ field derivative, including permutations. ``Bundle::channel_count`` still
 counts the spatial derivative factors used internally; it is not the packed
 result size. Allocate outputs from ``Bundle::result_type``.
 
+Real-space packed operators evaluate each distinct combined Cartesian derivative
+once. Compile-time polynomial coefficients group equivalent index pairings,
+and a compile-time index map reuses the values across field/source entries.
+For example, a rank-four source and rank-five field need 55 rank-nine
+Cartesian derivatives to populate 315 operator entries. Tesseral operators
+reuse the same derivatives while applying their source-basis transform.
+
+Built-in symmetric and tesseral bundles also share the radial derivatives and
+coordinate powers across all requested orders. A custom kernel can opt into
+this preparation protocol by declaring ``real_space_preparation_kernel`` equal
+to its **exact own type**, providing
+``prepare_real_space<MaxAdditionalOrder>(displacement)``, and providing
+``real_space_prepared(preparation)`` on every derivative kernel. Preparation
+must retain the complete radial law and parameters of that kernel. Without
+this explicit opt-in, bundles continue to call each derivative kernel's
+``real_space`` method. In particular, deriving a damped kernel from a built-in
+kernel does not silently inherit its Coulomb preparation path. Custom kernels
+still benefit from the optimized packed builders they call individually.
+
+The polynomial grouping changes floating-point summation order; it does not
+change truncation, damping, or the analytical derivative being evaluated.
+
 This changes result shapes for compressed kernels with nonzero derivative
 order and for their bundles. Cartesian kernels retain their existing layouts.
 

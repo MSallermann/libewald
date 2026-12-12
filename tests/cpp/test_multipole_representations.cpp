@@ -403,3 +403,60 @@ TEST_CASE("Packed field operators retain conversion, strides and reciprocal stra
                 libewald::contract(full, traceless_source));
         }
 }
+
+namespace
+{
+template <std::size_t Rank, class Real>
+void check_grouped_radial_polynomials()
+{
+    using namespace libewald;
+    namespace packed = multipole::detail;
+    // Include axial vectors, both signs, a near-field point, and strong screening.
+    const double coordinates[][3] = {
+        {0.7, -0.4, 0.9}, {0., 0., 1.3}, {0.12, -0.2, 0.3}, {2.1, 1.7, -2.3}};
+    for (double alpha : {0.15, 0.7, 1.8})
+        for (const auto& coordinate : coordinates)
+        {
+            Tensor<Real, 3>        r;
+            Tensor<long double, 3> reference_r;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                r(axis)           = static_cast<Real>(coordinate[axis]);
+                reference_r(axis) = r(axis);
+            }
+            const auto prepared = packed::prepare_short_range<Rank>(static_cast<Real>(alpha), r);
+            const auto actual   = packed::unique_short_range_derivatives<Rank>(
+                prepared,
+                std::make_index_sequence<SymmetricCartesianLayout<Rank>::component_count>{});
+            // Retain the independent recursive implementation as the reference,
+            // evaluated in extended precision to expose regrouping/cancellation errors.
+            const auto reference_prepared = packed::prepare_short_range<Rank>(
+                static_cast<long double>(static_cast<Real>(alpha)), reference_r);
+            for (std::size_t c = 0; c < actual.size(); ++c)
+            {
+                const auto indices  = packed::canonical_symmetric_indices<Rank>(c);
+                const auto expected = detail::short_range_cartesian_component<Rank>(
+                    reference_r, reference_prepared.radial, indices);
+                const double tolerance = std::same_as<Real, float> ? 2.e-4 : 2.e-11;
+                CAPTURE(Rank, alpha, c, expected, actual[c]);
+                REQUIRE(std::abs(static_cast<long double>(actual[c]) - expected) <=
+                        tolerance * std::max(1.L, std::abs(expected)));
+            }
+        }
+}
+}  // namespace
+
+TEST_CASE("Grouped radial polynomials match independent derivative pairings", "[multipole][radial]")
+{
+    constexpr auto xxxx = libewald::multipole::detail::radial_polynomial_terms<4, 0>();
+    STATIC_REQUIRE(xxxx.size() == 3);
+    STATIC_REQUIRE(xxxx[0].coefficient == 16);
+    STATIC_REQUIRE(xxxx[1].coefficient == 48);
+    STATIC_REQUIRE(xxxx[2].coefficient == 12);
+    check_grouped_radial_polynomials<0, double>();
+    check_grouped_radial_polynomials<3, double>();
+    check_grouped_radial_polynomials<5, double>();
+    check_grouped_radial_polynomials<9, double>();
+    check_grouped_radial_polynomials<11, double>();
+    check_grouped_radial_polynomials<9, float>();
+}

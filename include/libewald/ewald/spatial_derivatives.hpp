@@ -562,8 +562,21 @@ class SpatialDerivativeBundle
         const coordinate_type& displacement, std::index_sequence<Order...>) const noexcept
         -> real_space_operator_pack_type
     {
-        return spatial_derivative_detail::make_value_pack(
-            derivative_kernel<Order>().real_space(displacement)...);
+        // The exact-type opt-in prevents an inherited Coulomb preparation from
+        // bypassing a derived kernel's real_space override (for example damping).
+        if constexpr (requires {
+                          requires std::same_as<Kernel,
+                                                typename Kernel::real_space_preparation_kernel>;
+                      })
+        {
+            const auto prepared =
+                kernel_.template prepare_real_space<MaxDerivativeOrder>(displacement);
+            return spatial_derivative_detail::make_value_pack(
+                derivative_kernel<Order>().real_space_prepared(prepared)...);
+        }
+        else
+            return spatial_derivative_detail::make_value_pack(
+                derivative_kernel<Order>().real_space(displacement)...);
     }
 
     template <std::size_t... Order>
