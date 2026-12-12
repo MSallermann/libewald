@@ -112,9 +112,9 @@ multipole derivative for a custom interaction. The :doc:`kernels` guide lists
 all kernel capabilities and what they enable.
 
 Forces and source gradients are local contractions of the resulting fields.
-Use the functions in ``<libewald/kernels/multipole_observables.hpp>`` for
-Cartesian multipoles, or your own coupling formulas. There is no mandatory
-observable output bundle or adapter; see :doc:`observables`.
+Apply your coupling formulas in the caller, accounting for the field layout
+and multipole convention. There is no mandatory observable output bundle or
+adapter; see :doc:`observables`.
 
 Cell derivatives are fields too: pass ``StrainDerivativeKernel{kernel}`` to
 an ordinary prepared plan, or combine it with the original field in a

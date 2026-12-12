@@ -6,8 +6,8 @@
 #endif
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/strain.hpp>
+#include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/kernels/yukawa.hpp>
 #include <type_traits>
 #include <vector>
@@ -204,27 +204,6 @@ TEST_CASE("Float Yukawa keeps a representable screened tail", "[precision]")
     const auto expected = libewald::YukawaChargeKernel<double>(1., 6.).real_space(rd)();
     REQUIRE(actual > 0);
     REQUIRE(actual == Catch::Approx(expected).epsilon(2.e-6).scale(0));
-}
-
-TEMPLATE_TEST_CASE("Observable contractions preserve scalar precision",
-                   "[precision]",
-                   float,
-                   double)
-{
-    using Real = TestType;
-    libewald::Tensor<Real, 3>    moment, field;
-    libewald::Tensor<Real, 3, 3> gradient;
-    moment(0)      = Real{2};
-    field(0)       = Real{3};
-    gradient(0, 1) = Real{4};
-    static_assert(std::same_as<decltype(libewald::multipole_energy(moment, field)), Real>);
-    static_assert(std::same_as<decltype(libewald::multipole_force(moment, gradient)),
-                               libewald::Tensor<Real, 3>>);
-    static_assert(std::same_as<decltype(libewald::charge_energy(Real{2}, Real{3})), Real>);
-    REQUIRE(libewald::multipole_energy(moment, field) == Real{-6});
-    REQUIRE(libewald::multipole_force(moment, gradient)(1) == Real{8});
-    REQUIRE(libewald::multipole_source_gradient(moment, field)(0) == Real{-3});
-    REQUIRE(libewald::charge_force(Real{2}, field)(0) == Real{6});
 }
 
 #ifdef LIBEWALD_HAS_FFTW

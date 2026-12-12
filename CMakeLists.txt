@@ -454,7 +454,6 @@ if(BUILD_TESTING)
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
-        tests/cpp/test_multipole_observables.cpp
         tests/cpp/test_multipole_representations.cpp
         tests/cpp/test_precision.cpp
         tests/cpp/test_periodic_cell.cpp

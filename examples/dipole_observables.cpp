@@ -10,7 +10,6 @@
 #endif
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
-#include <libewald/kernels/multipole_observables.hpp>
 #include <limits>
 #include <numbers>
 #include <stdexcept>

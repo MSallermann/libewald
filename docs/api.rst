@@ -226,7 +226,9 @@ TensorField
 Tensor contraction
 ------------------
 
-.. doxygenfunction:: libewald::contract
+.. doxygenfunction:: libewald::contract(const Operator &, const Source &)
+
+.. doxygenfunction:: libewald::contract(const Operator &, const Source &, const TensorContractionLayout<Operator, Source> &)
 
 Symmetric Cartesian layouts
 ---------------------------
@@ -242,6 +244,6 @@ C interface
 
 See :doc:`c_api` for the workflow and extension ABI.
 
-.. doxygenfile:: c/api.h
+.. doxygenfile:: api.h
 
-.. doxygenfile:: c/export.hpp
+.. doxygenfile:: export.hpp

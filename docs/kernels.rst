@@ -143,8 +143,8 @@ Spatial derivatives and source coupling
 There is no ``gradient()`` factory, automatic differentiation, or required
 inheritance relationship. Supply a separate kernel whose ``result_type`` has
 the desired derivative axes and whose four contributions are consistent with
-that derivative. For a spatial gradient, place the Cartesian derivative axis
-last when using ``multipole_force``. In the Fourier convention used here,
+that derivative. The full Cartesian gradient convention used in the examples
+places the spatial derivative axis last. In the Fourier convention used here,
 :math:`\partial_a` acts as :math:`i k_a`; this often gives an imaginary
 reciprocal operator even when the real-space operator is real.
 
@@ -378,7 +378,7 @@ at rank zero. Source conversion functions accept strided tensor views; the
 operator-packing helpers require contiguous Cartesian operator storage.
 
 Packed fields and derivative bundles
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Both kernels return ``SymmetricCartesianTensor<D + 1, Real>``: one packed
 axis of ``binomial(D + 3, 2)`` ordinary Cartesian field components. The

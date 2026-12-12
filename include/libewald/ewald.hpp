@@ -20,7 +20,6 @@
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
-#include <libewald/kernels/multipole_observables.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
 #include <libewald/kernels/yukawa.hpp>

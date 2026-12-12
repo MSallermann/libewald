@@ -58,7 +58,7 @@ moment in a charge-field boundary context. The caller supplies its current
 value; the built-in charge kernel differentiates its deformation analytically.
 
 Real-space virials from pair derivatives
----------------------------------------
+----------------------------------------
 
 When force derivatives are already needed, use the C++ typed function
 ``evaluate_real_space_into`` from ``ewald/summation/real_space.hpp`` to
@@ -366,7 +366,7 @@ force corrections remain separate. The local strain-field API remains
 available for particle-resolved observables and independent validation.
 
 Separable multipole Fourier operators
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Prepared symmetric and tesseral multipole kernels factor the same discrete
 operator into source and field polynomials. Write
