@@ -110,9 +110,8 @@ LIBEWALD_HOST_DEVICE constexpr auto cartesian_radial_polynomial_terms() noexcept
         for (std::size_t y = 0; y <= counts[1] / 2; ++y)
             for (std::size_t z = 0; z <= counts[2] / 2; ++z)
             {
-                const auto radial_order = Rank - x - y - z;
                 terms[term++] = {{counts[0] - 2 * x, counts[1] - 2 * y, counts[2] - 2 * z},
-                                 radial_order,
+                                 Rank - x - y - z,
                                  radial_polynomial_coefficient(counts[0], x) *
                                      radial_polynomial_coefficient(counts[1], y) *
                                      radial_polynomial_coefficient(counts[2], z)};
