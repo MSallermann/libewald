@@ -463,8 +463,8 @@ class CartesianMultipoleKernel
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
-        const auto               prepared = prepare_real_space<1>(displacement);
-        real_space_operator_type gradient;
+        const auto prepared = prepare_real_space<1>(displacement);
+        typename spatial_derivative_kernel<1>::real_space_operator_type gradient;
         spatial_derivative<1>().real_space_prepared(prepared, detail::kernel_output(gradient));
         real_space_operator_type result;
         for (std::size_t component = 0; component < result.size; ++component)
