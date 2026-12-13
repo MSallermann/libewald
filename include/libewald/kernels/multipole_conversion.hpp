@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor_contraction.hpp>
+#include <libewald/detail/multipole_helpers.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <limits>
 #include <type_traits>
@@ -538,87 +539,13 @@ LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
     return result;
 }
 
-/** @brief Pair-dependent radial derivatives and Cartesian powers shared by tensor orders.
- * radial[n] differentiates with respect to squared radius, not radius;
- * powers[axis][n] stores the nth power of that Cartesian coordinate.
- * Both arrays include order zero. Initialize with prepare_short_range().
- */
+// Cartesian and packed multipole kernels share one pair-local preparation layout.
 template <std::size_t MaximumRank, class Real>
-struct ShortRangePreparation
-{
-    std::array<Real, MaximumRank + 1>                radial;
-    std::array<std::array<Real, MaximumRank + 1>, 3> powers;
-};
+using ShortRangePreparation = libewald::detail::ShortRangePreparation<MaximumRank, Real>;
+using libewald::detail::prepare_short_range;
+using libewald::detail::radial_polynomial_coefficient;
 
-/**
- * @brief Prepare radial derivatives and coordinate powers for one displacement.
- *
- * radial[n] is d^n f(s)/ds^n for f(s)=erfc(alpha*sqrt(s))/sqrt(s),
- * s=dot(r,r); powers[axis][n] is r(axis)^n. Orders 0 through MaximumRank
- * are included, allowing several Cartesian derivative orders to reuse the work.
- * @pre r is nonzero and alpha is nonnegative. Stone damping is not included.
- *
- * Several derivative orders at the same displacement share the same radial recurrence and
- * coordinate powers. Preparing them once avoids repeating that work in a derivative bundle.
- *
- * @tparam MaximumRank Highest radial derivative order and coordinate power available in the
- * shared preparation.
- * @tparam Real Scalar arithmetic type used by the returned coefficients or operator.
- * @param alpha Ewald splitting parameter in inverse-length units, using the same length unit
- * as the displacement.
- * @param r Nonzero Cartesian displacement at which to prepare the radial function.
- * @return A ShortRangePreparation containing orders zero through MaximumRank.
- */
-template <std::size_t MaximumRank, class Real>
-LIBEWALD_HOST_DEVICE auto prepare_short_range(Real alpha, const Tensor<Real, 3>& r) noexcept
-{
-    ShortRangePreparation<MaximumRank, Real> result;
-    Real                                     radius_squared = 0;
-    for (std::size_t axis = 0; axis < 3; ++axis)
-    {
-        radius_squared += r(axis) * r(axis);
-        result.powers[axis][0] = Real{1};
-        for (std::size_t n = 1; n <= MaximumRank; ++n)
-            result.powers[axis][n] = result.powers[axis][n - 1] * r(axis);
-    }
-    assert(radius_squared > Real{0});
-    result.radial =
-        libewald::detail::short_range_radial_derivatives<MaximumRank>(alpha, radius_squared);
-    return result;
-}
-
-/// @brief Term coefficient*x^x*y^y*z^z*f^(radial_order)(s), with s=x*x+y*y+z*z.
-struct RadialPolynomialTerm
-{
-    std::size_t x, y, z, radial_order;
-    double      coefficient;
-};
-
-// For n derivatives along one axis and p equal-axis pairs, the coefficient
-// is n! * 2^(n-2p) / (p! * (n-2p)!). It groups all identical pairing terms;
-// no pair enumeration, delta tests, or ldexp calls remain in the pair loop.
-/**
- * @brief Return the chain-rule weight for n same-axis derivatives with p pairs.
- *
- * The weight is n!*2^(n-2*p)/(p!*(n-2*p)!).
- * @pre 2*p <= n.
- *
- * Many recursive derivative pairings produce identical monomials. This coefficient combines
- * their weights before runtime evaluation.
- *
- * @param n Number of Cartesian derivatives taken along this one axis.
- * @param p Number of same-axis derivative pairs, between zero and floor(n/2).
- * @return The grouped one-axis chain-rule coefficient as a double.
- */
-LIBEWALD_HOST_DEVICE constexpr double radial_polynomial_coefficient(std::size_t n,
-                                                                    std::size_t p) noexcept
-{
-    double value = 1;
-    for (std::size_t i = 0; i < 2 * p; ++i) value *= static_cast<double>(n - i);
-    for (std::size_t i = 1; i <= p; ++i) value /= static_cast<double>(i);
-    for (std::size_t i = 0; i < n - 2 * p; ++i) value *= 2;
-    return value;
-}
+using RadialPolynomialTerm = libewald::detail::ShortRangePolynomialTerm<double>;
 
 /**
  * @brief Build the grouped chain-rule terms for one canonical Cartesian derivative.
@@ -652,9 +579,7 @@ LIBEWALD_HOST_DEVICE constexpr auto radial_polynomial_terms() noexcept
     for (std::size_t x = 0; x <= counts[0] / 2; ++x)
         for (std::size_t y = 0; y <= counts[1] / 2; ++y)
             for (std::size_t z = 0; z <= counts[2] / 2; ++z)
-                terms[index++] = {counts[0] - 2 * x,
-                                  counts[1] - 2 * y,
-                                  counts[2] - 2 * z,
+                terms[index++] = {{counts[0] - 2 * x, counts[1] - 2 * y, counts[2] - 2 * z},
                                   Rank - x - y - z,
                                   radial_polynomial_coefficient(counts[0], x) *
                                       radial_polynomial_coefficient(counts[1], y) *
@@ -690,10 +615,7 @@ evaluate_radial_polynomial(const ShortRangePreparation<MaximumRank, Real>& prepa
     // Function-local constexpr arrays are also accessible in CUDA device code.
     constexpr auto terms = radial_polynomial_terms<Rank, Component>();
     Real           value = 0;
-    for (const auto& term : terms)
-        value += static_cast<Real>(term.coefficient) * prepared.radial[term.radial_order] *
-                 prepared.powers[0][term.x] * prepared.powers[1][term.y] *
-                 prepared.powers[2][term.z];
+    for (const auto& term : terms) value += evaluate_short_range_polynomial_term(prepared, term);
     return value;
 }
 

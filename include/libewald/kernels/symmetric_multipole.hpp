@@ -152,24 +152,28 @@ class SymmetricMultipoleKernel
             alpha_, displacement);
     }
 
-    /** @brief Build this derivative order from a shared pair preparation. */
+    /**
+     * @brief Build this derivative order into caller-owned storage.
+     * @param prepared Pair-local radial data shared by the derivative bundle.
+     * @param output Destination for the packed operator.
+     */
     template <std::size_t MaximumRank>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_prepared(
-        const multipole::detail::ShortRangePreparation<MaximumRank, Real>& prepared) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space_prepared(
+        const multipole::detail::ShortRangePreparation<MaximumRank, Real>& prepared,
+        libewald::detail::kernel_output_t<real_space_operator_type>        output) const noexcept
     {
         const Real sign = prefactor_;
-        return multipole::packed_short_range_operator<field_rank, MultipoleOrder>(prepared, sign);
+        libewald::detail::write_kernel_output(
+            output,
+            multipole::packed_short_range_operator<field_rank, MultipoleOrder>(prepared, sign));
     }
 
     LIBEWALD_HOST_DEVICE void real_space(
         const coordinate_type&                                      displacement,
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
-        const Real sign = prefactor_;
-        libewald::detail::write_kernel_output(
-            output,
-            multipole::packed_short_range_operator<field_rank, MultipoleOrder>(
-                alpha_, displacement, sign));
+        const auto prepared = prepare_real_space<0>(displacement);
+        real_space_prepared(prepared, output);
     }
 
     LIBEWALD_HOST_DEVICE void real_space_strain(
@@ -380,6 +384,11 @@ class SymmetricMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
     {
         return result_type::extents;
+    }
+    /// Full packed real-space operator extents, with field axes followed by source axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto operator_shape() const noexcept
+    {
+        return real_space_operator_type::extents;
     }
 
    private:

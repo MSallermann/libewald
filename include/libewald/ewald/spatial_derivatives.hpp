@@ -69,28 +69,6 @@ struct ValuePack<Head, Tail...>
     ValuePack<Tail...> tail;  ///< Remaining operators, in their original order.
 };
 
-/** @brief Finish constructing a pack when no input values remain.
- * @return Empty pack used as the last node of the recursive construction.
- */
-template <class... Values>
-LIBEWALD_HOST_DEVICE ValuePack<> make_value_pack() noexcept
-{
-    return {};
-}
-
-/** @brief Collect operators into an owning pack, preserving their order.
- * @param head First operator to store.
- * @param tail Remaining operators, possibly of different types.
- * @return Pack containing copies of lvalues and moved values from rvalues.
- *         Reference and const qualifiers are removed from the stored types.
- */
-template <class Head, class... Tail>
-LIBEWALD_HOST_DEVICE auto make_value_pack(Head&& head, Tail&&... tail) noexcept
-    -> ValuePack<std::remove_cvref_t<Head>, std::remove_cvref_t<Tail>...>
-{
-    return {std::forward<Head>(head), make_value_pack(std::forward<Tail>(tail)...)};
-}
-
 /** @brief Access one operator without copying the pack.
  * @tparam Index Zero-based position, known at compile time.
  * @param values Pack whose entry is requested.
@@ -886,8 +864,11 @@ class SpatialDerivativeBundle
         {
             const auto prepared =
                 kernel_.template prepare_real_space<MaxDerivativeOrder>(displacement);
-            return spatial_derivative_detail::make_value_pack(
-                derivative_kernel<Order>().real_space_prepared(prepared)...);
+            real_space_operator_pack_type result;
+            (derivative_kernel<Order>().real_space_prepared(
+                 prepared, detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
+             ...);
+            return result;
         }
         else
         {

@@ -457,7 +457,7 @@ coordinate powers across all requested orders. A custom kernel can opt into
 this preparation protocol by declaring ``real_space_preparation_kernel`` equal
 to its **exact own type**, providing
 ``prepare_real_space<MaxAdditionalOrder>(displacement)``, and providing
-``real_space_prepared(preparation)`` on every derivative kernel. Preparation
+``real_space_prepared(preparation, output)`` on every derivative kernel. Preparation
 must retain the complete radial law and parameters of that kernel. Without
 this explicit opt-in, bundles continue to call each derivative kernel's
 ``real_space`` method. In particular, deriving a damped kernel from a built-in

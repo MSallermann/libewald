@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor.hpp>
+#include <libewald/detail/multipole_helpers.hpp>
 #include <limits>
 #include <numbers>
 #include <type_traits>
@@ -88,118 +89,55 @@ template <std::size_t Rank>
     return indices;
 }
 
-/**
- * @brief Derivatives with respect to ``s = r^2`` of ``erfc(alpha*r) / r``.
- *
- * The upper incomplete-gamma recurrence evaluates all orders without symbolic
- * formulas specific to one Cartesian derivative rank.
- */
-template <std::size_t MaximumOrder, std::floating_point Real>
-[[nodiscard]] LIBEWALD_HOST_DEVICE std::array<Real, MaximumOrder + 1>
-short_range_radial_derivatives(Real alpha, Real radius_squared) noexcept
+using CartesianRadialPolynomialTerm = ShortRangePolynomialTerm<double>;
+
+/** @brief Compile-time polynomial terms for one full Cartesian component. */
+template <std::size_t Rank, std::size_t Component>
+LIBEWALD_HOST_DEVICE constexpr auto cartesian_radial_polynomial_terms() noexcept
 {
-    const Real radius       = std::sqrt(radius_squared);
-    const Real scaled       = alpha * radius;
-    const Real scaled_sq    = scaled * scaled;
-    const Real gaussian     = std::exp(-scaled_sq);
-    const Real screened     = std::erfc(scaled);
-    Real       gamma_upper  = screened / std::numbers::inv_sqrtpi_v<Real>;
-    Real       scaled_power = scaled;
-    Real       radius_power = radius;
-
-    std::array<Real, MaximumOrder + 1> derivatives{};
-    derivatives[0] = screened / radius;
-    for (std::size_t order = 1; order <= MaximumOrder; ++order)
+    constexpr auto indices = cartesian_indices<Rank>(Component);
+    constexpr auto counts  = [&]
     {
-        gamma_upper =
-            (static_cast<Real>(order) - Real{0.5}) * gamma_upper + scaled_power * gaussian;
-        radius_power *= radius_squared;
-        const Real sign    = order % 2 == 0 ? Real{1} : -Real{1};
-        derivatives[order] = sign * gamma_upper * std::numbers::inv_sqrtpi_v<Real> / radius_power;
-        scaled_power *= scaled_sq;
-    }
-    return derivatives;
-}
-
-/**
- * @brief Sum one Cartesian component of a derivative of a radial function.
- *
- * Write the radial function as ``f(s)``, where ``s = r^2``. Repeated Cartesian
- * differentiation produces terms associated with partial pairings of the
- * derivative indices. A paired ``(i, j)`` contributes a Kronecker delta
- * ``delta_ij``; an unpaired ``i`` contributes a coordinate ``r_i``. For a
- * rank-``n`` derivative with ``p`` pairs, the complete term is
- *
- * @f[
- *   2^{n-p} f^{(n-p)}(s)
- *   \prod_{i\,\text{unpaired}} r_i
- *   \prod_{(i,j)\,\text{paired}} \delta_{ij}.
- * @f]
- *
- * For example, the two possible pairing patterns at rank two give
- *
- * @f[
- *   \partial_i\partial_j f(r^2)
- *   = 4 r_i r_j f''(r^2) + 2\delta_{ij}f'(r^2).
- * @f]
- *
- * ``indices`` identifies the Cartesian component being evaluated: for
- * example, ``{0, 0, 1}`` denotes the ``xxy`` component. The recursion fixes
- * the first unused derivative index and either leaves it unpaired or pairs it
- * with each compatible remaining index. ``used``, ``pair_count``, and
- * ``unpaired_product`` carry the state of the partially constructed pattern.
- */
-template <std::size_t Rank, std::floating_point Real, std::size_t First = 0>
-[[nodiscard]] LIBEWALD_HOST_DEVICE Real
-sum_radial_derivative_pairings(const std::array<std::size_t, Rank>& indices,
-                               const Tensor<Real, 3>&               displacement,
-                               const std::array<Real, Rank + 1>&    radial_derivatives,
-                               std::array<bool, Rank>&              used,
-                               std::size_t                          pair_count,
-                               Real                                 unpaired_product) noexcept
-{
-    // Advancing a compile-time index bounds the call graph. CUDA can inline
-    // these calls instead of requiring a dynamically sized recursion stack.
-    if constexpr (First == Rank)
-    {
-        const std::size_t radial_order = Rank - pair_count;
-        return std::ldexp(radial_derivatives[radial_order], static_cast<int>(radial_order)) *
-               unpaired_product;
-    }
-    else
-    {
-        if (used[First])
-            return sum_radial_derivative_pairings<Rank, Real, First + 1>(
-                indices, displacement, radial_derivatives, used, pair_count, unpaired_product);
-
-        used[First] = true;
-        // Leave this index unpaired, which contributes the corresponding r_i.
-        Real result = sum_radial_derivative_pairings<Rank, Real, First + 1>(
-            indices,
-            displacement,
-            radial_derivatives,
-            used,
-            pair_count,
-            unpaired_product * displacement(indices[First]));
-        for (std::size_t second = First + 1; second < Rank; ++second)
-        {
-            // A pair contributes delta_ij, so it is nonzero only for equal axes.
-            if (!used[second] && indices[First] == indices[second])
-            {
-                used[second] = true;
-                result += sum_radial_derivative_pairings<Rank, Real, First + 1>(indices,
-                                                                                displacement,
-                                                                                radial_derivatives,
-                                                                                used,
-                                                                                pair_count + 1,
-                                                                                unpaired_product);
-                used[second] = false;
-            }
-        }
-        used[First] = false;
+        std::array<std::size_t, 3> result{};
+        for (auto axis : indices) ++result[axis];
         return result;
-    }
+    }();
+    std::array<CartesianRadialPolynomialTerm,
+               (counts[0] / 2 + 1) * (counts[1] / 2 + 1) * (counts[2] / 2 + 1)>
+                terms{};
+    std::size_t term = 0;
+    for (std::size_t x = 0; x <= counts[0] / 2; ++x)
+        for (std::size_t y = 0; y <= counts[1] / 2; ++y)
+            for (std::size_t z = 0; z <= counts[2] / 2; ++z)
+            {
+                const auto radial_order = Rank - x - y - z;
+                terms[term++] = {{counts[0] - 2 * x, counts[1] - 2 * y, counts[2] - 2 * z},
+                                 radial_order,
+                                 radial_polynomial_coefficient(counts[0], x) *
+                                     radial_polynomial_coefficient(counts[1], y) *
+                                     radial_polynomial_coefficient(counts[2], z)};
+            }
+    return terms;
 }
+
+template <std::size_t         Rank,
+          std::size_t         Component,
+          std::size_t         MaximumRank,
+          std::floating_point Real>
+[[nodiscard]] LIBEWALD_HOST_DEVICE Real evaluate_cartesian_radial_polynomial(
+    const ShortRangePreparation<MaximumRank, Real>& prepared) noexcept
+{
+    static_assert(Rank <= MaximumRank);
+    Real           value{};
+    constexpr auto terms = cartesian_radial_polynomial_terms<Rank, Component>();
+    for (const auto& term : terms) value += evaluate_short_range_polynomial_term(prepared, term);
+    return value;
+}
+
+/** @brief Evaluate one component using grouped equal-axis pair terms.
+ * This overload accepts runtime indices for reference utilities; kernel hot
+ * paths use the compile-time component overload below.
+ */
 
 template <std::size_t Rank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE Real
@@ -207,9 +145,26 @@ short_range_cartesian_component(const Tensor<Real, 3>&               displacemen
                                 const std::array<Real, Rank + 1>&    radial_derivatives,
                                 const std::array<std::size_t, Rank>& indices) noexcept
 {
-    std::array<bool, Rank> used{};
-    return sum_radial_derivative_pairings(
-        indices, displacement, radial_derivatives, used, 0, Real{1});
+    std::array<std::size_t, 3> counts{};
+    for (auto axis : indices) ++counts[axis];
+    Real value{};
+    for (std::size_t x = 0; x <= counts[0] / 2; ++x)
+        for (std::size_t y = 0; y <= counts[1] / 2; ++y)
+            for (std::size_t z = 0; z <= counts[2] / 2; ++z)
+            {
+                const auto order       = Rank - x - y - z;
+                const auto coefficient = radial_polynomial_coefficient(counts[0], x) *
+                                         radial_polynomial_coefficient(counts[1], y) *
+                                         radial_polynomial_coefficient(counts[2], z);
+                Real       monomial    = 1;
+                for (std::size_t a = 0; a < 3; ++a)
+                {
+                    auto exponent = counts[a] - 2 * (a == 0 ? x : (a == 1 ? y : z));
+                    for (std::size_t n = 0; n < exponent; ++n) monomial *= displacement(a);
+                }
+                value += static_cast<Real>(coefficient) * radial_derivatives[order] * monomial;
+            }
+    return value;
 }
 
 template <std::size_t Rank, std::floating_point Real>
@@ -227,21 +182,28 @@ short_range_cartesian_component(Real                                 alpha,
         displacement, short_range_radial_derivatives<Rank>(alpha, radius_squared), indices);
 }
 
+template <std::size_t Rank, std::size_t MaximumRank, std::floating_point Real>
+[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
+    const ShortRangePreparation<MaximumRank, Real>& prepared, Real scale = Real{1}) noexcept
+{
+    static_assert(Rank <= MaximumRank);
+    CartesianTensor<Rank, Real> result;
+    [&]<std::size_t... Component>(std::index_sequence<Component...>)
+    {
+        ((result.data()[Component] =
+              scale * evaluate_cartesian_radial_polynomial<Rank, Component>(prepared)),
+         ...);
+    }(std::make_index_sequence<CartesianTensor<Rank, Real>::size>{});
+    return result;
+}
+
+/** @brief Prepare one displacement and build its Cartesian short-range derivative tensor. */
 template <std::size_t Rank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
     Real alpha, const Tensor<Real, 3>& displacement, Real scale = Real{1}) noexcept
 {
-    CartesianTensor<Rank, Real> result;
-    Real                        radius_squared = Real{0};
-    for (std::size_t axis = 0; axis < 3; ++axis)
-        radius_squared += displacement(axis) * displacement(axis);
-    assert(radius_squared > Real{0});
-    const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
-    for (std::size_t component = 0; component < result.size; ++component)
-        result.data()[component] =
-            scale * short_range_cartesian_component<Rank>(
-                        displacement, radial_derivatives, cartesian_indices<Rank>(component));
-    return result;
+    return short_range_cartesian_derivative<Rank>(prepare_short_range<Rank>(alpha, displacement),
+                                                  scale);
 }
 
 /**
@@ -435,6 +397,37 @@ class CartesianMultipoleKernel
         return spatial_derivative_kernel<AdditionalOrder>(alpha_, options_);
     }
 
+    /** @brief Opt into shared Cartesian real-space preparation for derivative bundles. */
+    using real_space_preparation_kernel = CartesianMultipoleKernel;
+
+    /**
+     * @brief Prepare radial data shared by all requested Cartesian derivative orders.
+     *
+     * The returned layout is pair-local and contains the complete radial and
+     * coordinate-power tables through ``operator_rank + AdditionalOrder``.
+     */
+    template <std::size_t AdditionalOrder>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space(
+        const coordinate_type& displacement) const noexcept
+    {
+        return detail::prepare_short_range<operator_rank + AdditionalOrder>(alpha_, displacement);
+    }
+
+    /**
+     * @brief Build this Cartesian derivative order into caller-owned storage.
+     * @param prepared Pair-local radial data shared by the derivative bundle.
+     * @param output Destination for the operator.
+     */
+    template <std::size_t MaximumRank>
+    LIBEWALD_HOST_DEVICE void real_space_prepared(
+        const detail::ShortRangePreparation<MaximumRank, Real>&     prepared,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    {
+        static_assert(MaximumRank >= operator_rank);
+        libewald::detail::write_kernel_output(
+            output, detail::short_range_cartesian_derivative<operator_rank>(prepared, prefactor_));
+    }
+
     /// @brief Return the Gaussian splitting parameter.
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
@@ -453,10 +446,8 @@ class CartesianMultipoleKernel
         const coordinate_type&                                      displacement,
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
-        libewald::detail::write_kernel_output(
-            output,
-            detail::short_range_cartesian_derivative<operator_rank>(
-                alpha_, displacement, prefactor_));
+        const auto prepared = prepare_real_space<0>(displacement);
+        real_space_prepared(prepared, output);
     }
 
     /**
@@ -472,13 +463,12 @@ class CartesianMultipoleKernel
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
-        const auto gradient =
-            detail::short_range_cartesian_derivative<operator_rank + 1>(alpha_, displacement);
-        const Real               sign = prefactor_;
+        const auto               prepared = prepare_real_space<1>(displacement);
+        real_space_operator_type gradient;
+        spatial_derivative<1>().real_space_prepared(prepared, detail::kernel_output(gradient));
         real_space_operator_type result;
         for (std::size_t component = 0; component < result.size; ++component)
-            result.data()[component] =
-                sign * gradient.data()[component * 3 + row] * displacement(column);
+            result.data()[component] = gradient.data()[component * 3 + row] * displacement(column);
         libewald::detail::write_kernel_output(output, result);
     }
 
@@ -750,6 +740,11 @@ class CartesianMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
     {
         return result_type::extents;
+    }
+    /// Full real-space operator extents, with result axes followed by source axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto operator_shape() const noexcept
+    {
+        return real_space_operator_type::extents;
     }
 
    private:
