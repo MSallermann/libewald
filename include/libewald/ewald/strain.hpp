@@ -40,36 +40,40 @@ namespace libewald
  * field and the cell-dependent global quantities in their context.
  *
  * Each hook takes zero-based Cartesian row a and column b (x=0, y=1, z=2):
- * - real_space_strain(r, a, b) returns the operator response to epsilon_ab.
+ * - real_space_strain(r, a, b, output) writes the operator response to epsilon_ab.
  *   If cell dependence enters only through r, this is r_b times dK/dr_a.
- * - reciprocal_space_strain(k, a, b) returns
+ * - reciprocal_space_strain(k, a, b, output) writes
  *   @f$-\delta_{ab}K-k_a\partial K/\partial k_b@f$ when the only dependence
  *   is through k and volume. The first term accounts for the change in 1/V.
- * - self_strain(a, b) differentiates self() with its existing sign convention.
- * - zero_mode_strain(context, a, b) returns the complete zero-mode field
+ * - self_strain(a, b, output) differentiates the self operator with its existing sign convention.
+ * - zero_mode_strain(context, position, a, b, output) writes the complete zero-mode field
  *   response, already including its volume dependence and context response.
  *
- * The first three hooks return operators to contract with sources; the last
- * returns field values. All hooks must be noexcept and return the exact types
- * shown below. This concept checks those signatures, not the mathematics.
+ * The first three hooks write operators to contract with sources; the last
+ * writes field values. All hooks must be noexcept and return void. Output
+ * storage is supplied by the caller, as in EwaldKernel. This concept checks those signatures, not
+ * the mathematics.
  */
 template <class Kernel>
 concept StrainKernel =
-    EwaldKernel<Kernel> && requires(const Kernel&                                  kernel,
-                                    const typename Kernel::coordinate_type&        coordinate,
-                                    const typename Kernel::zero_mode_context_type& context,
-                                    std::size_t                                    a,
-                                    std::size_t                                    b) {
+    EwaldKernel<Kernel> &&
+    requires(const Kernel&                                                            kernel,
+             const typename Kernel::coordinate_type&                                  coordinate,
+             const typename Kernel::zero_mode_context_type&                           context,
+             std::size_t                                                              a,
+             std::size_t                                                              b,
+             detail::kernel_output_t<typename Kernel::real_space_operator_type>       real,
+             detail::kernel_output_t<typename Kernel::reciprocal_space_operator_type> reciprocal,
+             detail::kernel_output_t<typename Kernel::self_operator_type>             self,
+             detail::kernel_output_t<typename Kernel::result_type>                    result) {
+        { kernel.real_space_strain(coordinate, a, b, real) } noexcept -> std::same_as<void>;
         {
-            kernel.real_space_strain(coordinate, a, b)
-        } noexcept -> std::same_as<typename Kernel::real_space_operator_type>;
+            kernel.reciprocal_space_strain(coordinate, a, b, reciprocal)
+        } noexcept -> std::same_as<void>;
+        { kernel.self_strain(a, b, self) } noexcept -> std::same_as<void>;
         {
-            kernel.reciprocal_space_strain(coordinate, a, b)
-        } noexcept -> std::same_as<typename Kernel::reciprocal_space_operator_type>;
-        { kernel.self_strain(a, b) } noexcept -> std::same_as<typename Kernel::self_operator_type>;
-        {
-            kernel.zero_mode_strain(context, a, b)
-        } noexcept -> std::same_as<typename Kernel::result_type>;
+            kernel.zero_mode_strain(context, coordinate, a, b, result)
+        } noexcept -> std::same_as<void>;
     };
 
 namespace detail
@@ -204,26 +208,28 @@ class StrainDerivativeKernel
     /** @brief Build the nine real-space operator derivatives for one pair image.
      * @param r Source-to-target displacement including the periodic translation,
      *        subject to the base kernel's valid-displacement requirements.
-     * @return Operators indexed by components[3*a+b] for epsilon_ab. No source
-     *         has been contracted and no other pairs have been summed.
+     * @param output Destination for operators indexed by components[3*a+b] for epsilon_ab. No
+     * source has been contracted and no other pairs have been summed.
      *
      * Moving the cell and positions changes r_a by epsilon_ab*r_b, which gives
      * r_b*dK/dr_a. Each base hook supplies that derivative and any additional
      * explicit cell dependence; this method only collects the nine responses.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
-    real_space(const coordinate_type& r) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(
+        const coordinate_type&                                      r,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         real_space_operator_type result;
         for (std::size_t a = 0; a < 3; ++a)
             for (std::size_t b = 0; b < 3; ++b)
-                result.components[3 * a + b] = kernel_.real_space_strain(r, a, b);
-        return result;
+                kernel_.real_space_strain(
+                    r, a, b, detail::kernel_output(result.components[3 * a + b]));
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Build the nine reciprocal operator derivatives for one mode.
      * @param k Nonzero Cartesian reciprocal vector of the current cell.
-     * @return Operator responses with the base real/imaginary representation
+     * @param output Destination for operator responses with the base real/imaginary representation
      *         retained. The usual evaluator still supplies the outer 1/V factor.
      *
      * Under deformation, k becomes (I+epsilon)^(-T)*k. Differentiating both k
@@ -232,15 +238,17 @@ class StrainDerivativeKernel
      * This method neither runs FFTs nor contracts sources. The zero mode must
      * be obtained separately through zero_mode(), not by passing k=0 here.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& k) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            k,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         reciprocal_space_operator_type result;
         for (std::size_t a = 0; a < 3; ++a)
         {
             for (std::size_t b = 0; b < 3; ++b)
             {
-                const auto op = kernel_.reciprocal_space_strain(k, a, b);
+                typename Kernel::reciprocal_space_operator_type op;
+                kernel_.reciprocal_space_strain(k, a, b, detail::kernel_output(op));
                 if constexpr (detail::SplitComplexOperatorType<reciprocal_space_operator_type>)
                 {
                     if constexpr (reciprocal_space_operator_type::has_real_part)
@@ -252,66 +260,52 @@ class StrainDerivativeKernel
                     result.components[3 * a + b] = op;
             }
         }
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Collect derivatives of the base kernel's self operator.
-     * @return Nine operators in components[3*a+b] order, to contract with the
+     * @param output Destination for nine operators in components[3*a+b] order, to contract with the
      *         corresponding particle's source. The evaluator handles the self
      *         correction using the same convention as for the base kernel.
      *
      * The derivative is often zero at fixed kernel parameters, but the wrapper
      * calls each hook rather than assuming this for all kernels.
      */
-    [[nodiscard]] self_operator_type self() const noexcept
+    LIBEWALD_HOST_DEVICE void self(
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         self_operator_type result;
         for (std::size_t a = 0; a < 3; ++a)
             for (std::size_t b = 0; b < 3; ++b)
-                result.components[3 * a + b] = kernel_.self_strain(a, b);
-        return result;
+                kernel_.self_strain(a, b, detail::kernel_output(result.components[3 * a + b]));
+        libewald::detail::write_kernel_output(output, result);
     }
 
-    /** @brief Evaluate the complete zero-mode field response to deformation.
-     * @param context Current global quantities required by the base kernel,
-     *        such as volume and total dipole. The base hook must account for
-     *        how these quantities vary under the stated deformation.
-     * @return Field responses with trailing axes (a, b). These are ready to
-     *         accumulate, unlike the operators returned by the other methods.
+    /** @brief Boundary strain including deformation of the target position.
      *
-     * This method does not perturb or update the context. For example, a dipole
-     * moment carried by particle positions changes when those positions move;
-     * the kernel's zero_mode_strain() must include that change analytically.
+     * The base kernel supplies the derivative of the complete boundary result,
+     * including changes of volume, global moments, and target position under
+     * its strain convention. No additional source contraction is applied.
+     * @param context Global source and boundary data required by the base kernel.
+     * @param position Cartesian target position.
+     * @param output Destination for the complete packed boundary response.
      */
-    [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
-    {
-        result_type result;
-        for (std::size_t a = 0; a < 3; ++a)
-        {
-            for (std::size_t b = 0; b < 3; ++b)
-            {
-                const auto value = kernel_.zero_mode_strain(context, a, b);
-                for (std::size_t component = 0; component < Kernel::result_type::size; ++component)
-                    result.data()[component * 9 + 3 * a + b] = value.data()[component];
-            }
-        }
-        return result;
-    }
-
-    /** @brief Boundary strain including the deformation of the target position. */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
-        requires requires(const Kernel& k) { k.zero_mode_strain(context, position, 0, 0); }
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         result_type result;
         for (std::size_t a = 0; a < 3; ++a)
             for (std::size_t b = 0; b < 3; ++b)
             {
-                const auto value = kernel_.zero_mode_strain(context, position, a, b);
+                typename Kernel::result_type value;
+                kernel_.zero_mode_strain(context, position, a, b, detail::kernel_output(value));
                 for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
                     result.data()[c * 9 + 3 * a + b] = value.data()[c];
             }
-        return result;
+        libewald::detail::write_kernel_output(output, result);
+        return;
     }
 
     /** @brief Apply each deformation operator to a source and collect the fields.
@@ -340,6 +334,23 @@ class StrainDerivativeKernel
                 result.data()[component * 9 + strain] = value.data()[component];
         }
         return result;
+    }
+
+    /// Uniformity includes the base kernel's zero-mode strain response.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE bool zero_mode_is_uniform() const noexcept
+    {
+        return kernel_.zero_mode_is_uniform();
+    }
+
+    /// Source extents exposed through the shared static/runtime kernel interface.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
+    {
+        return source_type::extents;
+    }
+    /// Result extents, preserving packing and wrapper axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
+    {
+        return result_type::extents;
     }
 
    private:

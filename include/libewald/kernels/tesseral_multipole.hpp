@@ -163,24 +163,33 @@ class TesseralMultipoleKernel
         return multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(prepared, sign);
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
-    real_space(const coordinate_type& displacement) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         const Real sign = prefactor_;
-        return multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(
-            alpha_, displacement, sign);
+        libewald::detail::write_kernel_output(
+            output,
+            multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(
+                alpha_, displacement, sign));
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
-        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space_strain(
+        const coordinate_type&                                      displacement,
+        std::size_t                                                 row,
+        std::size_t                                                 column,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         const Real sign = prefactor_;
-        return multipole::tesseral_short_range_strain_operator<field_rank, MultipoleOrder>(
-            alpha_, displacement, row, column, sign);
+        libewald::detail::write_kernel_output(
+            output,
+            multipole::tesseral_short_range_strain_operator<field_rank, MultipoleOrder>(
+                alpha_, displacement, row, column, sign));
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& wavevector) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
@@ -194,19 +203,28 @@ class TesseralMultipoleKernel
         constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
         const Real            prefactor       = source_sign * derivative_sign * magnitude;
         if constexpr (operator_rank % 2 == 0)
-            return multipole::tesseral_reciprocal_operator<field_rank, MultipoleOrder>(wavevector,
-                                                                                       prefactor);
+        {
+            libewald::detail::write_kernel_output(
+                output,
+                multipole::tesseral_reciprocal_operator<field_rank, MultipoleOrder>(wavevector,
+                                                                                    prefactor));
+            return;
+        }
         else
         {
             reciprocal_space_operator_type result;
             result.imaginary = multipole::tesseral_reciprocal_operator<field_rank, MultipoleOrder>(
                 wavevector, prefactor);
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
-        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space_strain(
+        const coordinate_type&                                            wavevector,
+        std::size_t                                                       row,
+        std::size_t                                                       column,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
@@ -225,39 +243,40 @@ class TesseralMultipoleKernel
             multipole::packed_reciprocal_strain_operator<field_rank, MultipoleOrder>(
                 wavevector, row, column, coefficient, radial_log_derivative);
         if constexpr (operator_rank % 2 == 0)
-            return multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(
-                packed);
+        {
+            libewald::detail::write_kernel_output(
+                output,
+                multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(packed));
+            return;
+        }
         else
         {
             reciprocal_space_operator_type result;
             result.imaginary =
                 multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(packed);
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type self() const noexcept
+    LIBEWALD_HOST_DEVICE void self(
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         const Real sign = prefactor_;
-        return multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(
-            multipole::packed_self_operator<field_rank, MultipoleOrder>(alpha_, sign));
+        libewald::detail::write_kernel_output(
+            output,
+            multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(
+                multipole::packed_self_operator<field_rank, MultipoleOrder>(alpha_, sign)));
     }
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type
-    self_strain(std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void self_strain(
+        std::size_t                                           row,
+        std::size_t                                           column,
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         static_cast<void>(row);
         static_cast<void>(column);
-        return {};
-    }
-
-    /** @brief Boundary contribution at the coordinate origin.
-     * Use the position overload for a scalar potential at a particle.
-     */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context) const noexcept
-    {
-        return zero_mode(context, coordinate_type{});
+        libewald::detail::write_kernel_output(output, self_operator_type{});
     }
 
     /** @brief Spherical-boundary potential or its Cartesian derivatives.
@@ -266,8 +285,10 @@ class TesseralMultipoleKernel
      * is C M and higher derivatives vanish. Conducting boundaries give zero.
      * Charge-source M deforms with positions; dipole-source M stays fixed.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         result_type result;
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
@@ -284,30 +305,26 @@ class TesseralMultipoleKernel
                 else
                     result.data()[axis] = prefactor * context.total_dipole(axis);
         }
-        return result;
-    }
-
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
-        const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
-    {
-        return zero_mode_strain(context, coordinate_type{}, row, column);
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Boundary response at fixed fractional position and Cartesian moments.
      * Includes target motion, volume change, and (for charge sources) the
      * deformation of the total dipole carried by the source positions.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode_strain(const zero_mode_context_type& context,
-                     const coordinate_type&        position,
-                     std::size_t                   row,
-                     std::size_t                   column) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode_strain(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        std::size_t                                    row,
+        std::size_t                                    column,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
         result_type result;
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
-            const auto value = zero_mode(context, position);
+            result_type value;
+            zero_mode(context, position, detail::kernel_output(value));
             if constexpr (DerivativeOrder == 0)
             {
                 const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
@@ -327,7 +344,7 @@ class TesseralMultipoleKernel
                         if (axis == row) result.data()[axis] += value.data()[column];
                 }
         }
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     template <class Operator, libewald::detail::TensorArgument Source>
@@ -348,6 +365,26 @@ class TesseralMultipoleKernel
         return multipole::
             contract_tesseral_operator<field_rank, MultipoleOrder, Operator, Source, result_type>(
                 op, source, layout);
+    }
+
+    /** @brief Whether the boundary result and its strain response are independent of position.
+     * A false result permits position dependence; true permits a single evaluation
+     * at the origin followed by a broadcast, for every valid zero-mode context.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept
+    {
+        return DerivativeOrder != 0 || MultipoleOrder > 1;
+    }
+
+    /// Source extents exposed through the shared static/runtime kernel interface.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
+    {
+        return source_type::extents;
+    }
+    /// Result extents, preserving packing and wrapper axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
+    {
+        return result_type::extents;
     }
 
    private:

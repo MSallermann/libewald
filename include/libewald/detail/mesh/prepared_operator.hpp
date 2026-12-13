@@ -48,7 +48,9 @@ struct ReciprocalPreparation
     using type = typename Kernel::reciprocal_space_operator_type;
     static auto prepare(const Kernel& kernel, const typename Kernel::coordinate_type& k)
     {
-        return kernel.reciprocal_space(k);
+        type result;
+        kernel.reciprocal_space(k, kernel_output(result));
+        return result;
     }
     template <class Source>
     LIBEWALD_HOST_DEVICE static auto apply(const Kernel& kernel,

@@ -5,14 +5,21 @@
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 
+#include "../common/kernel_value.hpp"
+
 namespace
 {
 
 struct ScalarKernel
 {
-    using coordinate_type                = libewald::Tensor<double, 3>;
-    using source_type                    = libewald::Tensor<double>;
-    using result_type                    = libewald::Tensor<double>;
+    using coordinate_type = libewald::Tensor<double, 3>;
+    using source_type     = libewald::Tensor<double>;
+    using result_type     = libewald::Tensor<double>;
+    LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept { return true; }
+
+    constexpr auto source_shape() const noexcept { return source_type::extents; }
+    constexpr auto result_shape() const noexcept { return result_type::extents; }
+
     using real_space_operator_type       = libewald::Tensor<double>;
     using reciprocal_space_operator_type = libewald::SplitComplexOperator<libewald::Tensor<double>>;
     using self_operator_type             = libewald::Tensor<double>;
@@ -22,32 +29,37 @@ struct ScalarKernel
         source_type total_source;
     };
 
-    real_space_operator_type real_space(const coordinate_type& displacement) const noexcept
+    void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         real_space_operator_type result;
         result() = displacement(0);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
-    reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& wavevector) const noexcept
+    void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         reciprocal_space_operator_type result;
         result.real()      = wavevector(0);
         result.imaginary() = wavevector(1);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
-    self_operator_type self() const noexcept
+    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         self_operator_type result;
         result() = 0.5;
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
-    result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    void zero_mode(const zero_mode_context_type&                  context,
+                   const coordinate_type&                         position,
+                   libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
-        return context.total_source;
+        libewald::detail::write_kernel_output(output, context.total_source);
     }
 };
 
@@ -58,7 +70,10 @@ struct MissingSelfKernel : ScalarKernel
 
 struct ThrowingKernel : ScalarKernel
 {
-    self_operator_type self() const { return {}; }
+    void self(libewald::detail::kernel_output_t<self_operator_type> output) const
+    {
+        libewald::detail::write_kernel_output(output, self_operator_type{});
+    }
 };
 
 struct MissingZeroModeKernel : ScalarKernel
@@ -66,6 +81,12 @@ struct MissingZeroModeKernel : ScalarKernel
     void zero_mode(const zero_mode_context_type&) const = delete;
 };
 
+struct MissingZeroModeUniformityKernel : ScalarKernel
+{
+    bool zero_mode_is_uniform() const noexcept = delete;
+};
+
+static_assert(!libewald::EwaldKernel<MissingZeroModeUniformityKernel>);
 static_assert(libewald::EwaldKernel<ScalarKernel>);
 static_assert(!libewald::EwaldKernel<MissingSelfKernel>);
 static_assert(!libewald::EwaldKernel<ThrowingKernel>);
@@ -80,14 +101,14 @@ TEST_CASE("An Ewald kernel provides all required analytical contributions", "[ke
     coordinate(0) = 2.0;
     coordinate(1) = 3.0;
 
-    REQUIRE(kernel.real_space(coordinate)() == 2.0);
-    REQUIRE(kernel.reciprocal_space(coordinate).real() == 2.0);
-    REQUIRE(kernel.reciprocal_space(coordinate).imaginary() == 3.0);
-    REQUIRE(kernel.self()() == 0.5);
+    REQUIRE(kernel_test::real_space(kernel, coordinate)() == 2.0);
+    REQUIRE(kernel_test::reciprocal_space(kernel, coordinate).real() == 2.0);
+    REQUIRE(kernel_test::reciprocal_space(kernel, coordinate).imaginary() == 3.0);
+    REQUIRE(kernel_test::self(kernel)() == 0.5);
 
     ScalarKernel::zero_mode_context_type zero_mode_context;
     zero_mode_context.total_source() = 4.0;
-    REQUIRE(kernel.zero_mode(zero_mode_context)() == 4.0);
+    REQUIRE(kernel_test::zero_mode(kernel, zero_mode_context)() == 4.0);
 }
 
 TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k factors",
@@ -117,9 +138,9 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
     libewald::Tensor<double> source;
     source() = 1.3;
 
-    const auto packed_operator = bundle.real_space(displacement);
+    const auto packed_operator = kernel_test::real_space(bundle, displacement);
     const auto packed_value    = bundle.contract(packed_operator, source);
-    const auto first           = Base{0.7}.real_space(displacement);
+    const auto first           = kernel_test::real_space(Base{0.7}, displacement);
     const auto first_value     = libewald::contract(first, source);
     REQUIRE(packed_value(0, 0) == Catch::Approx(first_value(0)));
     REQUIRE(packed_value(1, 0) == Catch::Approx(first_value(1)));
@@ -127,7 +148,7 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
 
     const auto first_derivative = Base{0.7}.template spatial_derivative<1>();
     const auto derivative_value = libewald::detail::contract_with_kernel(
-        first_derivative, first_derivative.real_space(displacement), source);
+        first_derivative, kernel_test::real_space(first_derivative, displacement), source);
     REQUIRE(packed_value(0, 1) == Catch::Approx(derivative_value(0, 0)));
     REQUIRE(packed_value(1, 1) == Catch::Approx(derivative_value(1, 0)));
     REQUIRE(packed_value(2, 1) == Catch::Approx(derivative_value(2, 0)));
@@ -136,8 +157,8 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
     wavevector(0)         = 1.1;
     wavevector(1)         = -0.8;
     wavevector(2)         = 0.5;
-    const auto reciprocal = bundle.reciprocal_space(wavevector);
-    const auto base       = Base{0.7}.reciprocal_space(wavevector);
+    const auto reciprocal = kernel_test::reciprocal_space(bundle, wavevector);
+    const auto base       = kernel_test::reciprocal_space(Base{0.7}, wavevector);
     const auto base_value =
         libewald::detail::contract_with_kernel(Base{0.7}, base.imaginary, source);
     const auto x_value = bundle.contract(reciprocal.real, source);
@@ -166,7 +187,7 @@ TEST_CASE("Spatial derivative bundles retain source-component directional deriva
     direction(1) = 0.0;
     direction(2) = 0.0;
 
-    const auto       op       = bundle.real_space(displacement);
+    const auto       op       = kernel_test::real_space(bundle, displacement);
     const auto       response = bundle.contract(op, direction);
     constexpr double step     = 1.0e-6;
     auto             plus     = source;
@@ -179,4 +200,66 @@ TEST_CASE("Spatial derivative bundles retain source-component directional deriva
         REQUIRE(response.data()[component] ==
                 Catch::Approx((plus_value.data()[component] - minus_value.data()[component]) /
                               (2.0 * step)));
+}
+
+#include <libewald/ewald/strain.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/symmetric_multipole.hpp>
+#include <libewald/kernels/tesseral_multipole.hpp>
+#include <libewald/kernels/yukawa.hpp>
+
+namespace
+{
+template <class Kernel>
+concept ReturningRealSpace =
+    requires(const Kernel& k, const typename Kernel::coordinate_type& r) { k.real_space(r); };
+template <class Kernel>
+concept ReturningSelf = requires(const Kernel& k) { k.self(); };
+static_assert(!ReturningRealSpace<libewald::CartesianMultipoleKernel<1, 1>>);
+static_assert(!ReturningSelf<libewald::CartesianMultipoleKernel<1, 1>>);
+
+// Include negative output strides and padding: output views must be overwritten,
+// including entries whose mathematical value is zero.
+template <class Kernel>
+void check_operator_output(const Kernel& kernel)
+{
+    static_assert(libewald::EwaldKernel<Kernel>);
+    using Op   = typename Kernel::real_space_operator_type;
+    using Real = typename Op::value_type;
+    typename Kernel::coordinate_type r;
+    r(0)                                    = Real{0.7};
+    r(1)                                    = Real{-0.3};
+    r(2)                                    = Real{0.5};
+    const auto                     expected = kernel_test::real_space(kernel, r);
+    std::array<Real, 2 * Op::size> storage;
+    storage.fill(Real{123});
+    auto strides = expected.strides();
+    for (auto& stride : strides) stride *= -2;
+    using View = decltype(std::declval<Op&>().view());
+    View output(storage.data() + 2 * (Op::size - 1), strides);
+    kernel.real_space(r, output);
+    for (std::size_t c = 0; c < Op::size; ++c)
+    {
+        REQUIRE(storage[2 * (Op::size - 1 - c)] == expected.data()[c]);
+        REQUIRE(storage[2 * c + 1] == Real{123});
+    }
+    const auto source_shape = kernel.source_shape();
+    const auto result_shape = kernel.result_shape();
+    REQUIRE(source_shape == Kernel::source_type::extents);
+    REQUIRE(result_shape == Kernel::result_type::extents);
+    // Reusing a nonzero destination must not turn overwrite into accumulation.
+    kernel.real_space(r, output);
+    for (std::size_t c = 0; c < Op::size; ++c)
+        REQUIRE(storage[2 * (Op::size - 1 - c)] == expected.data()[c]);
+}
+}  // namespace
+
+TEST_CASE("Built-in kernels share allocation-free output evaluation", "[kernel][output]")
+{
+    check_operator_output(libewald::CoulombPotentialKernel<>(0.7));
+    check_operator_output(libewald::YukawaChargeKernel<>(0.7, 0.4));
+    check_operator_output(libewald::CartesianMultipoleKernel<0, 0>(0.7));
+    check_operator_output(libewald::CartesianMultipoleKernel<2, 1>(0.7));
+    check_operator_output(libewald::SymmetricMultipoleKernel<2, 2>(0.7));
+    check_operator_output(libewald::TesseralMultipoleKernel<2, 2>(0.7));
 }

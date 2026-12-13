@@ -485,6 +485,12 @@ if(BUILD_TESTING)
         add_test(NAME libewald_cpp_high_rank COMMAND test_multipole_high_rank)
     endif()
     if(LIBEWALD_ENABLE_CUDA)
+        add_executable(test_cuda_kernel_output tests/cuda/test_kernel_output.cu)
+        target_compile_options(test_cuda_kernel_output PRIVATE
+            "$<$<COMPILE_LANGUAGE:CUDA>:--diag-error=20011;--diag-error=20014>")
+        target_link_libraries(test_cuda_kernel_output PRIVATE libewald::cuda)
+        add_test(NAME libewald_cuda_kernel_output COMMAND test_cuda_kernel_output)
+        set_tests_properties(libewald_cuda_kernel_output PROPERTIES SKIP_RETURN_CODE 77)
         add_executable(test_cuda_multipole_potential tests/cuda/test_multipole_potential.cu)
         target_compile_options(test_cuda_multipole_potential PRIVATE
             "$<$<COMPILE_LANGUAGE:CUDA>:--diag-error=20011;--diag-error=20014>")

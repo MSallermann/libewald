@@ -5,6 +5,8 @@
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
 
+#include "../common/kernel_value.hpp"
+
 namespace
 {
 template <std::size_t Rank>
@@ -25,30 +27,31 @@ void check_potential()
     r(0)                = .7;
     r(1)                = -.4;
     r(2)                = .6;
-    const auto expected = contract(cartesian.real_space(r), full);
-    REQUIRE(symmetric.contract(symmetric.real_space(r), packed)() ==
+    const auto expected = contract(kernel_test::real_space(cartesian, r), full);
+    REQUIRE(symmetric.contract(kernel_test::real_space(symmetric, r), packed)() ==
             Catch::Approx(expected()).margin(1e-12));
-    REQUIRE(tesseral.contract(tesseral.real_space(r), source)() ==
+    REQUIRE(tesseral.contract(kernel_test::real_space(tesseral, r), source)() ==
             Catch::Approx(expected()).margin(1e-12));
     const auto       derivative = tesseral.template spatial_derivative<1>();
-    const auto       gradient   = derivative.contract(derivative.real_space(r), source);
-    constexpr double h          = 1e-5;
+    const auto       gradient = derivative.contract(kernel_test::real_space(derivative, r), source);
+    constexpr double h        = 1e-5;
     for (std::size_t a = 0; a < 3; ++a)
     {
         auto plus = r, minus = r;
         plus(a) += h;
         minus(a) -= h;
-        const double fd = (tesseral.contract(tesseral.real_space(plus), source)() -
-                           tesseral.contract(tesseral.real_space(minus), source)()) /
+        const double fd = (tesseral.contract(kernel_test::real_space(tesseral, plus), source)() -
+                           tesseral.contract(kernel_test::real_space(tesseral, minus), source)()) /
                           (2 * h);
         REQUIRE(gradient(a) == Catch::Approx(fd).epsilon(2e-7).margin(2e-8));
     }
     const SpatialDerivativeBundle<SymmetricMultipoleKernel<Rank>, 2> bundle(symmetric);
     static_assert(decltype(bundle)::result_type::size == 10);
-    const auto values = bundle.contract(bundle.real_space(r), packed);
+    const auto values = bundle.contract(kernel_test::real_space(bundle, r), packed);
     REQUIRE(values(0) == Catch::Approx(expected()).margin(1e-12));
     const auto symmetric_gradient = symmetric.template spatial_derivative<1>();
-    const auto grad = symmetric_gradient.contract(symmetric_gradient.real_space(r), packed);
+    const auto grad =
+        symmetric_gradient.contract(kernel_test::real_space(symmetric_gradient, r), packed);
     for (std::size_t a = 0; a < 3; ++a)
         REQUIRE(values(1 + a) == Catch::Approx(grad(a)).margin(1e-12));
 }
@@ -73,15 +76,18 @@ TEST_CASE("Charge potential agrees with Coulomb and dipole potential has the phy
     Tensor<double, 3>                 r;
     r(0) = 2.;
     r(1) = .3;
-    REQUIRE(charge.real_space(r)() == Catch::Approx(coulomb.real_space(r)()));
-    REQUIRE(charge.reciprocal_space(r)() == Catch::Approx(coulomb.reciprocal_space(r)()));
-    REQUIRE(charge.self()() == Catch::Approx(coulomb.self()()));
+    REQUIRE(kernel_test::real_space(charge, r)() ==
+            Catch::Approx(kernel_test::real_space(coulomb, r)()));
+    REQUIRE(kernel_test::reciprocal_space(charge, r)() ==
+            Catch::Approx(kernel_test::reciprocal_space(coulomb, r)()));
+    REQUIRE(kernel_test::self(charge)() == Catch::Approx(kernel_test::self(coulomb)()));
     const CartesianMultipoleKernel<1> dipole(1e-8);
     Tensor<double, 3>                 mu;
     mu(0)           = .4;
     mu(1)           = .7;
     const double r2 = 4.09;
-    REQUIRE(contract(dipole.real_space(r), mu)() == Catch::Approx((.8 + .21) / std::pow(r2, 1.5)));
+    REQUIRE(contract(kernel_test::real_space(dipole, r), mu)() ==
+            Catch::Approx((.8 + .21) / std::pow(r2, 1.5)));
 }
 
 TEST_CASE("Potential boundary derivatives include target motion", "[multipole][potential][strain]")
@@ -97,15 +103,15 @@ TEST_CASE("Potential boundary derivatives include target motion", "[multipole][p
     r(0)                      = .8;
     r(1)                      = -.5;
     r(2)                      = .2;
-    const auto       gradient = kernel.spatial_derivative<1>().zero_mode(context);
+    const auto       gradient = kernel_test::zero_mode(kernel.spatial_derivative<1>(), context);
     constexpr double h        = 1e-6;
     for (std::size_t a = 0; a < 3; ++a)
     {
         auto plus = r, minus = r;
         plus(a) += h;
         minus(a) -= h;
-        REQUIRE(gradient(a) == Catch::Approx((kernel.zero_mode(context, plus)() -
-                                              kernel.zero_mode(context, minus)()) /
+        REQUIRE(gradient(a) == Catch::Approx((kernel_test::zero_mode(kernel, context, plus)() -
+                                              kernel_test::zero_mode(kernel, context, minus)()) /
                                              (2 * h))
                                    .margin(1e-10));
         for (std::size_t b = 0; b < 3; ++b)
@@ -122,8 +128,9 @@ TEST_CASE("Potential boundary derivatives include target motion", "[multipole][p
                 cp.volume *= 1 + h;
                 cm.volume *= 1 - h;
             }
-            REQUIRE(kernel.zero_mode_strain(context, r, a, b)() ==
-                    Catch::Approx((kernel.zero_mode(cp, plus)() - kernel.zero_mode(cm, minus)()) /
+            REQUIRE(kernel_test::zero_mode_strain(kernel, context, r, a, b)() ==
+                    Catch::Approx((kernel_test::zero_mode(kernel, cp, plus)() -
+                                   kernel_test::zero_mode(kernel, cm, minus)()) /
                                   (2 * h))
                         .margin(1e-10));
         }
@@ -176,34 +183,45 @@ void check_runtime_conventions()
                      ? -1.
                      : 1.) *
                 (result_convention == MultipoleResultConvention::electric_field ? -1. : 1.);
-            check_scaled(kernel.real_space(r), physical.real_space(r), scale);
-            check_scaled(kernel.reciprocal_space(r), physical.reciprocal_space(r), scale);
-            check_scaled(kernel.self(), physical.self(), scale);
-            check_scaled(kernel.zero_mode(context, r), physical.zero_mode(context, r), scale);
+            check_scaled(
+                kernel_test::real_space(kernel, r), kernel_test::real_space(physical, r), scale);
+            check_scaled(kernel_test::reciprocal_space(kernel, r),
+                         kernel_test::reciprocal_space(physical, r),
+                         scale);
+            check_scaled(kernel_test::self(kernel), kernel_test::self(physical), scale);
+            check_scaled(kernel_test::zero_mode(kernel, context, r),
+                         kernel_test::zero_mode(physical, context, r),
+                         scale);
             const auto derivative           = kernel.template spatial_derivative<1>();
             const auto reference_derivative = physical.template spatial_derivative<1>();
             REQUIRE(derivative.options().result_convention == result_convention);
             REQUIRE(derivative.options().source_convention == source_convention);
-            check_scaled(derivative.real_space(r), reference_derivative.real_space(r), scale);
-            check_scaled(
-                derivative.reciprocal_space(r), reference_derivative.reciprocal_space(r), scale);
-            check_scaled(derivative.self(), reference_derivative.self(), scale);
-            const SpatialDerivativeBundle<Kernel, 2> bundle(kernel), reference(physical);
-            check_scaled(bundle.contract(bundle.real_space(r), source),
-                         reference.contract(reference.real_space(r), source),
+            check_scaled(kernel_test::real_space(derivative, r),
+                         kernel_test::real_space(reference_derivative, r),
                          scale);
-            check_scaled(bundle.zero_mode(context, r), reference.zero_mode(context, r), scale);
+            check_scaled(kernel_test::reciprocal_space(derivative, r),
+                         kernel_test::reciprocal_space(reference_derivative, r),
+                         scale);
+            check_scaled(
+                kernel_test::self(derivative), kernel_test::self(reference_derivative), scale);
+            const SpatialDerivativeBundle<Kernel, 2> bundle(kernel), reference(physical);
+            check_scaled(bundle.contract(kernel_test::real_space(bundle, r), source),
+                         reference.contract(kernel_test::real_space(reference, r), source),
+                         scale);
+            check_scaled(kernel_test::zero_mode(bundle, context, r),
+                         kernel_test::zero_mode(reference, context, r),
+                         scale);
             for (std::size_t a = 0; a < 3; ++a)
                 for (std::size_t b = 0; b < 3; ++b)
                 {
-                    check_scaled(kernel.real_space_strain(r, a, b),
-                                 physical.real_space_strain(r, a, b),
+                    check_scaled(kernel_test::real_space_strain(kernel, r, a, b),
+                                 kernel_test::real_space_strain(physical, r, a, b),
                                  scale);
-                    check_scaled(kernel.reciprocal_space_strain(r, a, b),
-                                 physical.reciprocal_space_strain(r, a, b),
+                    check_scaled(kernel_test::reciprocal_space_strain(kernel, r, a, b),
+                                 kernel_test::reciprocal_space_strain(physical, r, a, b),
                                  scale);
-                    check_scaled(kernel.zero_mode_strain(context, r, a, b),
-                                 physical.zero_mode_strain(context, r, a, b),
+                    check_scaled(kernel_test::zero_mode_strain(kernel, context, r, a, b),
+                                 kernel_test::zero_mode_strain(physical, context, r, a, b),
                                  scale);
                 }
             if constexpr (requires { kernel.prepare_reciprocal_strain(r); })
@@ -231,4 +249,20 @@ TEST_CASE("Runtime multipole conventions propagate to every evaluation path",
     check_runtime_conventions<TesseralMultipoleKernel<0, 1>>();
     check_runtime_conventions<TesseralMultipoleKernel<1, 1>>();
     check_runtime_conventions<TesseralMultipoleKernel<2, 1>>();
+}
+
+TEST_CASE("Complete delta pairings count equal-axis matches", "[multipole][self]")
+{
+    std::array<bool, 6> used{};
+    const auto          count = [&](const std::array<std::size_t, 6>& indices)
+    { return libewald::detail::count_complete_delta_pairings<6, double>(indices, used); };
+    REQUIRE(count({0, 0, 0, 0, 0, 0}) == 15);
+    REQUIRE(count({0, 0, 1, 1, 1, 1}) == 3);
+    REQUIRE(count({0, 0, 1, 1, 2, 2}) == 1);
+    REQUIRE(count({0, 0, 0, 1, 1, 1}) == 0);
+    used[0] = used[1] = true;
+    REQUIRE(count({0, 0, 0, 0, 0, 0}) == 3);
+    const auto saved = used;
+    REQUIRE(count({0, 0, 1, 1, 2, 2}) == 1);
+    REQUIRE(used == saved);
 }

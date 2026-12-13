@@ -8,6 +8,7 @@
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <numbers>
 
+#include "../common/kernel_value.hpp"
 #include "../common/real_space_reference.hpp"
 #include "../common/reciprocal_reference.hpp"
 
@@ -31,9 +32,14 @@ libewald::PeriodicCell<> cubic_cell(double side_length)
  */
 struct ScaledCoulombKernel
 {
-    using coordinate_type          = libewald::CoulombPotentialKernel<>::coordinate_type;
-    using source_type              = libewald::CoulombPotentialKernel<>::source_type;
-    using result_type              = libewald::CoulombPotentialKernel<>::result_type;
+    using coordinate_type = libewald::CoulombPotentialKernel<>::coordinate_type;
+    using source_type     = libewald::CoulombPotentialKernel<>::source_type;
+    using result_type     = libewald::CoulombPotentialKernel<>::result_type;
+    LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept { return true; }
+
+    constexpr auto source_shape() const noexcept { return source_type::extents; }
+    constexpr auto result_shape() const noexcept { return result_type::extents; }
+
     using real_space_operator_type = libewald::CoulombPotentialKernel<>::real_space_operator_type;
     using reciprocal_space_operator_type =
         libewald::CoulombPotentialKernel<>::reciprocal_space_operator_type;
@@ -42,23 +48,31 @@ struct ScaledCoulombKernel
 
     explicit ScaledCoulombKernel(double alpha) noexcept : base(alpha) {}
 
-    [[nodiscard]] real_space_operator_type real_space(
-        const coordinate_type& displacement) const noexcept
+    void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
-        return base.real_space(displacement);
+        libewald::detail::write_kernel_output(output, kernel_test::real_space(base, displacement));
     }
 
-    [[nodiscard]] reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& wavevector) const noexcept
+    void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
-        return base.reciprocal_space(wavevector);
+        libewald::detail::write_kernel_output(output,
+                                              kernel_test::reciprocal_space(base, wavevector));
     }
 
-    [[nodiscard]] self_operator_type self() const noexcept { return base.self(); }
-
-    [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
-        return base.zero_mode(context);
+        libewald::detail::write_kernel_output(output, kernel_test::self(base));
+    }
+
+    void zero_mode(const zero_mode_context_type&                  context,
+                   const coordinate_type&                         position,
+                   libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, kernel_test::zero_mode(base, context));
     }
 
     template <class Operator, class Source>

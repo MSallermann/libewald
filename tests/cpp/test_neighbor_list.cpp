@@ -9,6 +9,7 @@
 #include <numbers>
 #include <vector>
 
+#include "../common/kernel_value.hpp"
 #include "../common/real_space_reference.hpp"
 
 namespace
@@ -151,10 +152,12 @@ struct CountingPairKernel : libewald::CoulombPotentialKernel<>
         : libewald::CoulombPotentialKernel<>(0.7), calls(&count)
     {
     }
-    real_space_operator_type real_space(const coordinate_type& r) const noexcept
+    void real_space(
+        const coordinate_type&                                      r,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         calls->fetch_add(1, std::memory_order_relaxed);
-        return libewald::CoulombPotentialKernel<>::real_space(r);
+        libewald::CoulombPotentialKernel<>::real_space(r, output);
     }
 };
 struct CountPairs
@@ -207,7 +210,7 @@ TEST_CASE("Pair observers reuse one operator evaluation and store empty rows",
     REQUIRE(output(2) == 0.0);
     Tensor<double, 3> r;
     r(0)                   = 1.;
-    const double potential = CoulombPotentialKernel<>(0.7).real_space(r)();
+    const double potential = kernel_test::real_space(CoulombPotentialKernel<>(0.7), r)();
     REQUIRE(output(0) == Catch::Approx(-3 * potential));
     REQUIRE(output(1) == Catch::Approx(2 * potential));
     for (std::size_t i = 0; i < 3; ++i) REQUIRE(storage[2 * i + 1] == 99.0);

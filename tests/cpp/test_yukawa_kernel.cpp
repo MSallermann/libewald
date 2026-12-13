@@ -7,6 +7,7 @@
 #include <libewald/kernels/yukawa.hpp>
 #include <numbers>
 
+#include "../common/kernel_value.hpp"
 #include "evaluate_reference.hpp"
 
 namespace
@@ -68,7 +69,7 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
     const double expected_real = (std::exp(kappa * radius) * std::erfc(alpha * radius + shift) +
                                   std::exp(-kappa * radius) * std::erfc(alpha * radius - shift)) /
                                  (2.0 * radius);
-    REQUIRE(kernel.real_space(displacement)() == Catch::Approx(expected_real));
+    REQUIRE(kernel_test::real_space(kernel, displacement)() == Catch::Approx(expected_real));
 
     libewald::YukawaChargeKernel<>::coordinate_type wavevector;
     wavevector(0)                   = 1.0;
@@ -77,11 +78,12 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
     const double denominator        = wavevector_squared + kappa * kappa;
     const double expected_reciprocal =
         4.0 * std::numbers::pi * std::exp(-denominator / (4.0 * alpha * alpha)) / denominator;
-    REQUIRE(kernel.reciprocal_space(wavevector)() == Catch::Approx(expected_reciprocal));
+    REQUIRE(kernel_test::reciprocal_space(kernel, wavevector)() ==
+            Catch::Approx(expected_reciprocal));
 
     const double expected_self = 2.0 * alpha * std::numbers::inv_sqrtpi * std::exp(-shift * shift) -
                                  kappa * std::erfc(shift);
-    REQUIRE(kernel.self()() == Catch::Approx(expected_self));
+    REQUIRE(kernel_test::self(kernel)() == Catch::Approx(expected_self));
 
     libewald::YukawaChargeKernel<>::zero_mode_context_type context;
     context.total_charge       = -1.2;
@@ -89,7 +91,7 @@ TEST_CASE("Yukawa charge kernel evaluates every Ewald contribution", "[kernel][y
     const double expected_zero = 4.0 * std::numbers::pi *
                                  std::exp(-kappa * kappa / (4.0 * alpha * alpha)) *
                                  context.total_charge / (kappa * kappa * context.volume);
-    REQUIRE(kernel.zero_mode(context)() == Catch::Approx(expected_zero));
+    REQUIRE(kernel_test::zero_mode(kernel, context)() == Catch::Approx(expected_zero));
 }
 
 TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
@@ -134,7 +136,7 @@ TEST_CASE("Complete Yukawa Ewald sum agrees with a direct periodic lattice sum",
 
     // The nonzero total charge makes the finite reciprocal zero mode sizeable,
     // so this comparison also fails if that term is accidentally omitted.
-    REQUIRE(std::abs(kernel.zero_mode(context)()) > 0.1);
+    REQUIRE(std::abs(kernel_test::zero_mode(kernel, context)()) > 0.1);
     for (std::size_t particle = 0; particle < positions.size(); ++particle)
     {
         // The two direct cutoffs demonstrate that the reference itself has

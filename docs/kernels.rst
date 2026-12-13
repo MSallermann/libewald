@@ -75,26 +75,55 @@ summation. It then provides four const evaluations:
            source_type total_source;
        };
 
-       real_space_operator_type real_space(
-           const coordinate_type& displacement) const noexcept;
+       constexpr auto source_shape() const noexcept { return source_type::extents; }
+       constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-       reciprocal_space_operator_type reciprocal_space(
-           const coordinate_type& wavevector) const noexcept;
-
-       self_operator_type self() const noexcept;
-
-       result_type zero_mode(
-           const zero_mode_context_type& context) const noexcept;
+       void real_space(const coordinate_type& displacement,
+                       libewald::TensorView<double> output) const noexcept;
+       void reciprocal_space(const coordinate_type& wavevector,
+           libewald::SplitComplexOperator<libewald::TensorView<double>> output) const noexcept;
+       void self(libewald::TensorView<double> output) const noexcept;
+       bool zero_mode_is_uniform() const noexcept;
+       void zero_mode(const zero_mode_context_type& context,
+                      const coordinate_type& position,
+                      libewald::TensorView<double> output) const noexcept;
    };
 
    static_assert(libewald::EwaldKernel<ScalarKernel>);
 
 ``real_space`` evaluates the short-range real-space operator.
 ``reciprocal_space`` evaluates the Fourier-transformed long-range operator.
-``self`` returns the zero-displacement long-range operator used to remove each
+``self`` writes the zero-displacement long-range operator used to remove each
 source's self interaction. ``zero_mode`` evaluates the reciprocal
 :math:`\mathbf k=0` contribution from a kernel-defined context containing the
-required global data.
+required global data and the target position.
+
+Every kernel implements ``zero_mode_is_uniform()``. Returning true guarantees
+that its zero-mode result and, when supported, its zero-mode strain response
+are independent of target position for every valid context. Libewald then
+evaluates the result once at the origin and broadcasts it. Returning false
+selects evaluation at each target; it is always a valid conservative choice.
+The query belongs to the kernel instance, so runtime kernels can select this
+behavior without extra template instantiations.
+
+All evaluation methods overwrite their destinations and return ``void``. There
+are no owning-result convenience overloads. The caller allocates storage before
+evaluation and supplies writable views; custom structured operators receive a
+reference to their storage. Outputs must not alias inputs. Shapes and execution
+memory spaces must match the kernel. Static kernels expose their compile-time
+extent arrays through ``source_shape()`` and ``result_shape()``; runtime kernels
+can expose runtime spans through the same methods.
+
+For example, a scalar kernel can be evaluated without any allocation:
+
+.. code-block:: cpp
+
+   libewald::Tensor<double> op;
+   kernel.real_space(displacement, op.view());
+
+Static evaluators retain fixed-size local storage, compile-time component counts
+and reciprocal parity specialization. Device evaluation uses device-accessible
+output handles.
 
 The operator types map ``source_type`` to ``result_type``. By default, the
 summation applies them with ``libewald::contract``. A kernel can customize this
@@ -110,13 +139,13 @@ or sparse operator representations and lets a kernel fuse or specialize the
 contraction without changing the Ewald algorithms. The customization must
 return ``result_type`` for every operator type it accepts. Since field inputs
 are passed as ``TensorView`` objects, a templated member or overloads for the
-relevant view types are usually the most convenient form. The zero mode returns
-``result_type`` directly because even an ordinary finite zero mode depends on a
+relevant view types are usually the most convenient form. The zero mode writes
+``result_type`` values directly because even an ordinary finite zero mode depends on a
 global source sum. Singular or conditionally convergent zero modes may also
 depend on boundary conditions.
 
-A purely real reciprocal operator returns its tensor directly. A complex
-operator returns ``SplitComplexOperator<TensorType>``, whose ``real`` and
+A purely real reciprocal operator writes a tensor view. A complex
+operator writes ``SplitComplexOperator<TensorViewType>``, whose ``real`` and
 ``imaginary`` members represent
 :math:`\widetilde T=A+iB`. The reciprocal summation combines these members
 with the separately stored real and imaginary structure factors. No
@@ -133,7 +162,7 @@ finite term
 
    \frac{1}{V}\widetilde T_\mathrm{lr}(0):\sum_j s_j.
 
-For a kernel with a vanishing Fourier transform at the origin it returns zero.
+For a kernel with a vanishing Fourier transform at the origin it writes zero.
 Separating this term from the nonzero-vector loop does not mean that every
 kernel excludes it from the complete Ewald sum.
 
@@ -171,12 +200,12 @@ The ``StrainKernel`` concept requires these const, ``noexcept`` methods:
 
 .. code-block:: cpp
 
-   real_space_operator_type real_space_strain(r, a, b) const noexcept;
-   reciprocal_space_operator_type reciprocal_space_strain(k, a, b) const noexcept;
-   self_operator_type self_strain(a, b) const noexcept;
-   result_type zero_mode_strain(context, a, b) const noexcept;
+   void real_space_strain(r, a, b, output) const noexcept;
+   void reciprocal_space_strain(k, a, b, output) const noexcept;
+   void self_strain(a, b, output) const noexcept;
+   void zero_mode_strain(context, position, a, b, output) const noexcept;
 
-Each returns one deformation component in the corresponding **base kernel**
+Each writes one deformation component in the corresponding **base kernel**
 operator or result type. The adapter assembles the nine components and invokes
 the base kernel's ``contract`` customization, if supplied. Packed operators and
 split-complex Fourier operators are supported. Operator application is linear
@@ -198,7 +227,7 @@ remain fixed because both particle positions and reciprocal vectors deform.
 ``self_strain`` differentiates the self operator before subtraction; do not
 negate it or introduce an energy factor of one half.
 
-``zero_mode_strain`` returns the derivative of the complete **field** zero
+``zero_mode_strain`` writes the derivative of the complete **field** zero
 mode, including its volume and context dependence. Context types stay the
 same as for ordinary field evaluation; custom kernels may include whatever
 additional global data their derivative needs. The caller updates that context

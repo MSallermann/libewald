@@ -5,6 +5,8 @@
 #include <limits>
 #include <numbers>
 
+#include "../common/kernel_value.hpp"
+
 namespace
 {
 
@@ -61,7 +63,7 @@ TEST_CASE("Dipole real-space kernel approaches the negative bare Hessian", "[ker
     libewald::CartesianMultipoleKernel<1, 1>::coordinate_type displacement;
     displacement(0) = 2.0;
 
-    const auto interaction = kernel.real_space(displacement);
+    const auto interaction = kernel_test::real_space(kernel, displacement);
     REQUIRE(interaction(0, 0) == Catch::Approx(-0.25).margin(1.0e-12));
     REQUIRE(interaction(1, 1) == Catch::Approx(0.125).margin(1.0e-12));
     REQUIRE(interaction(2, 2) == Catch::Approx(0.125).margin(1.0e-12));
@@ -78,7 +80,7 @@ TEST_CASE("Dipole real-space kernel is the negative Hessian of the screened Coul
     displacement(1) = -1.1;
     displacement(2) = 0.6;
 
-    const auto interaction = kernel.real_space(displacement);
+    const auto interaction = kernel_test::real_space(kernel, displacement);
     for (std::size_t row = 0; row < displacement.size; ++row)
     {
         for (std::size_t column = 0; column < displacement.size; ++column)
@@ -101,12 +103,12 @@ TEST_CASE("Dipole reciprocal and self operators use the potential convention", "
     const double prefactor          = 4.0 * std::numbers::pi *
                                       std::exp(-wavevector_squared / (4.0 * alpha * alpha)) /
                                       wavevector_squared;
-    const auto   reciprocal         = kernel.reciprocal_space(wavevector);
+    const auto   reciprocal         = kernel_test::reciprocal_space(kernel, wavevector);
     REQUIRE(reciprocal(0, 0) == Catch::Approx(prefactor));
     REQUIRE(reciprocal(0, 1) == Catch::Approx(2.0 * prefactor));
     REQUIRE(reciprocal(2, 2) == 0.0);
 
-    const auto   self     = kernel.self();
+    const auto   self     = kernel_test::self(kernel);
     const double diagonal = 4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
     REQUIRE(self(0, 0) == Catch::Approx(diagonal));
     REQUIRE(self(1, 1) == Catch::Approx(diagonal));
@@ -123,12 +125,12 @@ TEST_CASE("Dipole zero mode supports vacuum and tin-foil boundaries", "[kernel][
     context.external_permittivity = 1.0;
 
     const double vacuum_prefactor = 4.0 * std::numbers::pi / 30.0;
-    const auto   vacuum_field     = kernel.zero_mode(context);
+    const auto   vacuum_field     = kernel_test::zero_mode(kernel, context);
     REQUIRE(vacuum_field(0) == Catch::Approx(vacuum_prefactor));
     REQUIRE(vacuum_field(1) == Catch::Approx(2.0 * vacuum_prefactor));
 
     context.external_permittivity = std::numeric_limits<double>::infinity();
-    const auto tin_foil_field     = kernel.zero_mode(context);
+    const auto tin_foil_field     = kernel_test::zero_mode(kernel, context);
     REQUIRE(tin_foil_field(0) == 0.0);
     REQUIRE(tin_foil_field(1) == 0.0);
 }

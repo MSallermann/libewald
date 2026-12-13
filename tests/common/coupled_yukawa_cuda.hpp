@@ -1,6 +1,8 @@
 #pragma once
 #include <libewald/kernels/yukawa.hpp>
 
+#include "kernel_value.hpp"
+
 namespace test_support
 {
 // An internal two-component Yukawa interaction, deliberately unrelated to
@@ -11,6 +13,11 @@ struct CoupledYukawa
     using coordinate_type = libewald::Tensor<Real, 3>;
     using source_type     = libewald::Tensor<Real, 2>;
     using result_type     = source_type;
+    LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept { return true; }
+
+    constexpr auto source_shape() const noexcept { return source_type::extents; }
+    constexpr auto result_shape() const noexcept { return result_type::extents; }
+
     struct Operator
     {
         Real radial;
@@ -25,20 +32,28 @@ struct CoupledYukawa
     };
     libewald::YukawaChargeKernel<Real> radial{Real{0.7}, Real{0.4}};
 
-    LIBEWALD_HOST_DEVICE Operator real_space(const coordinate_type& r) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(const coordinate_type& r, Operator& output) const noexcept
     {
-        return {radial.real_space(r)()};
+        output = {kernel_test::real_space(radial, r)()};
     }
-    LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& k) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            k,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
-        const Real value = radial.reciprocal_space(k)();
-        return {Operator{value}, Operator{Real{0.3} * k(0) * value}};
+        const Real value = kernel_test::reciprocal_space(radial, k)();
+        libewald::detail::write_kernel_output(
+            output,
+            reciprocal_space_operator_type{Operator{value}, Operator{Real{0.3} * k(0) * value}});
     }
-    Operator    self() const noexcept { return {radial.self()()}; }
-    result_type zero_mode(const zero_mode_context_type& c) const noexcept
+    void self(Operator& output) const noexcept { output = {kernel_test::self(radial)()}; }
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  c,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
-        return contract(Operator{radial.zero_mode({Real{1}, c.volume})()}, c.total);
+        libewald::detail::write_kernel_output(
+            output,
+            contract(Operator{kernel_test::zero_mode(radial, {Real{1}, c.volume})()}, c.total));
     }
 
     template <class Source>

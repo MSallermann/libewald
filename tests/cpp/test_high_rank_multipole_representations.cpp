@@ -6,6 +6,8 @@
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
 
+#include "../common/kernel_value.hpp"
+
 namespace
 {
 template <class Left, class Right>
@@ -35,8 +37,9 @@ TEST_CASE("rank-3 packed symmetric multipoles contract without Cartesian expansi
 
     const Cartesian cartesian(0.8);
     const Packed    packed(0.8);
-    const auto      expected = libewald::contract(cartesian.real_space(displacement), expanded);
-    const auto      actual   = packed.contract(packed.real_space(displacement), source);
+    const auto      expected =
+        libewald::contract(kernel_test::real_space(cartesian, displacement), expanded);
+    const auto actual = packed.contract(kernel_test::real_space(packed, displacement), source);
     require_close(actual, expected);
 }
 
@@ -59,8 +62,9 @@ TEST_CASE("rank-4 tesseral multipoles support arbitrary compile-time rank", "[mu
     displacement(2) = 0.9;
     const Cartesian cartesian(0.8);
     const Tesseral  tesseral(0.8);
-    const auto      expected = libewald::contract(cartesian.real_space(displacement), expanded);
-    const auto      actual   = tesseral.contract(tesseral.real_space(displacement), source);
+    const auto      expected =
+        libewald::contract(kernel_test::real_space(cartesian, displacement), expanded);
+    const auto actual = tesseral.contract(kernel_test::real_space(tesseral, displacement), source);
     require_close(actual, expected);
 }
 

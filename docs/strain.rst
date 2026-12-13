@@ -399,7 +399,7 @@ by a wavevector component. Modes on coordinate planes are therefore included.
 Volume, assignment correction, conjugate-mode counting and the caller's virial
 convention remain as described above.
 
-``reciprocal_space`` and the local strain-field API still return their existing
+``reciprocal_space`` and the local strain-field API write their existing
 dense operators. Prepared mesh evaluation uses an explicit exact-type opt-in,
 ``reciprocal_preparation_kernel``, with ``prepare_reciprocal_space(k)`` and,
 for global strain, ``prepare_reciprocal_strain(k)``. An inherited marker does not

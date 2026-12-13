@@ -5,6 +5,8 @@
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <numbers>
 
+#include "../common/kernel_value.hpp"
+
 TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
           "[quadrupole_quadrupole_kernel]")
 {
@@ -27,13 +29,13 @@ TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
         auto value = displacement;
         value(1) += y_shift;
         value(2) += z_shift;
-        return dipole_kernel.real_space(value);
+        return kernel_test::real_space(dipole_kernel, value);
     };
     const auto plus_plus   = shifted(step, step);
     const auto plus_minus  = shifted(step, -step);
     const auto minus_plus  = shifted(-step, step);
     const auto minus_minus = shifted(-step, -step);
-    const auto quadrupole  = quadrupole_kernel.real_space(displacement);
+    const auto quadrupole  = kernel_test::real_space(quadrupole_kernel, displacement);
 
     for (std::size_t i = 0; i < 3; ++i)
     {
@@ -60,8 +62,8 @@ TEST_CASE("Quadrupole reciprocal kernel is the differentiated dipole kernel",
     wavevector(1) = -0.7;
     wavevector(2) = 1.2;
 
-    const auto dipole     = dipole_kernel.reciprocal_space(wavevector);
-    const auto quadrupole = quadrupole_kernel.reciprocal_space(wavevector);
+    const auto dipole     = kernel_test::reciprocal_space(dipole_kernel, wavevector);
+    const auto quadrupole = kernel_test::reciprocal_space(quadrupole_kernel, wavevector);
     for (std::size_t i = 0; i < 3; ++i)
     {
         for (std::size_t j = 0; j < 3; ++j)
@@ -84,7 +86,7 @@ TEST_CASE("Quadrupole self operator and zero mode use the fourth derivative limi
     constexpr double                               alpha = 0.8;
     const libewald::CartesianMultipoleKernel<2, 2> kernel(
         alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
-    const auto   self        = kernel.self();
+    const auto   self        = kernel_test::self(kernel);
     const double coefficient = 8.0 * std::pow(alpha, 5) * std::numbers::inv_sqrtpi / 5.0;
 
     REQUIRE(self(0, 0, 0, 0) == Catch::Approx(3.0 * coefficient));
@@ -92,7 +94,7 @@ TEST_CASE("Quadrupole self operator and zero mode use the fourth derivative limi
     REQUIRE(self(0, 1, 1, 0) == Catch::Approx(coefficient));
     REQUIRE(self(0, 0, 0, 1) == 0.0);
 
-    const auto zero = kernel.zero_mode({});
+    const auto zero = kernel_test::zero_mode(kernel, {});
     for (std::size_t component = 0; component < zero.size; ++component)
     {
         REQUIRE(zero.data()[component] == 0.0);

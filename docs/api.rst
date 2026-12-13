@@ -127,8 +127,6 @@ Self correction
 Zero mode
 ---------
 
-.. doxygenfunction:: libewald::zero_mode_into(const Kernel&, const typename Kernel::zero_mode_context_type&, detail::field_view_for_tensor_t<typename Kernel::result_type>, const Executor&)
-
 .. doxygenfunction:: libewald::zero_mode_into(const Kernel&, const typename Kernel::zero_mode_context_type&, Positions, detail::field_view_for_tensor_t<typename Kernel::result_type>, const Executor&)
 
 Cell-deformation derivatives

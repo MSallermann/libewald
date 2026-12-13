@@ -81,14 +81,14 @@ struct SelfAndZeroCorrection
  * @param executor Loop executor used for the particle-wise correction.
  *
  * The reciprocal-space sum includes the interaction of every source with its
- * own smooth long-range field. If ``kernel.self()`` represents that long-range
+ * own smooth long-range field. If ``kernel.self(output)`` represents that long-range
  * operator at zero displacement, the correction to add to the Ewald result is
  *
  * @f[
  *   y_i^{\mathrm{self}} = -T_\mathrm{lr}(0) : s_i.
  * @f]
  *
- * The minus sign is part of this function rather than ``kernel.self()``. This
+ * The minus sign is part of this function rather than ``kernel.self(output)``. This
  * keeps the kernel method equal to the analytical zero-displacement operator.
  * Evaluation overwrites results. The self operator is evaluated once on the
  * host; CUDA copies it into the queued task. Keep source/output storage alive
@@ -113,7 +113,8 @@ void self_correction_into(const Kernel&                                         
         return;
     }
 
-    const auto        self_operator = kernel.self();
+    typename Kernel::self_operator_type self_operator;
+    kernel.self(detail::kernel_output(self_operator));
     const result_type zero{};
     const auto        source_view = detail::borrow_field(sources);
     if constexpr (detail::TensorArgument<typename Kernel::self_operator_type>)

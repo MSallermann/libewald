@@ -7,6 +7,7 @@
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <stdexcept>
 
+#include "../common/kernel_value.hpp"
 #include "../common/real_space_reference.hpp"
 
 namespace
@@ -73,9 +74,10 @@ TEST_CASE("Real-space sum contracts tensor-valued dipole interactions", "[real_s
     libewald::TensorFieldView<const double, 3> sources(source_storage, 2, {4, 1});
 
     Kernel::coordinate_type displacement;
-    displacement(0)     = -1.0;
-    const auto expected = libewald::contract(kernel.real_space(displacement), sources[1]);
-    const auto result   = test_support::real_space_reference(
+    displacement(0) = -1.0;
+    const auto expected =
+        libewald::contract(kernel_test::real_space(kernel, displacement), sources[1]);
+    const auto result = test_support::real_space_reference(
         cell, kernel, positions, sources, 1.1, libewald::AllPairsNeighborList(positions.size()));
 
     for (std::size_t component = 0; component < Kernel::result_type::size; ++component)

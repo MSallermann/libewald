@@ -9,6 +9,8 @@
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <type_traits>
 
+#include "../common/kernel_value.hpp"
+
 #define REQUIRE_C(x)                                                                           \
     do                                                                                         \
     {                                                                                          \
@@ -31,9 +33,9 @@ __global__ void cartesian_device_calls(libewald::SpatialDerivativeBundle<Cartesi
                                        R*                                                 output)
 {
     const Cartesian<R> kernel(R(.8));
-    const auto         values = bundle.zero_mode(context);
-    const auto         strain = kernel.zero_mode_strain(context, 0, 0);
-    const auto         field  = kernel.zero_mode(context);
+    const auto         values = kernel_test::zero_mode(bundle, context);
+    const auto         strain = kernel_test::zero_mode_strain(kernel, context, 0, 0);
+    const auto         field  = kernel_test::zero_mode(kernel, context);
     for (std::size_t i = 0; i < 12; ++i) output[i] = values.data()[i];
     for (std::size_t i = 0; i < 3; ++i)
     {
@@ -228,9 +230,9 @@ void run(ew_method method)
     CUDA_OK(cudaGetLastError());
     CUDA_OK(cudaMemcpyAsync(dg, dz, sizeof dg, cudaMemcpyDeviceToHost, stream));
     OK(ew_executor_synchronize(gpu));
-    const auto   expected_bundle = bundle.zero_mode(boundary);
-    const auto   expected_strain = native_kernel.zero_mode_strain(boundary, 0, 0);
-    const auto   expected_field  = native_kernel.zero_mode(boundary);
+    const auto   expected_bundle = kernel_test::zero_mode(bundle, boundary);
+    const auto   expected_strain = kernel_test::zero_mode_strain(native_kernel, boundary, 0, 0);
+    const auto   expected_field  = kernel_test::zero_mode(native_kernel, boundary);
     const double tolerance       = std::is_same_v<R, float> ? 3e-5 : 3e-12;
     for (std::size_t i = 0; i < 12; ++i)
         REQUIRE_C(std::abs(dg[i] - expected_bundle.data()[i]) < tolerance);

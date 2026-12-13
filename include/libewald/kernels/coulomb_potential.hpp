@@ -84,11 +84,12 @@ class CoulombPotentialKernel
     /**
      * @brief Evaluate ``erfc(alpha * r) / r``.
      * @param displacement Nonzero real-space displacement vector.
-     * @return Scalar short-range Coulomb operator.
+     * @param output Destination for scalar short-range Coulomb operator.
      * @pre The displacement norm is nonzero; checked in debug builds.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
-    real_space(const coordinate_type& displacement) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         const Real radius_squared = squared_norm(displacement);
         assert(radius_squared > Real{0});
@@ -96,12 +97,15 @@ class CoulombPotentialKernel
 
         real_space_operator_type result;
         result() = std::erfc(alpha_ * radius) / radius;
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Short-range field operator derivative r_b dK/dr_a. */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
-        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space_strain(
+        const coordinate_type&                                      displacement,
+        std::size_t                                                 row,
+        std::size_t                                                 column,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real radius_squared = squared_norm(displacement);
@@ -113,17 +117,19 @@ class CoulombPotentialKernel
 
         real_space_operator_type result;
         result() = -radial_force * displacement(row) * displacement(column);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /**
      * @brief Evaluate the Fourier-transformed long-range Coulomb operator.
      * @param wavevector Nonzero reciprocal-space vector.
-     * @return Scalar reciprocal-space operator, without the cell-volume factor.
+     * @param output Destination for scalar reciprocal-space operator, without the cell-volume
+     * factor.
      * @pre The wavevector norm is nonzero; use ``zero_mode`` for ``k = 0``.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& wavevector) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         const Real wavevector_squared = squared_norm(wavevector);
         assert(wavevector_squared > Real{0});
@@ -131,13 +137,16 @@ class CoulombPotentialKernel
         reciprocal_space_operator_type result;
         result() = Real{4} * std::numbers::pi_v<Real> *
                    std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) / wavevector_squared;
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Reciprocal field derivative -delta_ab K - k_a dK/dk_b; outer 1/V is supplied by the
      * plan. */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
-        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space_strain(
+        const coordinate_type&                                            wavevector,
+        std::size_t                                                       row,
+        std::size_t                                                       column,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real wavevector_squared = squared_norm(wavevector);
@@ -151,46 +160,77 @@ class CoulombPotentialKernel
         reciprocal_space_operator_type result;
         result() = -(row == column ? operator_value : Real{0}) -
                    operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /**
      * @brief Evaluate the smooth long-range kernel at zero displacement.
-     * @return ``2 * alpha / sqrt(pi)`` for subtraction of charge self interaction.
+     * @param output Destination for ``2 * alpha / sqrt(pi)`` for subtraction of charge self
+     * interaction.
      */
-    [[nodiscard]] self_operator_type self() const noexcept
+    LIBEWALD_HOST_DEVICE void self(
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         self_operator_type result;
         result() = Real{2} * alpha_ * std::numbers::inv_sqrtpi_v<Real>;
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /// @brief Self operator is independent of the cell at fixed alpha.
-    [[nodiscard]] self_operator_type self_strain(std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void self_strain(
+        std::size_t                                           row,
+        std::size_t                                           column,
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
-        return {};
+        libewald::detail::write_kernel_output(output, self_operator_type{});
     }
 
     /**
      * @brief Return the omitted reciprocal zero-mode contribution.
      * @param context Empty context for the fixed-zero convention.
-     * @return Zero scalar potential.
+     * @param position Target coordinate; ignored because the result is uniform.
+     * @param output Destination for zero scalar potential.
      */
-    [[nodiscard]] result_type zero_mode(const zero_mode_context_type& context) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
+        static_cast<void>(position);
         static_cast<void>(context);
-        return {};
+        libewald::detail::write_kernel_output(output, result_type{});
     }
 
     /// @brief Zero-mode field derivative at fixed total source, including the volume response.
-    [[nodiscard]] result_type zero_mode_strain(const zero_mode_context_type& context,
-                                               std::size_t                   row,
-                                               std::size_t                   column) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode_strain(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        std::size_t                                    row,
+        std::size_t                                    column,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
+        static_cast<void>(position);
         assert(row < 3 && column < 3);
         static_cast<void>(context);
-        return {};
+        libewald::detail::write_kernel_output(output, result_type{});
+    }
+
+    /// The zero mode and its strain response are independent of target position.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept
+    {
+        return true;
+    }
+
+    /// Source extents; compile-time values exposed through the shared kernel interface.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
+    {
+        return source_type::extents;
+    }
+    /// Result extents, including packing or wrapper axes where applicable.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
+    {
+        return result_type::extents;
     }
 
    private:

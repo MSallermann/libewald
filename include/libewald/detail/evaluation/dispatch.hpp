@@ -401,7 +401,8 @@ class KernelModel final
             }
             else if (stage == EwaldStage::self)
             {
-                const auto   op = kernel_.self();
+                typename Kernel::self_operator_type op;
+                kernel_.self(libewald::detail::kernel_output(op));
                 const Result zero{};
                 if constexpr (libewald::detail::TensorArgument<typename Kernel::self_operator_type>)
                 {
@@ -429,9 +430,7 @@ class KernelModel final
             {
                 const auto& context =
                     output.context.template as<typename Kernel::zero_mode_context_type>();
-                if constexpr (requires {
-                                  kernel_.zero_mode(context, typename Kernel::coordinate_type{});
-                              })
+                if (!kernel_.zero_mode_is_uniform())
                     e.for_each(
                         r.size(),
                         libewald::detail::
@@ -439,7 +438,10 @@ class KernelModel final
                                 kernel_, context, p, r});
                 else
                 {
-                    const auto value = kernel_.zero_mode(context);
+                    Result value;
+                    kernel_.zero_mode(context,
+                                      typename Kernel::coordinate_type{},
+                                      libewald::detail::kernel_output(value));
                     e.for_each(
                         r.size(),
                         libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{

@@ -29,7 +29,9 @@ struct ReciprocalStrainPreparation
     static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
                         const typename Kernel::coordinate_type& k)
     {
-        return derivative.reciprocal_space(k);
+        type result;
+        derivative.reciprocal_space(k, kernel_output(result));
+        return result;
     }
 };
 template <class Kernel>

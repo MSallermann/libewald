@@ -1,6 +1,7 @@
 #pragma once
-
 #include <libewald/ewald/summation/reciprocal_space.hpp>
+
+#include "kernel_value.hpp"
 
 namespace test_support
 {
@@ -64,7 +65,7 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
             }
         }
 
-        const auto tensor_operator = kernel.reciprocal_space(wavevector);
+        const auto tensor_operator = kernel_test::reciprocal_space(kernel, wavevector);
         const auto mode            = detail::apply_reciprocal_operator(
             kernel, tensor_operator, structure_real, structure_imag);
         for (std::size_t target = 0; target < positions.size(); ++target)

@@ -11,6 +11,7 @@
 #include <libewald/kernels/yukawa.hpp>
 
 #include "../../examples/coupled_yukawa.hpp"
+#include "../common/kernel_value.hpp"
 #include "../common/real_space_reference.hpp"
 #include "evaluate_reference.hpp"
 #ifdef LIBEWALD_HAS_FFTW
@@ -347,21 +348,28 @@ struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order + 1>
     {
         return spatial_derivative_kernel<D>{};
     }
-    auto real_space(const typename Base::coordinate_type& r) const noexcept
+    void real_space(const typename Base::coordinate_type& r,
+                    libewald::detail::kernel_output_t<typename Base::real_space_operator_type>
+                        output) const noexcept
     {
-        auto       value      = Base::real_space(r);
-        const auto correction = Base(0.9).real_space(r);
+        typename Base::real_space_operator_type value;
+        Base::real_space(r, detail::kernel_output(value));
+        const auto correction = kernel_test::real_space(Base(0.9), r);
         for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
-        return value;
+        detail::write_kernel_output(output, value);
     }
-    auto real_space_strain(const typename Base::coordinate_type& r,
-                           std::size_t                           a,
-                           std::size_t                           b) const noexcept
+    void real_space_strain(
+        const typename Base::coordinate_type&                                      r,
+        std::size_t                                                                a,
+        std::size_t                                                                b,
+        libewald::detail::kernel_output_t<typename Base::real_space_operator_type> output)
+        const noexcept
     {
-        auto       value      = Base::real_space_strain(r, a, b);
-        const auto correction = Base(0.9).real_space_strain(r, a, b);
+        typename Base::real_space_operator_type value;
+        Base::real_space_strain(r, a, b, detail::kernel_output(value));
+        const auto correction = kernel_test::real_space_strain(Base(0.9), r, a, b);
         for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
-        return value;
+        detail::write_kernel_output(output, value);
     }
 };
 
@@ -646,11 +654,11 @@ void check_separable_reciprocal(const Kernel& kernel)
     for (double x : {0.0, 0.31})
     {
         typename Kernel::coordinate_type k;
-        k(0) = x;
-        k(1) = -0.47;
-        k(2) = 0.63;
-        const auto dense =
-            detail::apply_reciprocal_operator(kernel, kernel.reciprocal_space(k), sr, si);
+        k(0)             = x;
+        k(1)             = -0.47;
+        k(2)             = 0.63;
+        const auto dense = detail::apply_reciprocal_operator(
+            kernel, kernel_test::reciprocal_space(kernel, k), sr, si);
         const auto factored = kernel.prepare_reciprocal_space(k).apply(sr, si);
         for (std::size_t c = 0; c < tr.size; ++c)
         {
@@ -663,7 +671,7 @@ void check_separable_reciprocal(const Kernel& kernel)
         {
             const StrainDerivativeKernel derivative(kernel);
             const auto                   response = detail::apply_reciprocal_operator(
-                derivative, derivative.reciprocal_space(k), sr, si);
+                derivative, kernel_test::reciprocal_space(derivative, k), sr, si);
             const auto strain = kernel.prepare_reciprocal_strain(k).contract(sr, si, tr, ti);
             for (std::size_t ab = 0; ab < 9; ++ab)
             {
@@ -701,11 +709,14 @@ TEST_CASE("Derived reciprocal kernels retain their dense override unless explici
     struct ModifiedKernel : SymmetricMultipoleKernel<1, 1>
     {
         using SymmetricMultipoleKernel<1, 1>::SymmetricMultipoleKernel;
-        auto reciprocal_space(const coordinate_type& k) const noexcept
+        void reciprocal_space(
+            const coordinate_type&                                  k,
+            detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
         {
-            auto op = SymmetricMultipoleKernel<1, 1>::reciprocal_space(k);
+            reciprocal_space_operator_type op;
+            SymmetricMultipoleKernel<1, 1>::reciprocal_space(k, detail::kernel_output(op));
             for (std::size_t c = 0; c < op.size; ++c) op.data()[c] *= 0.7;
-            return op;
+            detail::write_kernel_output(output, op);
         }
     };
     static_assert(!detail::PreparedReciprocalKernel<ModifiedKernel>);
@@ -714,7 +725,7 @@ TEST_CASE("Derived reciprocal kernels retain their dense override unless explici
     k(0)                = 0.3;
     k(1)                = -0.4;
     k(2)                = 0.5;
-    const auto expected = kernel.reciprocal_space(k);
+    const auto expected = kernel_test::reciprocal_space(kernel, k);
     const auto actual   = detail::ReciprocalPreparation<ModifiedKernel>::prepare(kernel, k);
     for (std::size_t c = 0; c < actual.size; ++c) REQUIRE(actual.data()[c] == expected.data()[c]);
 }

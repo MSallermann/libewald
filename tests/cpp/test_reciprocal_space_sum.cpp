@@ -8,6 +8,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "../common/kernel_value.hpp"
 #include "../common/reciprocal_reference.hpp"
 
 namespace
@@ -24,9 +25,14 @@ libewald::PeriodicCell<> reciprocal_unit_cell()
 
 struct ImaginaryDerivativeKernel
 {
-    using coordinate_type          = libewald::Tensor<double, 3>;
-    using source_type              = libewald::Tensor<double>;
-    using result_type              = libewald::Tensor<double>;
+    using coordinate_type = libewald::Tensor<double, 3>;
+    using source_type     = libewald::Tensor<double>;
+    using result_type     = libewald::Tensor<double>;
+    LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept { return true; }
+
+    constexpr auto source_shape() const noexcept { return source_type::extents; }
+    constexpr auto result_shape() const noexcept { return result_type::extents; }
+
     using real_space_operator_type = libewald::Tensor<double>;
     using reciprocal_space_operator_type =
         libewald::SplitComplexOperator<libewald::Tensor<double>, false, true>;
@@ -36,19 +42,33 @@ struct ImaginaryDerivativeKernel
     {
     };
 
-    real_space_operator_type real_space(const coordinate_type&) const noexcept { return {}; }
+    void real_space(
+        const coordinate_type&,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, real_space_operator_type{});
+    }
 
-    reciprocal_space_operator_type reciprocal_space(
-        const coordinate_type& wavevector) const noexcept
+    void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         reciprocal_space_operator_type result;
         result.imaginary() = wavevector(0);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
-    self_operator_type self() const noexcept { return {}; }
+    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, self_operator_type{});
+    }
 
-    result_type zero_mode(const zero_mode_context_type&) const noexcept { return {}; }
+    void zero_mode(const zero_mode_context_type&,
+                   const coordinate_type&                         position,
+                   libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, result_type{});
+    }
 };
 
 static_assert(libewald::EwaldKernel<ImaginaryDerivativeKernel>);
@@ -72,7 +92,7 @@ TEST_CASE("Reciprocal-space sum accumulates split-real Coulomb structure factors
     const auto result = test_support::reciprocal_reference(cell, kernel, positions, charges, 1.01);
     libewald::CoulombPotentialKernel<>::coordinate_type unit_wavevector;
     unit_wavevector(0)             = 1.0;
-    const double reciprocal_kernel = kernel.reciprocal_space(unit_wavevector)();
+    const double reciprocal_kernel = kernel_test::reciprocal_space(kernel, unit_wavevector)();
 
     REQUIRE(result(0) == Catch::Approx(14.0 * reciprocal_kernel / cell.volume()));
     REQUIRE(result(1) == Catch::Approx(16.0 * reciprocal_kernel / cell.volume()));

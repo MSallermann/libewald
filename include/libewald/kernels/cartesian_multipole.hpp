@@ -264,35 +264,25 @@ template <std::size_t Rank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE Real count_complete_delta_pairings(
     const std::array<std::size_t, Rank>& indices, std::array<bool, Rank>& used) noexcept
 {
-    std::size_t first = 0;
-    while (first < Rank && used[first])
+    // A nonzero Kronecker pair joins equal axes. For n occurrences of one
+    // axis there are (n-1)!! perfect pairings if n is even, and none otherwise.
+    // Axis groups are independent, so their counts multiply. This avoids
+    // recursive device calls (and their potentially overflowing CUDA stack).
+    std::array<std::size_t, 3> counts{};
+    for (std::size_t i = 0; i < Rank; ++i)
+        if (!used[i]) ++counts[indices[i]];
+    Real result = Real{1};
+    for (const auto count : counts)
     {
-        ++first;
+        if (count % 2 != 0) return Real{0};
+        for (std::size_t n = 1; n < count; n += 2) result *= static_cast<Real>(n);
     }
-    if (first == Rank)
-    {
-        return Real{1};
-    }
-
-    used[first] = true;
-    Real result = Real{0};
-    for (std::size_t second = first + 1; second < Rank; ++second)
-    {
-        if (!used[second] && indices[first] == indices[second])
-        {
-            used[second] = true;
-            result += count_complete_delta_pairings<Rank, Real>(indices, used);
-            used[second] = false;
-        }
-    }
-    used[first] = false;
     return result;
 }
 
 template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] CartesianTensor<Rank, Real> long_range_derivative_at_origin(Real alpha,
-                                                                          Real scale = Real{
-                                                                              1}) noexcept
+[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> long_range_derivative_at_origin(
+    Real alpha, Real scale = Real{1}) noexcept
 {
     CartesianTensor<Rank, Real> result;
     if constexpr (Rank % 2 != 0)
@@ -457,13 +447,16 @@ class CartesianMultipoleKernel
     /**
      * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
      * @param displacement Nonzero real-space displacement vector.
-     * @return Rank-``MultipoleOrder + DerivativeOrder`` short-range operator.
+     * @param output Destination for rank-``MultipoleOrder + DerivativeOrder`` short-range operator.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
-    real_space(const coordinate_type& displacement) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
-        return detail::short_range_cartesian_derivative<operator_rank>(
-            alpha_, displacement, prefactor_);
+        libewald::detail::write_kernel_output(
+            output,
+            detail::short_range_cartesian_derivative<operator_rank>(
+                alpha_, displacement, prefactor_));
     }
 
     /**
@@ -472,8 +465,11 @@ class CartesianMultipoleKernel
      * The additional Cartesian derivative is contracted with r_column.
      * Source components and alpha stay fixed; no energy contraction is involved.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
-        const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space_strain(
+        const coordinate_type&                                      displacement,
+        std::size_t                                                 row,
+        std::size_t                                                 column,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
         const auto gradient =
@@ -483,16 +479,18 @@ class CartesianMultipoleKernel
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] =
                 sign * gradient.data()[component * 3 + row] * displacement(column);
-        return result;
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /**
      * @brief Evaluate the Fourier-transformed long-range derivative operator.
      * @param wavevector Nonzero reciprocal-space vector.
-     * @return Real or split-complex reciprocal operator without the volume factor.
+     * @param output Destination for real or split-complex reciprocal operator without the volume
+     * factor.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& wavevector) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         Real wavevector_squared = Real{0};
         for (std::size_t axis = 0; axis < 3; ++axis)
@@ -512,7 +510,8 @@ class CartesianMultipoleKernel
             constexpr Real                 derivative_sign = phase == 0 ? Real{1} : -Real{1};
             detail::fill_reciprocal_derivative<operator_rank>(
                 result, wavevector, source_sign * derivative_sign * magnitude);
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
         else
         {
@@ -520,7 +519,8 @@ class CartesianMultipoleKernel
             constexpr Real                 derivative_sign = phase == 1 ? Real{1} : -Real{1};
             detail::fill_reciprocal_derivative<operator_rank>(
                 result.imaginary, wavevector, source_sign * derivative_sign * magnitude);
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
     }
 
@@ -534,9 +534,13 @@ class CartesianMultipoleKernel
      * @param wavevector Nonzero reciprocal-space vector.
      * @param row Row of the cell-strain component.
      * @param column Column of the cell-strain component.
+     * @param output Writable reciprocal operator with the kernel's Cartesian shape.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type reciprocal_space_strain(
-        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space_strain(
+        const coordinate_type&                                            wavevector,
+        std::size_t                                                       row,
+        std::size_t                                                       column,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
         assert(row < 3);
         assert(column < 3);
@@ -594,7 +598,8 @@ class CartesianMultipoleKernel
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
         else
         {
@@ -633,33 +638,30 @@ class CartesianMultipoleKernel
                     wavevector(row) * (base * radial_log_derivative * wavevector(column) +
                                        coefficient * derivative_product);
             }
-            return result;
+            libewald::detail::write_kernel_output(output, result);
+            return;
         }
     }
 
     /**
      * @brief Evaluate the smooth long-range derivative at zero displacement.
-     * @return Self operator; identically zero for odd total derivative rank.
+     * @param output Destination for self operator; identically zero for odd total derivative rank.
      */
-    [[nodiscard]] self_operator_type self() const noexcept
+    LIBEWALD_HOST_DEVICE void self(
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
-        return detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_);
+        libewald::detail::write_kernel_output(
+            output, detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_));
     }
 
     /// @brief Self operator is cell-independent at fixed Cartesian sources and alpha.
-    [[nodiscard]] self_operator_type self_strain(std::size_t row, std::size_t column) const noexcept
+    LIBEWALD_HOST_DEVICE void self_strain(
+        std::size_t                                           row,
+        std::size_t                                           column,
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
-        return {};
-    }
-
-    /** @brief Boundary contribution at the coordinate origin.
-     * Use the position overload for a scalar potential at a particle.
-     */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context) const noexcept
-    {
-        return zero_mode(context, coordinate_type{});
+        libewald::detail::write_kernel_output(output, self_operator_type{});
     }
 
     /** @brief Spherical-boundary potential or its Cartesian derivatives.
@@ -668,8 +670,10 @@ class CartesianMultipoleKernel
      * is C M and higher derivatives vanish. Conducting boundaries give zero.
      * Charge-source M deforms with positions; dipole-source M stays fixed.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         result_type result;
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
@@ -686,30 +690,26 @@ class CartesianMultipoleKernel
                 else
                     result.data()[axis] = prefactor * context.total_dipole(axis);
         }
-        return result;
-    }
-
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
-        const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
-    {
-        return zero_mode_strain(context, coordinate_type{}, row, column);
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Boundary response at fixed fractional position and Cartesian moments.
      * Includes target motion, volume change, and (for charge sources) the
      * deformation of the total dipole carried by the source positions.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode_strain(const zero_mode_context_type& context,
-                     const coordinate_type&        position,
-                     std::size_t                   row,
-                     std::size_t                   column) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode_strain(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        std::size_t                                    row,
+        std::size_t                                    column,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         assert(row < 3 && column < 3);
         result_type result;
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
-            const auto value = zero_mode(context, position);
+            result_type value;
+            zero_mode(context, position, detail::kernel_output(value));
             if constexpr (DerivativeOrder == 0)
             {
                 const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
@@ -729,7 +729,27 @@ class CartesianMultipoleKernel
                         if (axis == row) result.data()[axis] += value.data()[column];
                 }
         }
-        return result;
+        libewald::detail::write_kernel_output(output, result);
+    }
+
+    /** @brief Whether the boundary result and its strain response are independent of position.
+     * A false result permits position dependence; true permits a single evaluation
+     * at the origin followed by a broadcast, for every valid zero-mode context.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept
+    {
+        return DerivativeOrder != 0 || MultipoleOrder > 1;
+    }
+
+    /// Source extents exposed through the shared static/runtime kernel interface.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
+    {
+        return source_type::extents;
+    }
+    /// Result extents, preserving packing and wrapper axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
+    {
+        return result_type::extents;
     }
 
    private:

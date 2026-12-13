@@ -1,6 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include "../common/kernel_value.hpp"
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
@@ -198,9 +200,10 @@ TEST_CASE("Float Yukawa keeps a representable screened tail", "[precision]")
     libewald::Tensor<float, 3> r;
     r(0) = 8.f;
     libewald::Tensor<double, 3> rd;
-    rd(0)               = 8.;
-    const auto actual   = libewald::YukawaChargeKernel<float>(1.f, 6.f).real_space(r)();
-    const auto expected = libewald::YukawaChargeKernel<double>(1., 6.).real_space(rd)();
+    rd(0)             = 8.;
+    const auto actual = kernel_test::real_space(libewald::YukawaChargeKernel<float>(1.f, 6.f), r)();
+    const auto expected =
+        kernel_test::real_space(libewald::YukawaChargeKernel<double>(1., 6.), rd)();
     REQUIRE(actual > 0);
     REQUIRE(actual == Catch::Approx(expected).epsilon(2.e-6).scale(0));
 }

@@ -8,6 +8,8 @@
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
 
+#include "../common/kernel_value.hpp"
+
 namespace
 {
 void check_cuda(cudaError_t status)
@@ -41,13 +43,18 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
     for (std::size_t c = 0; c < source.size; ++c) source.data()[c] = 0.2 + 0.03 * c;
     libewald::Tensor<double, 25> result;
     result(0) = first_component(
-        libewald::detail::contract_with_kernel(kernel, kernel.real_space(r), source));
+        libewald::detail::contract_with_kernel(kernel, kernel_test::real_space(kernel, r), source));
     const auto derivative = kernel.template spatial_derivative<1>();
-    const auto gradient =
-        libewald::detail::contract_with_kernel(derivative, derivative.real_space(r), source);
+    const auto gradient   = libewald::detail::contract_with_kernel(
+        derivative, kernel_test::real_space(derivative, r), source);
     for (std::size_t a = 0; a < 3; ++a) result(1 + a) = gradient.data()[a];
-    result(4) = first_component(libewald::detail::contract_with_kernel(kernel, self, source));
-    const auto reciprocal = kernel.reciprocal_space(r);
+    typename Kernel::self_operator_type device_self;
+    kernel.self(libewald::detail::kernel_output(device_self));
+    result(4) =
+        first_component(libewald::detail::contract_with_kernel(kernel, device_self, source));
+    // The host-prepared operator is an independent check of device self evaluation.
+    for (std::size_t c = 0; c < self.size; ++c) result(4) += device_self.data()[c] - self.data()[c];
+    const auto reciprocal = kernel_test::reciprocal_space(kernel, r);
     if constexpr (requires {
                       reciprocal.real;
                       reciprocal.imaginary;
@@ -66,12 +73,13 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
     context.external_permittivity = 1.;
     context.total_dipole(0)       = 0.4;
     context.total_dipole(1)       = -0.2;
-    result(7)                     = first_component(kernel.zero_mode(context, r));
+    result(7)                     = first_component(kernel_test::zero_mode(kernel, context, r));
     for (std::size_t a = 0; a < 3; ++a)
         for (std::size_t b = 0; b < 3; ++b)
-            result(8 + 3 * a + b) = first_component(kernel.zero_mode_strain(context, r, a, b));
-    const auto values   = bundle.contract(bundle.real_space(r), source);
-    const auto boundary = bundle.zero_mode(context, r);
+            result(8 + 3 * a + b) =
+                first_component(kernel_test::zero_mode_strain(kernel, context, r, a, b));
+    const auto values   = bundle.contract(kernel_test::real_space(bundle, r), source);
+    const auto boundary = kernel_test::zero_mode(bundle, context, r);
     for (std::size_t c = 0; c < 4; ++c)
     {
         result(17 + c) = values.data()[c];
@@ -95,7 +103,7 @@ void compare(double* device, libewald::MultipoleOptions options = {})
 {
     const Kernel                                       kernel(0.7, options);
     const libewald::SpatialDerivativeBundle<Kernel, 1> bundle(kernel);
-    const auto                                         self = kernel.self();
+    const auto                                         self = kernel_test::self(kernel);
     const auto expected = evaluate<Kernel>(kernel, bundle, self);
     evaluate_device<Kernel><<<1, 1>>>(kernel, bundle, self, device);
     check_cuda(cudaGetLastError());

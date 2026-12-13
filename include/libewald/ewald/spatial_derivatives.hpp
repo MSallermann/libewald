@@ -817,6 +817,24 @@ class SpatialDerivativeBundle
         SplitComplexOperator<reciprocal_component_type, true, true>;
     using zero_mode_context_type = typename Kernel::zero_mode_context_type;
 
+    /// A bundle is uniform only when every derivative result is uniform.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE bool zero_mode_is_uniform() const noexcept
+    {
+        return [&]<std::size_t... Order>(std::index_sequence<Order...>)
+        { return (derivative_kernel<Order>().zero_mode_is_uniform() && ...); }(orders{});
+    }
+
+    /// Source extents exposed through the shared static/runtime kernel interface.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
+    {
+        return source_type::extents;
+    }
+    /// Result extents, preserving packing and wrapper axes.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto result_shape() const noexcept
+    {
+        return result_type::extents;
+    }
+
    private:
     // Compile-time list 0, 1, ..., MaxDerivativeOrder. Helpers unpack this list
     // to call kernels whose derivative order is a template argument.
@@ -872,15 +890,25 @@ class SpatialDerivativeBundle
                 derivative_kernel<Order>().real_space_prepared(prepared)...);
         }
         else
-            return spatial_derivative_detail::make_value_pack(
-                derivative_kernel<Order>().real_space(displacement)...);
+        {
+            real_space_operator_pack_type result;
+            (derivative_kernel<Order>().real_space(
+                 displacement,
+                 detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
+             ...);
+            return result;
+        }
     }
 
     template <std::size_t... Order>
-    [[nodiscard]] auto self_impl(std::index_sequence<Order...>) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto self_impl(std::index_sequence<Order...>) const noexcept
         -> self_operator_pack_type
     {
-        return spatial_derivative_detail::make_value_pack(derivative_kernel<Order>().self()...);
+        self_operator_pack_type result;
+        (derivative_kernel<Order>().self(
+             detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
+         ...);
+        return result;
     }
 
     template <std::size_t Order, class OperatorPack, class Source>
@@ -910,7 +938,7 @@ class SpatialDerivativeBundle
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     zero_mode_impl(const zero_mode_context_type& context,
                    std::index_sequence<Order...>,
-                   const coordinate_type& position = {}) const noexcept
+                   const coordinate_type& position) const noexcept
     {
         result_type result;
         (spatial_derivative_detail::pack_derivative<
@@ -921,11 +949,10 @@ class SpatialDerivativeBundle
              result,
              [&]
              {
-                 const auto k = derivative_kernel<Order>();
-                 if constexpr (requires { k.zero_mode(context, position); })
-                     return k.zero_mode(context, position);
-                 else
-                     return k.zero_mode(context);
+                 const auto                        k = derivative_kernel<Order>();
+                 typename decltype(k)::result_type value;
+                 k.zero_mode(context, position, detail::kernel_output(value));
+                 return value;
              }()),
          ...);
         return result;
@@ -985,8 +1012,9 @@ class SpatialDerivativeBundle
     [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
     reciprocal_space_impl(const coordinate_type& wavevector) const noexcept
     {
-        using BaseOperator       = typename Kernel::reciprocal_space_operator_type;
-        const auto          base = kernel_.reciprocal_space(wavevector);
+        using BaseOperator = typename Kernel::reciprocal_space_operator_type;
+        typename Kernel::reciprocal_space_operator_type base;
+        kernel_.reciprocal_space(wavevector, detail::kernel_output(base));
         base_component_type base_real{};
         base_component_type base_imaginary{};
         if constexpr (spatial_derivative_detail::base_has_real_part<Kernel>)
@@ -1059,17 +1087,18 @@ class SpatialDerivativeBundle
 
     /** @brief Build the real-space operators for all requested orders.
      * @param displacement Pair displacement in the base kernel's convention.
-     * @return One operator per order, to be applied to a source by contract().
-     *         These are operators, not field values summed over particles.
+     * @param output Destination for one operator per order, to be applied to a source by
+     * contract(). These are operators, not field values summed over particles.
      *
      * This public entry point forwards to real_space_impl(), which expands
      * the compile-time list of derivative orders. It does not evaluate any
      * operators itself or repeat the helper's work.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
-    real_space(const coordinate_type& displacement) const noexcept
+    LIBEWALD_HOST_DEVICE void real_space(
+        const coordinate_type&                                      displacement,
+        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
     {
-        return real_space_impl(displacement, orders{});
+        libewald::detail::write_kernel_output(output, real_space_impl(displacement, orders{}));
     }
 
     /// @brief Preserve explicit opt-in of the base kernel for prepared Fourier factors.
@@ -1115,38 +1144,42 @@ class SpatialDerivativeBundle
 
     /** @brief Build the Fourier operator for all requested derivatives.
      * @param wavevector Cartesian wavevector in the base kernel's convention.
-     * @return Real and imaginary operator parts, including the powers of i*k
+     * @param output Destination for real and imaginary operator parts, including the powers of i*k
      *         needed for each derivative. No source has been applied yet.
      */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space(const coordinate_type& wavevector) const noexcept
+    LIBEWALD_HOST_DEVICE void reciprocal_space(
+        const coordinate_type&                                            wavevector,
+        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
     {
-        return reciprocal_space_impl(wavevector);
+        libewald::detail::write_kernel_output(output, reciprocal_space_impl(wavevector));
     }
 
     /** @brief Collect the base and derivative kernels' self operators.
-     * @return One self operator per order, to be applied using contract().
+     * @param output Destination for one self operator per order, to be applied using contract().
      *         Their signs and conventions are inherited from those kernels.
      */
-    [[nodiscard]] self_operator_type self() const noexcept { return self_impl(orders{}); }
-
-    /** @brief Collect the zero-wavevector contributions for all orders.
-     * @param context System information required by the base kernel's zero mode.
-     * @return Field values in the bundle's result layout, ready to accumulate.
-     *         Unlike real_space() and self(), this returns values, not operators.
-     */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context) const noexcept
+    LIBEWALD_HOST_DEVICE void self(
+        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
-        return zero_mode_impl(context, orders{});
+        libewald::detail::write_kernel_output(output, self_impl(orders{}));
     }
 
-    /** @brief Boundary response evaluated at one target position. */
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
-        requires requires(const Kernel& k) { k.zero_mode(context, position); }
+    /** @brief Boundary response for every spatial derivative in the bundle.
+     *
+     * Each derivative kernel evaluates its complete boundary result at the same
+     * target position. The results are packed with the same offsets as ordinary
+     * field derivatives; no additional source contraction is applied.
+     * @param context Global source and boundary data required by the base kernel.
+     * @param position Cartesian target position.
+     * @param output Destination for the complete packed boundary response.
+     */
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
-        return zero_mode_impl(context, orders{}, position);
+        libewald::detail::write_kernel_output(output, zero_mode_impl(context, orders{}, position));
+        return;
     }
 
     /** @brief Apply a bundle operator to one source and pack the field values.

@@ -5,8 +5,13 @@
  * @brief Compile-time interface for user-defined Ewald kernels.
  */
 
+#include <array>
 #include <concepts>
+#include <cstddef>
+#include <libewald/core/tensor.hpp>
+#include <ranges>
 #include <type_traits>
+#include <utility>
 
 namespace libewald
 {
@@ -18,7 +23,7 @@ namespace libewald
  *
  * The represented operator is ``real + i * imaginary``. Keeping the two
  * components separate avoids ``std::complex`` storage and lets purely real
- * kernels continue to return a real tensor directly.
+ * kernels use a real tensor directly.
  */
 template <class Operator, bool HasRealPart = true, bool HasImaginaryPart = true>
 struct SplitComplexOperator
@@ -35,6 +40,85 @@ struct SplitComplexOperator
 
 namespace detail
 {
+/** @brief Writable evaluation handle for caller-owned operator storage.
+ * Tensor owners lend views; custom structured operators lend references. Split
+ * operators preserve their compile-time active parts while borrowing each part.
+ * This also works for DynamicTensor without requiring its definition here.
+ */
+template <class T, class = void>
+struct KernelOutput
+{
+    using type = T&;
+};
+template <class T>
+struct KernelOutput<T, std::void_t<decltype(std::declval<T&>().view())>>
+{
+    using type = decltype(std::declval<T&>().view());
+};
+template <class T, bool R, bool I>
+struct KernelOutput<SplitComplexOperator<T, R, I>>
+{
+    using type = SplitComplexOperator<typename KernelOutput<T>::type, R, I>;
+};
+template <class T>
+using kernel_output_t = typename KernelOutput<T>::type;
+
+/// Borrow output storage without allocation or copying its values.
+template <class T>
+LIBEWALD_HOST_DEVICE constexpr kernel_output_t<T> kernel_output(T& value) noexcept
+{
+    if constexpr (requires { value.view(); })
+        return value.view();
+    else
+        return value;
+}
+template <class T, bool R, bool I>
+LIBEWALD_HOST_DEVICE constexpr kernel_output_t<SplitComplexOperator<T, R, I>> kernel_output(
+    SplitComplexOperator<T, R, I>& value) noexcept
+{
+    return {kernel_output(value.real), kernel_output(value.imaginary)};
+}
+
+/// Copy a computed static value into a writable view, honoring output strides.
+template <class T, std::size_t... E, class Value>
+LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(TensorView<T, E...> output,
+                                                        const Value&        value) noexcept
+{
+    constexpr std::array<std::size_t, sizeof...(E)> shape{E...};
+    for (std::size_t i = 0; i < output.size; ++i)
+    {
+        std::size_t    index  = i;
+        std::ptrdiff_t offset = 0;
+        for (std::size_t a = output.rank; a > 0; --a)
+        {
+            offset += static_cast<std::ptrdiff_t>(index % shape[a - 1]) * output.strides()[a - 1];
+            index /= shape[a - 1];
+        }
+        output.data()[offset] = value.data()[i];
+    }
+}
+/// Custom operator structures retain their existing assignment semantics.
+template <class Output, class Value>
+LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(Output& output, const Value& value) noexcept
+{
+    output = value;
+}
+/// Copy only the active reciprocal parts; unused parts are never consumed.
+template <class Output, class Value, bool R, bool I>
+LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(
+    SplitComplexOperator<Output, R, I>&      output,
+    const SplitComplexOperator<Value, R, I>& value) noexcept
+{
+    if constexpr (R) write_kernel_output(output.real, value.real);
+    if constexpr (I) write_kernel_output(output.imaginary, value.imaginary);
+}
+
+/// Shape queries expose contiguous extent sequences, static arrays or runtime spans.
+template <class Shape>
+concept KernelShape =
+    std::ranges::contiguous_range<Shape> &&
+    std::same_as<std::remove_cv_t<std::ranges::range_value_t<Shape>>, std::size_t>;
+
 /// @brief Scalar precision selected by a kernel's Cartesian coordinates.
 template <class Kernel>
 using kernel_scalar_t = typename Kernel::coordinate_type::value_type;
@@ -69,76 +153,33 @@ using split_complex_operator_component_t =
 }  // namespace detail
 
 /**
- * @brief Requirements for an analytical kernel used by an Ewald summation.
- * @tparam Kernel User-defined kernel type.
+ * @brief Analytical Ewald kernel writing into caller-owned storage.
  *
- * A kernel owns any parameters needed by its splitting, such as the Ewald
- * splitting parameter. Evaluations are read-only and return operator values:
+ * All four evaluation operations overwrite their supplied output and return void.
+ * Evaluation is read-only, noexcept and allocation-free. The caller provides the
+ * correct shape and memory space and keeps storage alive through queued work.
+ * Source/result shapes come from the kernel instance: static kernels expose
+ * constexpr arrays, runtime kernels expose runtime extent sequences. Algorithms
+ * may impose further requirements on supported storage and execution backends.
  *
- * - ``real_space(displacement)`` returns the short-range operator in real space.
- * - ``reciprocal_space(wavevector)`` returns the long-range operator in
- *   reciprocal space. It may return a real tensor or ``SplitComplexOperator``.
- * - ``self()`` returns the long-range operator at zero displacement for the
- *   self-interaction correction.
- * - ``zero_mode(context)`` evaluates the reciprocal zero-mode contribution
- *   using any global information required by the kernel.
+ * real_space(r, output), reciprocal_space(k, output) and self(output) produce
+ * operators to contract with a source. zero_mode(context, position, output) produces the
+ * already evaluated result. Reciprocal operators retain their real or split
+ * representation, including compile-time knowledge of inactive complex parts.
+ * Every zero mode accepts position. zero_mode_is_uniform() is an instance query:
+ * true guarantees position independence for every valid context, including the
+ * zero-mode strain response when supplied. Evaluators may then evaluate at the
+ * origin once and broadcast. False allows per-target evaluation, even if a
+ * particular context gives a uniform result. Strain hooks follow the same
+ * output convention (see StrainKernel).
  *
- * The operator types describe mappings from ``source_type`` to ``result_type``.
- * Operators are applied through the generic tensor contraction by default.
- * A kernel may provide a ``contract(operator, source)`` member to customize
- * that application; see ``detail/kernel_contraction.hpp``. Each summation algorithm
- * adds the remaining requirements needed by its implementation. The zero mode
- * returns a fully evaluated ``result_type`` because it depends on global data
- * rather than on a single source value. For an integrable long-range kernel it
- * can be the ordinary finite term
+ * detail::kernel_output(storage) borrows the appropriate handle: tensor views,
+ * split views, or a reference to a custom structured operator. Returning owning
+ * evaluation overloads are not part of this interface. Tensor allocation and
+ * device transfers belong to preparation, never to per-pair/mode evaluation.
  *
- * @f[
- *   \frac{1}{V}\widetilde T_\mathrm{lr}(0) : \sum_j s_j.
- * @f]
- *
- * Singular or conditionally convergent kernels can instead apply a
- * kernel-specific regularization or boundary convention. A kernel whose
- * Fourier transform vanishes at the origin returns zero. The zero mode is kept
- * separate from the nonzero reciprocal-vector loop in all three cases.
- *
- * Required nested types:
- *
- * - ``coordinate_type``: displacement and reciprocal-vector representation.
- * - ``source_type``: one source value, such as a charge or dipole.
- * - ``result_type``: one resulting field value.
- * - ``real_space_operator_type``: operator returned in real space.
- * - ``reciprocal_space_operator_type``: operator returned in reciprocal space.
- * - ``self_operator_type``: operator used for the self correction.
- * - ``zero_mode_context_type``: global data required to evaluate the zero mode.
- *
- * Evaluation functions must be callable on a const kernel, must not throw, and
- * must return their declared operator type by value.
- *
- * @par Example
- * @code{.cpp}
- * struct ScalarKernel {
- *     using coordinate_type = libewald::Tensor<double, 3>;
- *     using source_type = libewald::Tensor<double>;
- *     using result_type = libewald::Tensor<double>;
- *     using real_space_operator_type = libewald::Tensor<double>;
- *     using reciprocal_space_operator_type =
- *         libewald::SplitComplexOperator<libewald::Tensor<double>>;
- *     using self_operator_type = libewald::Tensor<double>;
- *     struct zero_mode_context_type {
- *         source_type total_source;
- *     };
- *
- *     real_space_operator_type real_space(
- *         const coordinate_type& displacement) const noexcept;
- *     reciprocal_space_operator_type reciprocal_space(
- *         const coordinate_type& wavevector) const noexcept;
- *     self_operator_type self() const noexcept;
- *     result_type zero_mode(
- *         const zero_mode_context_type& context) const noexcept;
- * };
- *
- * static_assert(libewald::EwaldKernel<ScalarKernel>);
- * @endcode
+ * The concept verifies signatures, not implementations or CUDA callability.
+ * CUDA support must also be tested by instantiating the device evaluation path.
  */
 template <class Kernel>
 concept EwaldKernel =
@@ -151,20 +192,20 @@ concept EwaldKernel =
         typename Kernel::self_operator_type;
         typename Kernel::zero_mode_context_type;
     } &&
-    requires(const Kernel& kernel, const typename Kernel::coordinate_type& coordinate) {
-        {
-            kernel.real_space(coordinate)
-        } noexcept -> std::same_as<typename Kernel::real_space_operator_type>;
-        {
-            kernel.reciprocal_space(coordinate)
-        } noexcept -> std::same_as<typename Kernel::reciprocal_space_operator_type>;
-        { kernel.self() } noexcept -> std::same_as<typename Kernel::self_operator_type>;
-    } &&
-    requires(const Kernel&                                  kernel,
-             const typename Kernel::zero_mode_context_type& zero_mode_context) {
-        {
-            kernel.zero_mode(zero_mode_context)
-        } noexcept -> std::same_as<typename Kernel::result_type>;
+    requires(const Kernel&                                                            kernel,
+             const typename Kernel::coordinate_type&                                  coordinate,
+             const typename Kernel::zero_mode_context_type&                           context,
+             detail::kernel_output_t<typename Kernel::real_space_operator_type>       real,
+             detail::kernel_output_t<typename Kernel::reciprocal_space_operator_type> reciprocal,
+             detail::kernel_output_t<typename Kernel::self_operator_type>             self,
+             detail::kernel_output_t<typename Kernel::result_type>                    result) {
+        { kernel.source_shape() } noexcept -> detail::KernelShape;
+        { kernel.result_shape() } noexcept -> detail::KernelShape;
+        { kernel.real_space(coordinate, real) } noexcept -> std::same_as<void>;
+        { kernel.reciprocal_space(coordinate, reciprocal) } noexcept -> std::same_as<void>;
+        { kernel.self(self) } noexcept -> std::same_as<void>;
+        { kernel.zero_mode_is_uniform() } noexcept -> std::same_as<bool>;
+        { kernel.zero_mode(context, coordinate, result) } noexcept -> std::same_as<void>;
     };
 
 }  // namespace libewald

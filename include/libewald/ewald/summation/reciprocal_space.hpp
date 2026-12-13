@@ -160,8 +160,9 @@ struct StoreReciprocalMode
                                          const typename Kernel::source_type& real,
                                          const typename Kernel::source_type& imaginary) const
     {
-        modes[mode] = apply_reciprocal_operator(
-            kernel, kernel.reciprocal_space(wavevectors[mode]), real, imaginary);
+        typename Kernel::reciprocal_space_operator_type op;
+        kernel.reciprocal_space(wavevectors[mode], kernel_output(op));
+        modes[mode] = apply_reciprocal_operator(kernel, op, real, imaginary);
     }
 };
 
