@@ -188,10 +188,8 @@ TEST_CASE("Single precision fields match double precision", "[precision]")
     }
     SECTION("Dipole field: real reciprocal operator")
     {
-        compare_precision(
-            CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_potential, float>(
-                0.75f),
-            CartesianMultipoleKernel<1, 1>(0.75));
+        compare_precision(CartesianMultipoleKernel<1, 1, float>(0.75f),
+                          CartesianMultipoleKernel<1, 1>(0.75));
     }
 }
 
@@ -238,11 +236,9 @@ TEMPLATE_TEST_CASE("Typed FFTW complex batches round trip", "[precision][fft]", 
 TEST_CASE("Shared reciprocal fields retain the kernel precision", "[precision]")
 {
     using namespace libewald;
-    using Real = double;
-    using Kernel =
-        CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_potential, Real>;
-    using Gradient =
-        CartesianMultipoleKernel<1, 2, MultipoleKernelConvention::physical_potential, Real>;
+    using Real                          = double;
+    using Kernel                        = CartesianMultipoleKernel<1, 1, Real>;
+    using Gradient                      = CartesianMultipoleKernel<1, 2, Real>;
     const auto                     cell = cell_for_precision<Real>();
     const Kernel                   kernel(Real{0.75});
     const Gradient                 gradient(Real{0.75});

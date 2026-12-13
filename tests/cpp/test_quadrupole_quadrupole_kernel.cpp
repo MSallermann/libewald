@@ -8,14 +8,12 @@
 TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
           "[quadrupole_quadrupole_kernel]")
 {
-    constexpr double alpha = 0.7;
-    constexpr double step  = 2.0e-4;
-    const libewald::
-        CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::raw_derivative>
-            dipole_kernel(alpha);
-    const libewald::
-        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
-            quadrupole_kernel(alpha);
+    constexpr double                               alpha = 0.7;
+    constexpr double                               step  = 2.0e-4;
+    const libewald::CartesianMultipoleKernel<1, 1> dipole_kernel(
+        alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
+    const libewald::CartesianMultipoleKernel<2, 2> quadrupole_kernel(
+        alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
 
     libewald::Tensor<double, 3> displacement;
     displacement(0) = 0.8;
@@ -52,13 +50,11 @@ TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
 TEST_CASE("Quadrupole reciprocal kernel is the differentiated dipole kernel",
           "[quadrupole_quadrupole_kernel]")
 {
-    constexpr double alpha = 0.9;
-    const libewald::
-        CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::raw_derivative>
-            dipole_kernel(alpha);
-    const libewald::
-        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
-                                quadrupole_kernel(alpha);
+    constexpr double                               alpha = 0.9;
+    const libewald::CartesianMultipoleKernel<1, 1> dipole_kernel(
+        alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
+    const libewald::CartesianMultipoleKernel<2, 2> quadrupole_kernel(
+        alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
     libewald::Tensor<double, 3> wavevector;
     wavevector(0) = 0.4;
     wavevector(1) = -0.7;
@@ -85,10 +81,9 @@ TEST_CASE("Quadrupole reciprocal kernel is the differentiated dipole kernel",
 TEST_CASE("Quadrupole self operator and zero mode use the fourth derivative limit",
           "[quadrupole_quadrupole_kernel]")
 {
-    constexpr double alpha = 0.8;
-    const libewald::
-        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
-                 kernel(alpha);
+    constexpr double                               alpha = 0.8;
+    const libewald::CartesianMultipoleKernel<2, 2> kernel(
+        alpha, {.source_convention = libewald::MultipoleKernelConvention::raw_derivative});
     const auto   self        = kernel.self();
     const double coefficient = 8.0 * std::pow(alpha, 5) * std::numbers::inv_sqrtpi / 5.0;
 

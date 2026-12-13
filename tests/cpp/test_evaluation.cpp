@@ -33,12 +33,11 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
     for (int i = 0; i < 3; ++i) a(i, i) = R{6};
     a(0, 1) = R{0.3};
     const PeriodicCell<R> cell(a);
-    using K = CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_potential, R>;
-    const K kernel(R{.8});
-    const CartesianMultipoleKernel<1, 2, MultipoleKernelConvention::physical_potential, R> gradient(
-        R{.8});
-    const StrainDerivativeKernel strain(kernel);
-    std::vector<FieldKernel<R>>  kernels{kernel, gradient};
+    using K = CartesianMultipoleKernel<1, 1, R>;
+    const K                                 kernel(R{.8});
+    const CartesianMultipoleKernel<1, 2, R> gradient(R{.8});
+    const StrainDerivativeKernel            strain(kernel);
+    std::vector<FieldKernel<R>>             kernels{kernel, gradient};
     kernels.emplace_back(strain);  // Field count selected after the list was constructed.
     TensorField<R, 3>       p(2), s(2), field(2), reference(2), composed(2);
     TensorField<R, 3, 3>    g(2);

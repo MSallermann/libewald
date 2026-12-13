@@ -15,7 +15,13 @@ extern "C"
 {
 #endif
 
-    /** @brief Options accepted by built-in multipole representation extensions. */
+    /** @brief Options accepted by built-in multipole representation extensions.
+     * EW_KERNEL_RAW_DERIVATIVE omits the physical source factor (-1)^source_order.
+     * Independently, EW_KERNEL_ELECTRIC_FIELD negates potential derivatives:
+     * derivative_order 1 returns E and order 2 returns grad(E). Order 0 with this
+     * flag returns EW_INVALID_ARGUMENT. Both flags propagate to bundles and strain
+     * kernels without adding template instantiations or an output conversion pass.
+     */
     typedef struct
     {
         uint32_t       abi_version;       ///< Set to EW_ABI_VERSION.
@@ -33,7 +39,7 @@ extern "C"
                                             ew_kernel**                        result);
     /** @brief Create a packed symmetric Cartesian multipole kernel.
      * Order zero has scalar shape (); D > 0 has shape (binomial(D + 2, 2)).
-     * Strain appends (3, 3). Electric field is minus the order-one result.
+     * Strain appends (3, 3). With EW_KERNEL_ELECTRIC_FIELD, order one returns E directly.
      */
     ew_status ew_symmetric_multipole_create(const ew_multipole_kernel_options* options,
                                             ew_kernel**                        result);

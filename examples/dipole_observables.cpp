@@ -304,20 +304,6 @@ auto run(const char*                             method,
             points.view(), charges.view(), charge_outputs, charge_workspace, neighbors, executor);
         dipole_plan.evaluate_into(
             points.view(), moments.view(), dipole_outputs, dipole_workspace, neighbors, executor);
-        // Convert potential derivatives to electric fields and their responses.
-        const auto electric = [](auto& values)
-        {
-            for (std::size_t i = 0;
-                 i < values.size() * std::remove_reference_t<decltype(values)>::tensor_size;
-                 ++i)
-                values.data()[i] = -values.data()[i];
-        };
-        electric(fields.charge_field);
-        electric(fields.charge_gradient);
-        electric(fields.charge_strain);
-        electric(fields.dipole_field);
-        electric(fields.dipole_gradient);
-        electric(fields.dipole_strain);
         return contract_fields(fields, charges, moments, qc);
     };
     const auto energy = [&](const auto& points, const auto& moments)
@@ -404,20 +390,22 @@ int main()
         }
     charges(0) = 1.;
     charges(1) = -1.;
+    const libewald::MultipoleOptions field_options{
+        .result_convention = libewald::MultipoleResultConvention::electric_field};
     const libewald::CoulombPotentialKernel<>       potential(.8);
-    const libewald::CartesianMultipoleKernel<0, 1> charge(.8);
-    const libewald::CartesianMultipoleKernel<1, 1> dipole(.8);
+    const libewald::CartesianMultipoleKernel<0, 1> charge(.8, field_options);
+    const libewald::CartesianMultipoleKernel<1, 1> dipole(.8, field_options);
     // Each list shares a source shape. Fields, spatial derivatives and cell
     // responses reuse structure factors / the source FFT within that list.
     const std::vector<libewald::FieldKernel<>> charge_kernels{
         potential,
         charge,
-        libewald::CartesianMultipoleKernel<0, 2>(.8),
+        libewald::CartesianMultipoleKernel<0, 2>(.8, field_options),
         libewald::StrainDerivativeKernel{potential},
         libewald::StrainDerivativeKernel{charge}};
     const std::vector<libewald::FieldKernel<>> dipole_kernels{
         dipole,
-        libewald::CartesianMultipoleKernel<1, 2>(.8),
+        libewald::CartesianMultipoleKernel<1, 2>(.8, field_options),
         libewald::StrainDerivativeKernel{dipole}};
     const libewald::EwaldCutoffs<> cutoffs{2., 2.5};
     libewald::PreparedPlan         charge_plan(cell, cutoffs, charge_kernels, executor);

@@ -653,11 +653,15 @@ std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
                                        py::object         scalar,
                                        const std::string& backend_name,
                                        bool               strain,
-                                       const std::string& convention)
+                                       const std::string& convention,
+                                       const std::string& result_convention)
 {
     if (convention != "physical_potential" && convention != "raw_derivative")
         throw py::value_error("unknown multipole convention");
-    const unsigned flags = (strain ? EW_KERNEL_STRAIN : 0) |
+    if (result_convention != "potential_derivative" && result_convention != "electric_field")
+        throw py::value_error("unknown multipole result convention");
+    const unsigned flags = (result_convention == "electric_field" ? EW_KERNEL_ELECTRIC_FIELD : 0) |
+                           (strain ? EW_KERNEL_STRAIN : 0) |
                            (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
     ew_multipole_kernel_options options{EW_ABI_VERSION,
                                         sizeof(options),
@@ -739,7 +743,8 @@ PYBIND11_MODULE(_core, m)
            py::object         scalar,
            const std::string& backend_name,
            bool               strain,
-           const std::string& convention)
+           const std::string& convention,
+           const std::string& result_convention)
         {
             MultipoleFactory factory = nullptr;
             if (representation == "cartesian")
@@ -762,20 +767,29 @@ PYBIND11_MODULE(_core, m)
 #endif
             else
                 throw py::value_error("unknown multipole representation");
-            return make_multipole(
-                factory, alpha, order, derivative, scalar, backend_name, strain, convention);
+            return make_multipole(factory,
+                                  alpha,
+                                  order,
+                                  derivative,
+                                  scalar,
+                                  backend_name,
+                                  strain,
+                                  convention,
+                                  result_convention);
         },
         py::arg("alpha"),
         py::arg("multipole_order")  = 1,
         py::arg("derivative_order") = 0,
         py::kw_only(),
-        py::arg("representation") = "cartesian",
-        py::arg("dtype")          = "float64",
-        py::arg("backend")        = "openmp",
-        py::arg("strain")         = false,
-        py::arg("convention")     = "physical_potential",
+        py::arg("representation")    = "cartesian",
+        py::arg("dtype")             = "float64",
+        py::arg("backend")           = "openmp",
+        py::arg("strain")            = false,
+        py::arg("convention")        = "physical_potential",
+        py::arg("result_convention") = "potential_derivative",
         "Multipole potential or its Cartesian derivatives. Order 0 is scalar; "
-        "order 1 is grad(phi), whose negative is the electric field. "
+        "order 1 is grad(phi). result_convention='electric_field' negates "
+        "all results and requires order >= 1; order 2 then returns grad(E). "
         "Symmetric/tesseral results are packed for positive orders.");
     m.def(
         "CoulombPotentialKernel",

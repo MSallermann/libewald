@@ -149,6 +149,16 @@ static void check_packed_result_shapes(void)
             CHECK(info.result_rank == 1 && info.result_shape[0] == (order ? 9 : 1));
             ew_kernel_destroy(bundle);
             ew_kernel_destroy(kernel);
+            options.flags = EW_KERNEL_ELECTRIC_FIELD;
+            if (order == 0)
+                CHECK(factories[i](&options, &kernel) == EW_INVALID_ARGUMENT);
+            else
+            {
+                OK(factories[i](&options, &kernel));
+                OK(ew_kernel_get_info(kernel, &info));
+                CHECK(info.result_rank == 1 && info.result_shape[0] == count);
+                ew_kernel_destroy(kernel);
+            }
             options.flags = EW_KERNEL_STRAIN;
             OK(factories[i](&options, &kernel));
             OK(ew_kernel_get_info(kernel, &info));

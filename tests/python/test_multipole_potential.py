@@ -103,3 +103,55 @@ def test_potential_strain_and_bundle(representation, source_rank, mesh):
             plus = evaluate((np.eye(3) + deformation) @ cell)[0]
             minus = evaluate((np.eye(3) - deformation) @ cell)[0]
             np.testing.assert_allclose(strain[:, a, b], (plus - minus) / (2 * h), atol=3e-9)
+
+
+@pytest.mark.parametrize("representation", ["cartesian", "symmetric", "tesseral"])
+@pytest.mark.parametrize("source_rank", [0, 1])
+@pytest.mark.parametrize("mesh", [False, True])
+@pytest.mark.parametrize("convention", ["physical_potential", "raw_derivative"])
+def test_runtime_electric_field(representation, source_rank, mesh, convention):
+    """The sign survives prepared stages, bundles and Fourier strain reduction."""
+    e = ew.Executor(threads=1)
+    cell = np.eye(3) * 7
+    positions = np.array([[0.2, 0.3, 0.4], [1.4, 1.0, 0.9]])
+    common = dict(representation=representation, convention=convention)
+    gradient = ew.MultipoleKernel(.8, source_rank, 1, **common)
+    field = ew.MultipoleKernel(.8, source_rank, 1,
+                              result_convention="electric_field", **common)
+    strain = ew.MultipoleKernel(.8, source_rank, 1, strain=True,
+                               result_convention="electric_field", **common)
+    gradient_strain = ew.MultipoleKernel(.8, source_rank, 1, strain=True, **common)
+    sources = np.arange(2 * np.prod(gradient.source_shape, dtype=int), dtype=float).reshape(
+        2, *gradient.source_shape) * .1 + .2
+    kernels = [gradient, field, gradient_strain, strain,
+               gradient.spatial_derivative_bundle(order=1), field.spatial_derivative_bundle(order=1)]
+    options = dict(grid=(12, 12, 12), spline_order=6) if mesh else {}
+    plan = ew.PreparedPlan(cell, kernels, 3., 3., e, **options)
+    work = plan.make_workspace(e)
+    context = ew.MultipoleZeroModeContext(np.array([.3, -.5, .7]), np.linalg.det(cell),
+                                         external_permittivity=1.)
+    out = [np.empty((2, *shape)) for shape in plan.result_shapes]
+    for stage in (ew.Stage.real_space, ew.Stage.reciprocal_space, ew.Stage.self_correction,
+                  ew.Stage.zero_mode):
+        plan.evaluate_into(positions, sources, out, work, e, stage=stage, contexts=[context] * len(kernels))
+        for a, b in ((0, 1), (2, 3), (4, 5)):
+            np.testing.assert_allclose(out[b], -out[a], atol=2e-13, rtol=2e-13)
+    if not mesh:
+        return
+    # Use the same signed kernel in the optimized global reciprocal reduction.
+    plan.evaluate_into(positions, sources, out, work, e, stage=ew.Stage.reciprocal_space)
+    target = ew.PreparedPlan(cell, [ew.MultipoleKernel(.8, 1)], 3., 3., e, **options)
+    tw = target.make_workspace(e)
+    targets = np.array([[.2, .4, -.1], [-.3, .5, .6]])
+    target.assign_source_spectrum(positions, targets, tw, e)
+    reduction = ew.PreparedReciprocalStrain(cell, field, 3., e, **options)
+    result = np.empty((3, 3))
+    reduction.evaluate_into(plan, work, target, tw, result, reduction.make_workspace(e), e)
+    np.testing.assert_allclose(result, np.einsum('nc,ncab->ab', targets, out[3]), atol=2e-13)
+
+
+def test_invalid_runtime_result_convention():
+    with pytest.raises((ValueError, RuntimeError), match="order"):
+        ew.MultipoleKernel(.8, 1, 0, result_convention="electric_field")
+    with pytest.raises(ValueError, match="result convention"):
+        ew.MultipoleKernel(.8, 1, 1, result_convention="unknown")

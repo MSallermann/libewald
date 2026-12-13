@@ -129,3 +129,106 @@ TEST_CASE("Potential boundary derivatives include target motion", "[multipole][p
         }
     }
 }
+
+namespace
+{
+template <class Value>
+void check_scaled(const Value& actual, const Value& expected, double scale)
+{
+    if constexpr (requires {
+                      actual.real;
+                      actual.imaginary;
+                  })
+    {
+        check_scaled(actual.real, expected.real, scale);
+        check_scaled(actual.imaginary, expected.imaginary, scale);
+    }
+    else
+        for (std::size_t c = 0; c < Value::size; ++c)
+            REQUIRE(actual.data()[c] == Catch::Approx(scale * expected.data()[c]).margin(1e-12));
+}
+
+template <class Kernel>
+void check_runtime_conventions()
+{
+    using namespace libewald;
+    const Kernel                     physical(.7);
+    typename Kernel::coordinate_type r;
+    r(0) = .7;
+    r(1) = -.4;
+    r(2) = .6;
+    typename Kernel::source_type source;
+    for (std::size_t c = 0; c < source.size; ++c) source.data()[c] = .2 + .03 * c;
+    typename Kernel::zero_mode_context_type context;
+    context.volume                = 7.;
+    context.external_permittivity = 1.;
+    context.total_dipole(0)       = .4;
+    context.total_dipole(1)       = -.2;
+    for (const auto source_convention :
+         {MultipoleKernelConvention::physical_potential, MultipoleKernelConvention::raw_derivative})
+        for (const auto result_convention : {MultipoleResultConvention::potential_derivative,
+                                             MultipoleResultConvention::electric_field})
+        {
+            const Kernel kernel(.7, {source_convention, result_convention});
+            const double scale =
+                (source_convention == MultipoleKernelConvention::raw_derivative &&
+                         Kernel::multipole_order % 2
+                     ? -1.
+                     : 1.) *
+                (result_convention == MultipoleResultConvention::electric_field ? -1. : 1.);
+            check_scaled(kernel.real_space(r), physical.real_space(r), scale);
+            check_scaled(kernel.reciprocal_space(r), physical.reciprocal_space(r), scale);
+            check_scaled(kernel.self(), physical.self(), scale);
+            check_scaled(kernel.zero_mode(context, r), physical.zero_mode(context, r), scale);
+            const auto derivative           = kernel.template spatial_derivative<1>();
+            const auto reference_derivative = physical.template spatial_derivative<1>();
+            REQUIRE(derivative.options().result_convention == result_convention);
+            REQUIRE(derivative.options().source_convention == source_convention);
+            check_scaled(derivative.real_space(r), reference_derivative.real_space(r), scale);
+            check_scaled(
+                derivative.reciprocal_space(r), reference_derivative.reciprocal_space(r), scale);
+            check_scaled(derivative.self(), reference_derivative.self(), scale);
+            const SpatialDerivativeBundle<Kernel, 2> bundle(kernel), reference(physical);
+            check_scaled(bundle.contract(bundle.real_space(r), source),
+                         reference.contract(reference.real_space(r), source),
+                         scale);
+            check_scaled(bundle.zero_mode(context, r), reference.zero_mode(context, r), scale);
+            for (std::size_t a = 0; a < 3; ++a)
+                for (std::size_t b = 0; b < 3; ++b)
+                {
+                    check_scaled(kernel.real_space_strain(r, a, b),
+                                 physical.real_space_strain(r, a, b),
+                                 scale);
+                    check_scaled(kernel.reciprocal_space_strain(r, a, b),
+                                 physical.reciprocal_space_strain(r, a, b),
+                                 scale);
+                    check_scaled(kernel.zero_mode_strain(context, r, a, b),
+                                 physical.zero_mode_strain(context, r, a, b),
+                                 scale);
+                }
+            if constexpr (requires { kernel.prepare_reciprocal_strain(r); })
+            {
+                const auto prepared = kernel.prepare_reciprocal_strain(r);
+                const auto expected = physical.prepare_reciprocal_strain(r);
+                check_scaled(prepared.value.field, expected.value.field, scale);
+                for (std::size_t a = 0; a < 3; ++a)
+                    check_scaled(prepared.field_gradient[a], expected.field_gradient[a], scale);
+            }
+        }
+}
+}  // namespace
+
+TEST_CASE("Runtime multipole conventions propagate to every evaluation path",
+          "[multipole][convention]")
+{
+    using namespace libewald;
+    check_runtime_conventions<CartesianMultipoleKernel<0, 1>>();
+    check_runtime_conventions<CartesianMultipoleKernel<1, 1>>();
+    check_runtime_conventions<CartesianMultipoleKernel<2, 1>>();
+    check_runtime_conventions<SymmetricMultipoleKernel<0, 1>>();
+    check_runtime_conventions<SymmetricMultipoleKernel<1, 1>>();
+    check_runtime_conventions<SymmetricMultipoleKernel<2, 1>>();
+    check_runtime_conventions<TesseralMultipoleKernel<0, 1>>();
+    check_runtime_conventions<TesseralMultipoleKernel<1, 1>>();
+    check_runtime_conventions<TesseralMultipoleKernel<2, 1>>();
+}

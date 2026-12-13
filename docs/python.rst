@@ -99,7 +99,19 @@ converting between them removes trace information.
 All factories accept ``dtype=np.float32`` or ``np.float64`` and
 ``backend="openmp"`` or ``"cuda"``. Context precision must match the kernel.
 Multipoles accept ``convention="physical_potential"`` (default) or
-``"raw_derivative"``. Every factory accepts ``strain=True`` to append two
+``"raw_derivative"`` for the source sign. Independently, set
+``result_convention="electric_field"`` to return E at derivative order 1,
+its gradient at order 2, and so on. Order 0 is rejected with this option.
+The default ``result_convention="potential_derivative"`` returns derivatives
+of phi. Both conventions are runtime options and are inherited by derivative
+bundles; no Python sign-conversion loop is needed. For example:
+
+.. code-block:: python
+
+   field = libewald.MultipoleKernel(
+       0.8, 2, 1, representation="symmetric", result_convention="electric_field")
+
+Every factory accepts ``strain=True`` to append two
 cell-deformation axes to its result; see :doc:`strain`. Include the ordinary
 kernel and its strain variant in one list to share Fourier work.
 

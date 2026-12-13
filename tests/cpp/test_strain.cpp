@@ -687,8 +687,8 @@ TEST_CASE("Separable Fourier factors preserve complex multipole fields and strai
     check_separable_reciprocal(SymmetricMultipoleKernel<3, 4>(0.7));
     check_separable_reciprocal(SymmetricMultipoleKernel<4, 5>(0.7));
     check_separable_reciprocal(TesseralMultipoleKernel<4, 4>(0.7));
-    check_separable_reciprocal(
-        TesseralMultipoleKernel<3, 3, MultipoleKernelConvention::raw_derivative>(0.7));
+    check_separable_reciprocal(TesseralMultipoleKernel<3, 3>(
+        0.7, {.source_convention = MultipoleKernelConvention::raw_derivative}));
     check_separable_reciprocal(SpatialDerivativeBundle<SymmetricMultipoleKernel<4, 1>, 4>(
         SymmetricMultipoleKernel<4, 1>(0.7)));
     check_separable_reciprocal(SpatialDerivativeBundle<TesseralMultipoleKernel<2, 1>, 4>(

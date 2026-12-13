@@ -31,15 +31,15 @@ namespace libewald
  *
  * DerivativeOrder counts derivatives of the scalar potential: order zero
  * returns Tensor<Real>, order one returns its gradient, and order two its
- * Hessian. The electric field is the negative of the order-one result.
+ * Hessian. By default order one is grad(phi); select the runtime electric_field result
+ * convention to return E directly and its derivatives at higher orders.
  * For D > 0 the result stores (D+1)(D+2)/2 symmetric Cartesian components.
  * The physical_potential convention includes the source sign (-1)^M;
  * raw_derivative omits it. Source normalization is supplied by the caller.
  */
-template <std::size_t               MultipoleOrder,
-          std::size_t               DerivativeOrder = 0,
-          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_potential,
-          std::floating_point       Real            = double>
+template <std::size_t         MultipoleOrder,
+          std::size_t         DerivativeOrder = 0,
+          std::floating_point Real            = double>
 class TesseralMultipoleKernel
 {
     static constexpr std::size_t field_rank    = DerivativeOrder;
@@ -67,13 +67,28 @@ class TesseralMultipoleKernel
 
     /** @brief Kernel type for an additional spatial derivative order. */
     template <std::size_t AdditionalOrder>
-    using spatial_derivative_kernel = TesseralMultipoleKernel<MultipoleOrder,
-                                                              DerivativeOrder + AdditionalOrder,
-                                                              Convention,
-                                                              Real>;
+    using spatial_derivative_kernel =
+        TesseralMultipoleKernel<MultipoleOrder, DerivativeOrder + AdditionalOrder, Real>;
 
-    LIBEWALD_HOST_DEVICE explicit TesseralMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
+    /** @brief Construct a multipole kernel with runtime sign conventions.
+     * @param alpha Positive Gaussian splitting parameter in inverse-length units.
+     * @param options Source and result conventions, inherited by derivatives.
+     * @pre electric_field results require DerivativeOrder >= 1.
+     * The sign is included in operator construction, with no output conversion pass.
+     */
+    LIBEWALD_HOST_DEVICE explicit TesseralMultipoleKernel(Real             alpha,
+                                                          MultipoleOptions options = {}) noexcept
+        : alpha_(alpha),
+          options_(options),
+          prefactor_((options.source_convention == MultipoleKernelConvention::raw_derivative
+                          ? Real{1}
+                          : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1})) *
+                     (options.result_convention == MultipoleResultConvention::electric_field
+                          ? -Real{1}
+                          : Real{1}))
     {
+        assert(DerivativeOrder > 0 ||
+               options.result_convention != MultipoleResultConvention::electric_field);
         assert(alpha > 0);
     }
 
@@ -82,10 +97,16 @@ class TesseralMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE spatial_derivative_kernel<AdditionalOrder>
                                        spatial_derivative() const noexcept
     {
-        return spatial_derivative_kernel<AdditionalOrder>(alpha_);
+        return spatial_derivative_kernel<AdditionalOrder>(alpha_, options_);
     }
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    /// Runtime conventions inherited by every additional derivative.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE MultipoleOptions options() const noexcept
+    {
+        return options_;
+    }
 
     /// @brief Exact-type opt-in for separable prepared Fourier operators.
     using reciprocal_preparation_kernel = TesseralMultipoleKernel;
@@ -99,8 +120,8 @@ class TesseralMultipoleKernel
     /// @brief Prepare factors and their k-gradients for the global strain reduction.
     [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
     {
-        return multipole::detail::
-            prepare_reciprocal_multipole<MultipoleOrder, field_rank, true, Convention>(k, alpha_);
+        return multipole::detail::prepare_reciprocal_multipole<MultipoleOrder, field_rank, true>(
+            k, alpha_, prefactor_);
     }
 
     /// @brief Exact-type opt-in for the standard packed matrix bilinear contraction.
@@ -138,18 +159,14 @@ class TesseralMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_prepared(
         const multipole::detail::ShortRangePreparation<MaximumRank, Real>& prepared) const noexcept
     {
-        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
-                                  ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real sign = prefactor_;
         return multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(prepared, sign);
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& displacement) const noexcept
     {
-        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
-                                  ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real sign = prefactor_;
         return multipole::tesseral_short_range_operator<field_rank, MultipoleOrder>(
             alpha_, displacement, sign);
     }
@@ -157,9 +174,7 @@ class TesseralMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type real_space_strain(
         const coordinate_type& displacement, std::size_t row, std::size_t column) const noexcept
     {
-        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
-                                  ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real sign = prefactor_;
         return multipole::tesseral_short_range_strain_operator<field_rank, MultipoleOrder>(
             alpha_, displacement, row, column, sign);
     }
@@ -175,9 +190,7 @@ class TesseralMultipoleKernel
                                       std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
                                       wavevector_squared;
         constexpr std::size_t phase = operator_rank % 4;
-        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real            source_sign     = prefactor_;
         constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
         const Real            prefactor       = source_sign * derivative_sign * magnitude;
         if constexpr (operator_rank % 2 == 0)
@@ -203,9 +216,7 @@ class TesseralMultipoleKernel
                                       std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
                                       wavevector_squared;
         constexpr std::size_t phase = operator_rank % 4;
-        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real            source_sign     = prefactor_;
         constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
         const Real            coefficient     = source_sign * derivative_sign * magnitude;
         const Real            radial_log_derivative =
@@ -227,9 +238,7 @@ class TesseralMultipoleKernel
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE self_operator_type self() const noexcept
     {
-        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
-                                  ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real sign = prefactor_;
         return multipole::tesseral_from_packed_operator<field_rank, MultipoleOrder, Real>(
             multipole::packed_self_operator<field_rank, MultipoleOrder>(alpha_, sign));
     }
@@ -265,10 +274,7 @@ class TesseralMultipoleKernel
         {
             assert(context.volume > Real{0});
             assert(context.external_permittivity >= Real{1});
-            constexpr Real sign =
-                Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
-                    ? -Real{1}
-                    : Real{1};
+            const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
             const Real prefactor =
                 sign * Real{4} * std::numbers::pi_v<Real> /
                 ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
@@ -304,10 +310,7 @@ class TesseralMultipoleKernel
             const auto value = zero_mode(context, position);
             if constexpr (DerivativeOrder == 0)
             {
-                constexpr Real sign =
-                    Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
-                        ? -Real{1}
-                        : Real{1};
+                const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
                 const Real prefactor =
                     sign * Real{4} * std::numbers::pi_v<Real> /
                     ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
@@ -348,7 +351,9 @@ class TesseralMultipoleKernel
     }
 
    private:
-    Real alpha_;
+    Real             alpha_;
+    MultipoleOptions options_;
+    Real             prefactor_;
 };
 
 static_assert(EwaldKernel<TesseralMultipoleKernel<0>>);

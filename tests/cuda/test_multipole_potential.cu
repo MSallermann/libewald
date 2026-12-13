@@ -19,6 +19,12 @@ void check_cuda(cudaError_t status)
     }
 }
 
+template <class Value>
+LIBEWALD_HOST_DEVICE double first_component(const Value& value)
+{
+    return value.data()[0];
+}
+
 // Exercise scalar contractions, derivative factories, packed bundles, and
 // position-dependent boundary terms in device code, independently of the ABI.
 template <class Kernel>
@@ -34,32 +40,36 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
     typename Kernel::source_type source;
     for (std::size_t c = 0; c < source.size; ++c) source.data()[c] = 0.2 + 0.03 * c;
     libewald::Tensor<double, 25> result;
-    result(0) = libewald::detail::contract_with_kernel(kernel, kernel.real_space(r), source)();
+    result(0) = first_component(
+        libewald::detail::contract_with_kernel(kernel, kernel.real_space(r), source));
     const auto derivative = kernel.template spatial_derivative<1>();
     const auto gradient =
         libewald::detail::contract_with_kernel(derivative, derivative.real_space(r), source);
     for (std::size_t a = 0; a < 3; ++a) result(1 + a) = gradient.data()[a];
-    result(4)             = libewald::detail::contract_with_kernel(kernel, self, source)();
+    result(4) = first_component(libewald::detail::contract_with_kernel(kernel, self, source));
     const auto reciprocal = kernel.reciprocal_space(r);
     if constexpr (requires {
                       reciprocal.real;
                       reciprocal.imaginary;
                   })
     {
-        result(5) = libewald::detail::contract_with_kernel(kernel, reciprocal.real, source)();
-        result(6) = libewald::detail::contract_with_kernel(kernel, reciprocal.imaginary, source)();
+        result(5) = first_component(
+            libewald::detail::contract_with_kernel(kernel, reciprocal.real, source));
+        result(6) = first_component(
+            libewald::detail::contract_with_kernel(kernel, reciprocal.imaginary, source));
     }
     else
-        result(5) = libewald::detail::contract_with_kernel(kernel, reciprocal, source)();
+        result(5) =
+            first_component(libewald::detail::contract_with_kernel(kernel, reciprocal, source));
     typename Kernel::zero_mode_context_type context;
     context.volume                = 7.;
     context.external_permittivity = 1.;
     context.total_dipole(0)       = 0.4;
     context.total_dipole(1)       = -0.2;
-    result(7)                     = kernel.zero_mode(context, r)();
+    result(7)                     = first_component(kernel.zero_mode(context, r));
     for (std::size_t a = 0; a < 3; ++a)
         for (std::size_t b = 0; b < 3; ++b)
-            result(8 + 3 * a + b) = kernel.zero_mode_strain(context, r, a, b)();
+            result(8 + 3 * a + b) = first_component(kernel.zero_mode_strain(context, r, a, b));
     const auto values   = bundle.contract(bundle.real_space(r), source);
     const auto boundary = bundle.zero_mode(context, r);
     for (std::size_t c = 0; c < 4; ++c)
@@ -81,9 +91,9 @@ __global__ void evaluate_device(Kernel                                       ker
 }
 
 template <class Kernel>
-void compare(double* device)
+void compare(double* device, libewald::MultipoleOptions options = {})
 {
-    const Kernel                                       kernel(0.7);
+    const Kernel                                       kernel(0.7, options);
     const libewald::SpatialDerivativeBundle<Kernel, 1> bundle(kernel);
     const auto                                         self = kernel.self();
     const auto expected = evaluate<Kernel>(kernel, bundle, self);
@@ -111,6 +121,15 @@ void compare_representations(double* device)
     compare<libewald::CartesianMultipoleKernel<Rank>>(device);
     compare<libewald::SymmetricMultipoleKernel<Rank>>(device);
     compare<libewald::TesseralMultipoleKernel<Rank>>(device);
+    for (const auto convention : {libewald::MultipoleKernelConvention::physical_potential,
+                                  libewald::MultipoleKernelConvention::raw_derivative})
+    {
+        const libewald::MultipoleOptions options{
+            convention, libewald::MultipoleResultConvention::electric_field};
+        compare<libewald::CartesianMultipoleKernel<Rank, 1>>(device, options);
+        compare<libewald::SymmetricMultipoleKernel<Rank, 1>>(device, options);
+        compare<libewald::TesseralMultipoleKernel<Rank, 1>>(device, options);
+    }
 }
 }  // namespace
 
@@ -126,5 +145,6 @@ int main()
     compare_representations<3>(device);
     compare_representations<4>(device);
     check_cuda(cudaFree(device));
-    std::puts("CUDA potential kernels, derivatives and boundary terms passed for source ranks 0-4");
+    std::puts(
+        "CUDA potential/field kernels, derivatives and boundary terms passed for source ranks 0-4");
 }

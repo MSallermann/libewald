@@ -370,8 +370,9 @@ def test_custom_compiled_factory():
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("representation", ["scalar", "cartesian", "symmetric", "tesseral"])
-@pytest.mark.parametrize("derivative_order", [0, 1])
-def test_cuda_arrays(dtype, representation, derivative_order):
+@pytest.mark.parametrize("derivative_order,result_convention", [
+    (0, "potential_derivative"), (1, "potential_derivative"), (1, "electric_field")])
+def test_cuda_arrays(dtype, representation, derivative_order, result_convention):
     """Use actual CUDA allocations without requiring CuPy as a test dependency."""
     import ctypes.util
 
@@ -451,7 +452,7 @@ def test_cuda_arrays(dtype, representation, derivative_order):
             return ew.CoulombPotentialKernel(0.8, dtype=dtype, backend=backend, strain=strain)
         return ew.MultipoleKernel(
             0.8, 1, representation=representation, dtype=dtype, backend=backend, strain=strain,
-            derivative_order=derivative_order,
+            derivative_order=derivative_order, result_convention=result_convention,
         )
 
     for grid in (None, (24,) * 3):

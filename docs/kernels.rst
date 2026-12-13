@@ -266,6 +266,34 @@ including any factorial factors, is the caller's responsibility. The default
 ``raw_derivative`` omits it. Include
 ``<libewald/kernels/cartesian_multipole.hpp>``.
 
+Source and result conventions are runtime options; neither adds template
+instantiations. Rank, derivative order, and precision remain template arguments:
+
+.. code-block:: cpp
+
+   using namespace libewald;
+   const MultipoleOptions options{
+       .result_convention = MultipoleResultConvention::electric_field};
+   SymmetricMultipoleKernel<2, 1> field(0.8, options);
+   auto field_gradient = field.spatial_derivative<1>();
+   SpatialDerivativeBundle<SymmetricMultipoleKernel<2, 1>, 2> bundle(field);
+
+Here the source is a quadrupole. ``field`` returns E, ``field_gradient`` returns
+its spatial gradient, and the bundle contains E and its first two derivatives.
+Orders always count derivatives of the potential: selecting ``electric_field``
+requires a base order of at least one and negates every result, including self,
+boundary, and strain terms. It does not change shapes or packing. The sign is
+included during operator construction, without a separate output traversal.
+
+``options.source_convention`` defaults to
+``MultipoleKernelConvention::physical_potential``. Set it to ``raw_derivative``
+to omit the source factor (-1)^L. The result sign is independent: when both raw
+source and electric-field conventions are selected, the result is the negative
+raw derivative and represents a physical field only if the supplied source
+moments include the omitted source factor. Derivatives and bundles inherit both
+options. For single precision, write ``SymmetricMultipoleKernel<2, 1, float>``;
+the former convention template argument has been removed.
+
 .. list-table:: Multipole specializations
    :header-rows: 1
 

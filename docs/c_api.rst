@@ -64,7 +64,11 @@ Preparation and evaluation
    shape to allocate outputs; see :doc:`kernels` for layout details.
    Pass ``EW_KERNEL_DEFAULT`` for the ordinary field, ``EW_KERNEL_STRAIN`` for
    its nine cell responses, or combine with ``EW_KERNEL_RAW_DERIVATIVE`` for
-   unsigned multipole derivatives. These factory flags require the current ABI
+   unsigned multipole derivatives. Add ``EW_KERNEL_ELECTRIC_FIELD`` to negate
+   potential derivatives during evaluation: order one returns E and order two
+   its gradient. This flag requires derivative order >= 1 and is inherited by
+   bundles and strain wrappers. These are runtime choices, with no additional
+   kernel template instantiations. These factory flags require the current ABI
    version.
 3. Pass the ordered kernel array to ``ew_plan_create`` with cutoffs, precision,
    and direct or PME parameters. Prepare a workspace with

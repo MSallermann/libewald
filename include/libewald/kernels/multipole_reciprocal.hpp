@@ -88,12 +88,8 @@ struct SeparableReciprocalStrain
  * This is the same discrete operator; no continuum or assignment approximation
  * is introduced. Tesseral conversion is applied only to the source factors.
  */
-template <std::size_t               SourceRank,
-          std::size_t               FieldRank,
-          bool                      Tesseral,
-          MultipoleKernelConvention Convention,
-          class Real>
-auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha)
+template <std::size_t SourceRank, std::size_t FieldRank, bool Tesseral, class Real>
+auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sign)
 {
     using Source = std::conditional_t<Tesseral,
                                       TesseralSource<SourceRank, Real>,
@@ -106,9 +102,6 @@ auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha)
     for (std::size_t b = 0; b < 3; ++b) k2 += k(b) * k(b);
     assert(k2 > 0);
     constexpr auto phase   = (SourceRank + FieldRank) % 4;
-    constexpr Real sign    = Convention == MultipoleKernelConvention::raw_derivative
-                                 ? Real{1}
-                                 : (SourceRank % 2 == 0 ? Real{1} : -Real{1});
     const Real coefficient = sign * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *
                              std::numbers::pi_v<Real> * std::exp(-k2 / (Real{4} * alpha * alpha)) /
                              k2;

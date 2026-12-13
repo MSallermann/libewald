@@ -187,6 +187,11 @@ specializations and sign conventions.
 
 .. doxygenenum:: libewald::MultipoleKernelConvention
 
+.. doxygenenum:: libewald::MultipoleResultConvention
+
+.. doxygenstruct:: libewald::MultipoleOptions
+   :members:
+
 .. doxygenstruct:: libewald::MultipoleZeroModeContext
    :members:
 

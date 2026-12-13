@@ -21,8 +21,7 @@
 #define OK(x) REQUIRE_C((x) == EW_OK)
 #define CUDA_OK(x) REQUIRE_C((x) == cudaSuccess)
 template <class R>
-using Cartesian = libewald::
-    CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::physical_potential, R>;
+using Cartesian = libewald::CartesianMultipoleKernel<1, 1, R>;
 
 // Exercise derivative construction and zero modes in actual device code.
 // Host-only annotations here can otherwise remain warnings in exported bundles.

@@ -95,7 +95,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_DEFAULT},
+                                       EW_KERNEL_ELECTRIC_FIELD},
         &q[1]));
     OK(ew_cartesian_multipole_create(
         &(ew_multipole_kernel_options){EW_ABI_VERSION,
@@ -105,7 +105,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        2,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_DEFAULT},
+                                       EW_KERNEL_ELECTRIC_FIELD},
         &q[2]));
     OK(ew_coulomb_create(&(ew_coulomb_kernel_options){EW_ABI_VERSION,
                                                       sizeof(ew_coulomb_kernel_options),
@@ -122,7 +122,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_STRAIN},
+                                       EW_KERNEL_STRAIN | EW_KERNEL_ELECTRIC_FIELD},
         &q[4]));
     OK(ew_cartesian_multipole_create(
         &(ew_multipole_kernel_options){EW_ABI_VERSION,
@@ -132,7 +132,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_DEFAULT},
+                                       EW_KERNEL_ELECTRIC_FIELD},
         &m[0]));
     OK(ew_cartesian_multipole_create(
         &(ew_multipole_kernel_options){EW_ABI_VERSION,
@@ -142,7 +142,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        2,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_DEFAULT},
+                                       EW_KERNEL_ELECTRIC_FIELD},
         &m[1]));
     OK(ew_cartesian_multipole_create(
         &(ew_multipole_kernel_options){EW_ABI_VERSION,
@@ -152,7 +152,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
-                                       EW_KERNEL_STRAIN},
+                                       EW_KERNEL_STRAIN | EW_KERNEL_ELECTRIC_FIELD},
         &m[2]));
     const ew_plan_options options = {
         EW_ABI_VERSION, EW_FLOAT64, method, 2., 2.5, {24, 24, 24}, 6, 1};
@@ -220,23 +220,6 @@ static Observables evaluate(Evaluation* e, const double positions[2][3], const d
                    e->executor,
                    EW_OVERWRITE));
     OK(ew_executor_synchronize(e->executor));
-    /* E = -grad(phi), including its spatial and strain derivatives. */
-    for (size_t i = 0; i < 2; ++i)
-        for (size_t a = 0; a < 3; ++a)
-        {
-            e->charge_field[i][a] *= -1;
-            e->dipole_field[i][a] *= -1;
-            for (size_t b = 0; b < 3; ++b)
-            {
-                e->charge_gradient[i][a][b] *= -1;
-                e->dipole_gradient[i][a][b] *= -1;
-                for (size_t c = 0; c < 3; ++c)
-                {
-                    e->charge_strain[i][a][b][c] *= -1;
-                    e->dipole_strain[i][a][b][c] *= -1;
-                }
-            }
-        }
     Observables result = {0};
     for (size_t i = 0; i < 2; ++i)
     {

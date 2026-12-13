@@ -37,11 +37,32 @@ struct MultipoleZeroModeContext
         std::numeric_limits<Real>::infinity();  ///< Relative exterior permittivity.
 };
 
-/** @brief Sign convention used by a multipole interaction operator. */
+/** @brief Runtime source sign convention used by a multipole interaction operator. */
 enum class MultipoleKernelConvention
 {
     physical_potential,  ///< Include the potential source sign (-1)^MultipoleOrder.
     raw_derivative       ///< Represent the unsigned Cartesian derivative tensor.
+};
+
+/** @brief Select potential derivatives or electric-field derivatives at runtime. */
+enum class MultipoleResultConvention
+{
+    potential_derivative,  ///< Return the requested derivative of the potential.
+    electric_field         ///< Negate potential derivatives; requires derivative order >= 1.
+};
+
+/** @brief Runtime conventions shared by all multipole representations.
+ * Source signs account for differentiating with respect to the source position.
+ * The result convention independently supplies E=-grad(phi). Derivative orders
+ * always count potential derivatives, including when electric_field is selected.
+ * Derivative kernels and bundles inherit both options without new template types.
+ */
+struct MultipoleOptions
+{
+    /// Include the physical source sign, or expect it in the supplied moments.
+    MultipoleKernelConvention source_convention = MultipoleKernelConvention::physical_potential;
+    /// Return potential derivatives, or negate them to obtain field derivatives.
+    MultipoleResultConvention result_convention = MultipoleResultConvention::potential_derivative;
 };
 
 namespace detail
@@ -208,7 +229,7 @@ short_range_cartesian_component(Real                                 alpha,
 
 template <std::size_t Rank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
-    Real alpha, const Tensor<Real, 3>& displacement) noexcept
+    Real alpha, const Tensor<Real, 3>& displacement, Real scale = Real{1}) noexcept
 {
     CartesianTensor<Rank, Real> result;
     Real                        radius_squared = Real{0};
@@ -217,8 +238,9 @@ template <std::size_t Rank, std::floating_point Real>
     assert(radius_squared > Real{0});
     const auto radial_derivatives = short_range_radial_derivatives<Rank>(alpha, radius_squared);
     for (std::size_t component = 0; component < result.size; ++component)
-        result.data()[component] = short_range_cartesian_component<Rank>(
-            displacement, radial_derivatives, cartesian_indices<Rank>(component));
+        result.data()[component] =
+            scale * short_range_cartesian_component<Rank>(
+                        displacement, radial_derivatives, cartesian_indices<Rank>(component));
     return result;
 }
 
@@ -268,7 +290,9 @@ template <std::size_t Rank, std::floating_point Real>
 }
 
 template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] CartesianTensor<Rank, Real> long_range_derivative_at_origin(Real alpha) noexcept
+[[nodiscard]] CartesianTensor<Rank, Real> long_range_derivative_at_origin(Real alpha,
+                                                                          Real scale = Real{
+                                                                              1}) noexcept
 {
     CartesianTensor<Rank, Real> result;
     if constexpr (Rank % 2 != 0)
@@ -283,7 +307,7 @@ template <std::size_t Rank, std::floating_point Real>
         alpha_power *= alpha;
     }
     const Real sign        = pair_count % 2 == 0 ? Real{1} : -Real{1};
-    const Real coefficient = sign * std::ldexp(Real{2}, static_cast<int>(pair_count)) *
+    const Real coefficient = scale * sign * std::ldexp(Real{2}, static_cast<int>(pair_count)) *
                              alpha_power * std::numbers::inv_sqrtpi_v<Real> /
                              static_cast<Real>(Rank + 1);
 
@@ -320,9 +344,8 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
  * @tparam Real Floating-point scalar used for coordinates, sources, and results.
  * @tparam MultipoleOrder Rank of each source multipole.
  * @tparam DerivativeOrder Number of spatial derivatives applied to the potential.
- * @tparam Convention Sign convention for the source multipole coupling.
  *
- * The order-zero result is the scalar potential. Order D returns its D-th
+ * By default the order-zero result is the scalar potential. Order D returns its D-th
  * Cartesian derivative; in particular, the electric field is minus the
  * order-one result. With source rank L the unsplit interaction is
  *
@@ -332,7 +355,9 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
  *     \partial_{b_1}\cdots\partial_{b_L}\frac{1}{r},
  * @f]
  *
- * where C_L = (-1)^L for physical_potential and C_L = 1 for raw_derivative.
+ * where C_L = (-1)^L for the physical_potential source convention and C_L = 1
+ * for raw_derivative. The runtime electric_field result convention negates this
+ * operator and requires D >= 1, returning E at D=1 and grad(E) at D=2.
  * Empty index lists mean no differentiation. Leading axes belong to the
  * result; trailing axes contract with the supplied source moment. Moment
  * normalization factors, such as factorials, belong in the supplied moments.
@@ -343,10 +368,9 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
  * use ``SplitComplexOperator`` while even ranks retain the cheaper real-tensor
  * representation.
  */
-template <std::size_t               MultipoleOrder,
-          std::size_t               DerivativeOrder = 0,
-          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_potential,
-          std::floating_point       Real            = double>
+template <std::size_t         MultipoleOrder,
+          std::size_t         DerivativeOrder = 0,
+          std::floating_point Real            = double>
 class CartesianMultipoleKernel
 {
     static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder;
@@ -386,17 +410,30 @@ class CartesianMultipoleKernel
      * derivatives from one reciprocal-space transform.
      */
     template <std::size_t AdditionalOrder>
-    using spatial_derivative_kernel = CartesianMultipoleKernel<MultipoleOrder,
-                                                               DerivativeOrder + AdditionalOrder,
-                                                               Convention,
-                                                               Real>;
+    using spatial_derivative_kernel =
+        CartesianMultipoleKernel<MultipoleOrder, DerivativeOrder + AdditionalOrder, Real>;
 
     /**
      * @brief Construct a Cartesian multipole kernel.
      * @param alpha Positive Gaussian splitting parameter in inverse-length units.
+     * @param options Runtime source and result signs, inherited by derivatives.
+     * @pre electric_field results require DerivativeOrder >= 1.
+     * The prefactor is resolved once here and included in operator construction;
+     * no separate pass over particle results is required.
      */
-    LIBEWALD_HOST_DEVICE explicit CartesianMultipoleKernel(Real alpha) noexcept : alpha_(alpha)
+    LIBEWALD_HOST_DEVICE explicit CartesianMultipoleKernel(Real             alpha,
+                                                           MultipoleOptions options = {}) noexcept
+        : alpha_(alpha),
+          options_(options),
+          prefactor_((options.source_convention == MultipoleKernelConvention::raw_derivative
+                          ? Real{1}
+                          : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1})) *
+                     (options.result_convention == MultipoleResultConvention::electric_field
+                          ? -Real{1}
+                          : Real{1}))
     {
+        assert(DerivativeOrder > 0 ||
+               options.result_convention != MultipoleResultConvention::electric_field);
         assert(alpha > Real{0});
     }
 
@@ -405,11 +442,17 @@ class CartesianMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE spatial_derivative_kernel<AdditionalOrder>
                                        spatial_derivative() const noexcept
     {
-        return spatial_derivative_kernel<AdditionalOrder>(alpha_);
+        return spatial_derivative_kernel<AdditionalOrder>(alpha_, options_);
     }
 
     /// @brief Return the Gaussian splitting parameter.
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    /// Runtime conventions inherited by every additional derivative.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE MultipoleOptions options() const noexcept
+    {
+        return options_;
+    }
 
     /**
      * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
@@ -419,13 +462,8 @@ class CartesianMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& displacement) const noexcept
     {
-        auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
-        constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
-                                  ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
-        for (std::size_t component = 0; component < result.size; ++component)
-            result.data()[component] *= sign;
-        return result;
+        return detail::short_range_cartesian_derivative<operator_rank>(
+            alpha_, displacement, prefactor_);
     }
 
     /**
@@ -440,9 +478,7 @@ class CartesianMultipoleKernel
         assert(row < 3 && column < 3);
         const auto gradient =
             detail::short_range_cartesian_derivative<operator_rank + 1>(alpha_, displacement);
-        constexpr Real           sign = Convention == MultipoleKernelConvention::raw_derivative
-                                            ? Real{1}
-                                            : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real               sign = prefactor_;
         real_space_operator_type result;
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] =
@@ -469,9 +505,7 @@ class CartesianMultipoleKernel
                                       std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
                                       wavevector_squared;
         constexpr std::size_t phase = operator_rank % 4;
-        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real            source_sign = prefactor_;
         if constexpr (operator_rank % 2 == 0)
         {
             reciprocal_space_operator_type result;
@@ -517,9 +551,7 @@ class CartesianMultipoleKernel
                                       std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
                                       wavevector_squared;
         constexpr std::size_t phase = operator_rank % 4;
-        constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
-                                                ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+        const Real            source_sign     = prefactor_;
         constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
         const Real            coefficient     = source_sign * derivative_sign * magnitude;
         const Real            radial_log_derivative =
@@ -611,13 +643,7 @@ class CartesianMultipoleKernel
      */
     [[nodiscard]] self_operator_type self() const noexcept
     {
-        auto           result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
-        constexpr Real sign   = Convention == MultipoleKernelConvention::raw_derivative
-                                    ? Real{1}
-                                    : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
-        for (std::size_t component = 0; component < result.size; ++component)
-            result.data()[component] *= sign;
-        return result;
+        return detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_);
     }
 
     /// @brief Self operator is cell-independent at fixed Cartesian sources and alpha.
@@ -650,10 +676,7 @@ class CartesianMultipoleKernel
         {
             assert(context.volume > Real{0});
             assert(context.external_permittivity >= Real{1});
-            constexpr Real sign =
-                Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
-                    ? -Real{1}
-                    : Real{1};
+            const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
             const Real prefactor =
                 sign * Real{4} * std::numbers::pi_v<Real> /
                 ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
@@ -689,10 +712,7 @@ class CartesianMultipoleKernel
             const auto value = zero_mode(context, position);
             if constexpr (DerivativeOrder == 0)
             {
-                constexpr Real sign =
-                    Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
-                        ? -Real{1}
-                        : Real{1};
+                const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
                 const Real prefactor =
                     sign * Real{4} * std::numbers::pi_v<Real> /
                     ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
@@ -713,13 +733,14 @@ class CartesianMultipoleKernel
     }
 
    private:
-    Real alpha_;
+    Real             alpha_;
+    MultipoleOptions options_;
+    Real             prefactor_;
 };
 
 static_assert(EwaldKernel<CartesianMultipoleKernel<0>>);
 static_assert(EwaldKernel<CartesianMultipoleKernel<0, 1>>);
 static_assert(EwaldKernel<CartesianMultipoleKernel<1>>);
-static_assert(
-    EwaldKernel<CartesianMultipoleKernel<2, 1, MultipoleKernelConvention::raw_derivative>>);
+static_assert(EwaldKernel<CartesianMultipoleKernel<2, 1>>);
 
 }  // namespace libewald

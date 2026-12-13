@@ -11,11 +11,7 @@ int main()
     try
     {
         using Real   = float;
-        using Kernel = libewald::CartesianMultipoleKernel<
-            1,
-            1,
-            libewald::MultipoleKernelConvention::physical_potential,
-            Real>;
+        using Kernel = libewald::CartesianMultipoleKernel<1, 1, Real>;
         libewald::Tensor<Real, 3, 3> lattice;
         for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{4};
         libewald::CudaHostBuffer<Real>     host_positions(6), host_dipoles(6), host_field(6);

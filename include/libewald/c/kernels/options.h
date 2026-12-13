@@ -21,7 +21,8 @@ extern "C"
     {
         EW_KERNEL_DEFAULT        = 0,
         EW_KERNEL_STRAIN         = 1,  ///< Append cell-deformation responses.
-        EW_KERNEL_RAW_DERIVATIVE = 2   ///< Multipoles only: unsigned Cartesian derivatives.
+        EW_KERNEL_RAW_DERIVATIVE = 2,  ///< Multipoles only: omit the source sign (-1)^L.
+        EW_KERNEL_ELECTRIC_FIELD = 4   ///< Multipoles only: negate derivatives; order must be >= 1.
     } ew_kernel_flags;
 
 #ifdef __cplusplus
