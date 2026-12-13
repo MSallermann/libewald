@@ -56,7 +56,10 @@ struct SeparableReciprocalStrain
                 dpi(b) += source_gradient[b].data()[s] * si.data()[s];
             }
         }
-        // q = sum_c conj(T_c) field_c. Target multiplicities arrive in T.
+        // q = sum_c conj(T_c) field_c. Any dual-basis factors needed to turn
+        // stored target coefficients into a full Cartesian contraction belong
+        // to the prepared field factors; caller-supplied weights are applied
+        // to T by the reciprocal reduction.
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             qr += tr.data()[c] * value.field.real.data()[c] +
@@ -84,18 +87,37 @@ struct SeparableReciprocalStrain
     }
 };
 
-/** @brief Factor the existing packed Cartesian/tesseral operator, including phase.
- * This is the same discrete operator; no continuum or assignment approximation
- * is introduced. Tesseral conversion is applied only to the source factors.
+/**
+ * @brief Factor a reciprocal operator with independently selected source and target axes.
+ *
+ * This is the same discrete operator; no continuum or assignment approximation is introduced.
+ * The source transformation is applied to source factors. When ``TargetTesseral`` is true,
+ * the packed Cartesian field rows are projected onto the dual tesseral target rows, including
+ * the Cartesian permutation multiplicity required by the full tensor contraction.
+ *
+ * @tparam SourceRank Physical rank represented by the source coefficients.
+ * @tparam FieldRank Physical derivative rank represented by the target coefficients.
+ * @tparam Tesseral Whether the source axis uses ``TesseralSource``.
+ * @tparam TargetTesseral Whether the target axis uses ``TesseralSource`` instead of packed
+ * symmetric Cartesian storage.
+ * @param k Nonzero reciprocal wavevector.
+ * @param alpha Ewald splitting parameter.
+ * @param sign Kernel convention prefactor, supplied by the owning kernel.
  */
-template <std::size_t SourceRank, std::size_t FieldRank, bool Tesseral, class Real>
-auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sign)
+template <std::size_t SourceRank,
+          std::size_t FieldRank,
+          bool        Tesseral,
+          bool        TargetTesseral,
+          class Real>
+auto prepare_reciprocal_multipole_target(const Tensor<Real, 3>& k, Real alpha, Real sign)
 {
     using Source = std::conditional_t<Tesseral,
                                       TesseralSource<SourceRank, Real>,
                                       SymmetricSource<SourceRank, Real>>;
-    using Result =
+    using PackedResult =
         std::conditional_t<FieldRank == 0, Tensor<Real>, SymmetricCartesianTensor<FieldRank, Real>>;
+    using Result =
+        std::conditional_t<TargetTesseral, TesseralSource<FieldRank, Real>, PackedResult>;
     SeparableReciprocalStrain<Source, Result> result{};
     result.k = k;
     Real k2{};
@@ -105,17 +127,42 @@ auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sig
     const Real coefficient = sign * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *
                              std::numbers::pi_v<Real> * std::exp(-k2 / (Real{4} * alpha * alpha)) /
                              k2;
-    result.radial_log_derivative = -Real{1} / (Real{2} * alpha * alpha) - Real{2} / k2;
-    for (std::size_t c = 0; c < Result::size; ++c)
+    result.radial_log_derivative       = -Real{1} / (Real{2} * alpha * alpha) - Real{2} / k2;
+    constexpr std::size_t packed_count = symmetric_component_count<FieldRank>;
+    constexpr std::size_t target_count = Result::size;
+    for (std::size_t c = 0; c < packed_count; ++c)
     {
         const auto monomial = reciprocal_monomial<FieldRank>(k, c);
         auto&      field = phase % 2 == 0 ? result.value.field.real : result.value.field.imaginary;
-        field.data()[c]  = coefficient * monomial[0];
-        for (std::size_t b = 0; b < 3; ++b)
+        if constexpr (TargetTesseral)
         {
-            auto& gradient =
-                phase % 2 == 0 ? result.field_gradient[b].real : result.field_gradient[b].imaginary;
-            gradient.data()[c] = coefficient * monomial[1 + b];
+            constexpr auto basis          = tesseral_basis_coefficients<FieldRank, Real>();
+            constexpr auto multiplicities = packed_source_multiplicities<FieldRank, Real>();
+            // A tesseral target coefficient expands as B[I,t] in the full Cartesian
+            // tensor.  The packed field stores only one representative I, so the
+            // full contraction supplies its permutation multiplicity here.  This is
+            // the target-side dual of the source-column transformation used above.
+            for (std::size_t t = 0; t < target_count; ++t)
+                field.data()[t] +=
+                    coefficient * monomial[0] * multiplicities[c] * basis[c * target_count + t];
+            for (std::size_t b = 0; b < 3; ++b)
+            {
+                const Real value           = coefficient * monomial[1 + b] * multiplicities[c];
+                auto&      target_gradient = phase % 2 == 0 ? result.field_gradient[b].real
+                                                            : result.field_gradient[b].imaginary;
+                for (std::size_t t = 0; t < target_count; ++t)
+                    target_gradient.data()[t] += value * basis[c * target_count + t];
+            }
+        }
+        else
+        {
+            field.data()[c] = coefficient * monomial[0];
+            for (std::size_t b = 0; b < 3; ++b)
+            {
+                auto& gradient     = phase % 2 == 0 ? result.field_gradient[b].real
+                                                    : result.field_gradient[b].imaginary;
+                gradient.data()[c] = coefficient * monomial[1 + b];
+            }
         }
     }
     for (std::size_t s = 0; s < SymmetricSource<SourceRank, Real>::size; ++s)
@@ -141,5 +188,12 @@ auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sig
         }
     }
     return result;
+}
+
+template <std::size_t SourceRank, std::size_t FieldRank, bool Tesseral, class Real>
+auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sign)
+{
+    return prepare_reciprocal_multipole_target<SourceRank, FieldRank, Tesseral, false>(
+        k, alpha, sign);
 }
 }  // namespace libewald::multipole::detail

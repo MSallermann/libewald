@@ -11,6 +11,7 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/ewald/reciprocal_strain_traits.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <libewald/kernels/multipole_reciprocal.hpp>
@@ -396,14 +397,81 @@ class TesseralMultipoleKernel
         return real_space_operator_type::extents;
     }
 
+   protected:
+    /// @brief Convention factor shared by specialized reciprocal operators.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real kernel_prefactor() const noexcept { return prefactor_; }
+
    private:
     Real             alpha_;
     MultipoleOptions options_;
     Real             prefactor_;
 };
 
+/**
+ * @brief Tesseral source and tesseral target representation for reciprocal strain reductions.
+ *
+ * ``TesseralMultipoleKernel`` deliberately keeps its ordinary field result in packed
+ * symmetric Cartesian form: that is the useful representation for fields and spatial
+ * derivatives.  A reciprocal virial may instead contract the same Fourier operator with a
+ * target multipole stored in the tesseral basis.  This wrapper keeps the ordinary kernel API
+ * unchanged and changes only the prepared bilinear strain operator.  Its target axis is
+ * ``TesseralSource<TargetRank>`` and its source axis is ``TesseralSource<SourceRank>``.
+ *
+ * The target-side transformation includes Cartesian permutation multiplicities exactly once.
+ * Consequently the weights passed to ``PreparedReciprocalStrain`` are weights for the
+ * tesseral target coefficients themselves; packed Cartesian multiplicities must not be
+ * supplied again.
+ */
+template <std::size_t SourceRank, std::size_t TargetRank, std::floating_point Real = double>
+class TesseralReciprocalStrainKernel : public TesseralMultipoleKernel<SourceRank, TargetRank, Real>
+{
+    using Base = TesseralMultipoleKernel<SourceRank, TargetRank, Real>;
+
+   public:
+    using Base::Base;
+    using Base::prepare_reciprocal_space;
+
+    using scalar_type                    = typename Base::scalar_type;
+    using coordinate_type                = typename Base::coordinate_type;
+    using source_type                    = typename Base::source_type;
+    using result_type                    = typename Base::result_type;
+    using real_space_operator_type       = typename Base::real_space_operator_type;
+    using reciprocal_space_operator_type = typename Base::reciprocal_space_operator_type;
+    using self_operator_type             = typename Base::self_operator_type;
+    using zero_mode_context_type         = typename Base::zero_mode_context_type;
+    using reciprocal_preparation_kernel  = TesseralReciprocalStrainKernel;
+    using reciprocal_bilinear_kernel     = TesseralReciprocalStrainKernel;
+
+    template <std::size_t AdditionalOrder>
+    using spatial_derivative_kernel =
+        TesseralReciprocalStrainKernel<SourceRank, TargetRank + AdditionalOrder, Real>;
+
+    template <std::size_t AdditionalOrder>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE spatial_derivative_kernel<AdditionalOrder>
+                                       spatial_derivative() const noexcept
+    {
+        return spatial_derivative_kernel<AdditionalOrder>(this->alpha(), this->options());
+    }
+
+    [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
+    {
+        return multipole::detail::
+            prepare_reciprocal_multipole_target<SourceRank, TargetRank, true, true>(
+                k, this->alpha(), this->kernel_prefactor());
+    }
+};
+
+template <std::size_t SourceRank, std::size_t TargetRank, std::floating_point Real>
+struct ReciprocalStrainTraits<TesseralReciprocalStrainKernel<SourceRank, TargetRank, Real>>
+{
+    using source_type  = multipole::TesseralSource<SourceRank, Real>;
+    using target_type  = multipole::TesseralSource<TargetRank, Real>;
+    using weights_type = target_type;
+};
+
 static_assert(EwaldKernel<TesseralMultipoleKernel<0>>);
 static_assert(EwaldKernel<TesseralMultipoleKernel<1>>);
 static_assert(EwaldKernel<TesseralMultipoleKernel<2>>);
 static_assert(EwaldKernel<TesseralMultipoleKernel<4>>);
+static_assert(EwaldKernel<TesseralReciprocalStrainKernel<1, 1>>);
 }  // namespace libewald

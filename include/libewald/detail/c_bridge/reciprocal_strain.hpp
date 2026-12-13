@@ -12,24 +12,25 @@ namespace libewald::detail::c_api
 template <StrainKernel K, class E>
 struct ReciprocalStrainExport
 {
-    using R    = kernel_scalar_t<K>;
-    using I    = DynamicBSplineInterpolation<R>;
-    using Core = PreparedReciprocalStrain<K, E, I>;
+    using R      = kernel_scalar_t<K>;
+    using I      = DynamicBSplineInterpolation<R>;
+    using Traits = ReciprocalStrainTraits<K>;
+    using Core   = PreparedReciprocalStrain<K, E, I>;
     Core        core;
     std::size_t order;
 
-    static typename K::result_type weights(const ew_tensor_view* v)
+    static typename Traits::weights_type weights(const ew_tensor_view* v)
     {
-        typename K::result_type result{};
+        typename Traits::weights_type result{};
         for (std::size_t i = 0; i < result.size; ++i) result.data()[i] = R(1);
         if (!v) return result;
         if (v->scalar_type != precision<R> || v->memory_space != EW_HOST_MEMORY ||
-            v->rank != K::result_type::rank || !v->data ||
+            v->rank != Traits::weights_type::rank || !v->data ||
             (v->rank && (!v->shape || !v->strides)) ||
             reinterpret_cast<std::uintptr_t>(v->data) % alignof(R))
-            throw std::invalid_argument("Weights require a host tensor matching the kernel result");
+            throw std::invalid_argument("Weights require a host tensor matching the target");
         for (std::size_t d = 0; d < v->rank; ++d)
-            if (v->shape[d] != K::result_type::extents[d] ||
+            if (v->shape[d] != Traits::weights_type::extents[d] ||
                 v->strides[d] % static_cast<std::ptrdiff_t>(sizeof(R)))
                 throw std::invalid_argument("Weight shape or stride mismatch");
         for (std::size_t i = 0; i < result.size; ++i)

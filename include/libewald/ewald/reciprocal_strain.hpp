@@ -7,6 +7,7 @@
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
 #include <libewald/ewald/mesh/spectrum.hpp>
+#include <libewald/ewald/reciprocal_strain_traits.hpp>
 #include <libewald/ewald/strain.hpp>
 #include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <libewald/execution/memory.hpp>
@@ -22,10 +23,24 @@ concept PreparedReciprocalStrainKernel =
     requires(const Kernel& kernel, const typename Kernel::coordinate_type& k) {
         kernel.prepare_reciprocal_strain(k);
     };
+
+/**
+ * Selects the implementation used to build the strain operator for one
+ * reciprocal-space mode.
+ *
+ * Most kernels expose their reciprocal operator through
+ * `StrainDerivativeKernel`.  Kernels with a more efficient separable or
+ * bilinear representation can opt in by providing
+ * `prepare_reciprocal_strain(k)`.  Keeping this choice here means that the
+ * reduction below has one interface while still allowing a kernel to avoid
+ * constructing a full nine-component field operator for every mode.
+ */
 template <class Kernel, bool = PreparedReciprocalStrainKernel<Kernel>>
 struct ReciprocalStrainPreparation
 {
     using type = typename StrainDerivativeKernel<Kernel>::reciprocal_space_operator_type;
+
+    /** Build the generic nine-component reciprocal strain operator at `k`. */
     static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
                         const typename Kernel::coordinate_type& k)
     {
@@ -39,6 +54,8 @@ struct ReciprocalStrainPreparation<Kernel, true>
 {
     using type = decltype(std::declval<Kernel>().prepare_reciprocal_strain(
         std::declval<typename Kernel::coordinate_type>()));
+
+    /** Ask the kernel for its specialized per-mode strain representation. */
     static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
                         const typename Kernel::coordinate_type& k)
     {
@@ -49,26 +66,48 @@ struct ReciprocalStrainPreparation<Kernel, true>
 template <class Kernel, class Executor>
 struct ReciprocalStrainReduction
 {
+    using Traits     = ReciprocalStrainTraits<Kernel>;
     using Real       = kernel_scalar_t<Kernel>;
+    using Source     = typename Traits::source_type;
+    using Target     = typename Traits::target_type;
+    using Weights    = typename Traits::weights_type;
     using Derivative = StrainDerivativeKernel<Kernel>;
     using value_type = Tensor<Real, 3, 3>;
-    typename ExecutionMemory<Executor>::template Capture<Derivative>                   derivative;
-    typename ExecutionMemory<Executor>::template Capture<typename Kernel::result_type> weights;
-    const typename ReciprocalStrainPreparation<Kernel>::type*                          operators;
-    const std::size_t*                                                                 points;
-    const Real*                                                                        scales;
-    std::size_t                  count, grid_points;
-    ComplexView<const Real>      source, target;
-    value_type*                  partial;
-    static constexpr std::size_t block_size = 64;
+    typename ExecutionMemory<Executor>::template Capture<Derivative> derivative;
+    typename ExecutionMemory<Executor>::template Capture<Weights>    weights;
+    const typename ReciprocalStrainPreparation<Kernel>::type*        operators;
+    const std::size_t*                                               points;
+    const Real*                                                      scales;
+    std::size_t                                                      count, grid_points;
+    ComplexView<const Real>                                          source, target;
+    value_type*                                                      partial;
+    static constexpr std::size_t                                     block_size = 64;
 
+    /**
+     * Accumulate the contribution of one Fourier mode into a block sum.
+     *
+     * The executor invokes this function for a rectangular set of
+     * `(row, term)` indices.  A row corresponds to one reduction block and a
+     * term selects one active Fourier mode in that block.  `source` and
+     * `target` are the forward-transformed mesh channels; no inverse transform
+     * or particle interpolation is involved.  `scales` contains the mesh
+     * assignment correction divided by the cell volume.  The target channels
+     * are multiplied by `weights` here so that target multiplicities enter
+     * exactly once in the bilinear contraction.
+     *
+     * A specialized kernel contracts the two complex coefficient vectors
+     * directly.  The fallback applies the prepared operator to the source
+     * vector into a small per-mode temporary and then contracts that result
+     * with the target vector.  The temporary is deliberately not a mesh-sized
+     * strain field: it exists only while this mode is being reduced.
+     */
     LIBEWALD_HOST_DEVICE void accumulate(std::size_t row, std::size_t term, value_type& value) const
     {
         const auto mode = row * block_size + term;
         if (mode >= count) return;
-        const auto                   point = points[mode];
-        typename Kernel::source_type real{}, imaginary{};
-        for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
+        const auto point = points[mode];
+        Source     real{}, imaginary{};
+        for (std::size_t c = 0; c < Source::size; ++c)
         {
             real.data()[c]      = source.real(c * grid_points + point);
             imaginary.data()[c] = source.imaginary(c * grid_points + point);
@@ -78,8 +117,8 @@ struct ReciprocalStrainReduction
                                                 typename Kernel::reciprocal_bilinear_kernel>;
                       })
         {
-            typename Kernel::result_type tr{}, ti{};
-            for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+            Target tr{}, ti{};
+            for (std::size_t c = 0; c < Target::size; ++c)
             {
                 tr.data()[c] =
                     scales[mode] * weights.data()[c] * target.real(c * grid_points + point);
@@ -99,11 +138,15 @@ struct ReciprocalStrainReduction
         }
         else
         {
+            static_assert(std::same_as<Source, typename Kernel::source_type> &&
+                              std::same_as<Target, typename Kernel::result_type>,
+                          "A custom reciprocal-strain target requires a prepared bilinear "
+                          "operator");
             // Split-complex application retains imaginary odd-rank interactions.
             // This temporary is per mode, never a strain-result mesh.
             const auto response =
                 apply_reciprocal_operator(derivative, operators[mode], real, imaginary);
-            for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+            for (std::size_t c = 0; c < Target::size; ++c)
             {
                 const auto tr = target.real(c * grid_points + point);
                 const auto ti = target.imaginary(c * grid_points + point);
@@ -114,6 +157,8 @@ struct ReciprocalStrainReduction
             }
         }
     }
+
+    /** Store one block's partial 3-by-3 strain tensor. */
     LIBEWALD_HOST_DEVICE void store(std::size_t row, const value_type& value) const
     {
         partial[row] = value;
@@ -123,8 +168,10 @@ template <class Real>
 struct SumStrainBlocks
 {
     using value_type = Tensor<Real, 3, 3>;
-    const value_type*         partial;
-    value_type*               output;
+    const value_type* partial;
+    value_type*       output;
+
+    /** Add all per-block tensors into the single global reciprocal tensor. */
     LIBEWALD_HOST_DEVICE void accumulate(std::size_t, std::size_t term, value_type& value) const
     {
         for (std::size_t ab = 0; ab < 9; ++ab) value.data()[ab] += partial[term].data()[ab];
@@ -133,18 +180,42 @@ struct SumStrainBlocks
 };
 }  // namespace detail
 
-/** @brief Prepared bilinear contraction of the discrete PME strain response.
- * Computes R_ab = Re sum_k c_k/V T_hat^* D_ab K S_hat, with optional
- * component weights on T. D_ab K includes volume differentiation, as specified
- * by StrainKernel. Both spectra use unnormalized forward FFTs of the same
- * assignment/interpolation policy. There is no mesh-size divisor and no extra
- * factor for conjugate modes: all active modes of the full complex grid occur once.
+/**
+ * @brief Prepared direct Fourier-space contraction of the global PME strain.
  *
- * This is the derivative at fixed fractional positions, Cartesian sources and
- * targets, mesh dimensions, kernel parameters, and active-mode set. The window
- * correction is then constant. Moment deformation and energy/sign conventions
- * belong to the caller. In particular this class applies no half factor or
- * strain-index transpose. The local strain-field API is unaffected.
+ * For the active modes selected by the mesh parameters this class evaluates
+ * the discrete reciprocal response in the form
+ *
+ * @f[
+ * R_{ab}=\operatorname{Re}\sum_{\mathbf{k}}
+ * \frac{c(\mathbf{k})}{V}\,
+ * \widehat{T}(\mathbf{k})^*\,
+ * D_{ab}K(\mathbf{k})\,\widehat{S}(\mathbf{k}).
+ * @f]
+ *
+ * `S` is the source mesh spectrum, `T` is the target spectrum, `c` is the
+ * mesh assignment/window correction, and `V` is the cell volume.  The
+ * derivative operator `D_ab K` includes the cell dependence prescribed by
+ * `StrainKernel`; it is not a continuum replacement for the implemented PME
+ * operator.  Optional component weights multiply the target channels before
+ * this contraction.
+ *
+ * Both spectra are unnormalized forward FFTs using the same mesh convention.
+ * There is no additional mesh-size divisor and no extra factor for conjugate
+ * modes: the prepared mode list contains each active point of the full
+ * complex grid exactly once.  `ReciprocalStrainTraits<Kernel>` defines the
+ * source and target layouts.  Its default target is `Kernel::result_type`,
+ * while a kernel may specialize the traits for a different target basis.
+ *
+ * The result is the derivative of the discrete mesh energy at fixed
+ * fractional particle positions, Cartesian source and target coefficients,
+ * mesh dimensions, kernel parameters, and active-mode set.  Under that
+ * derivative the window correction is constant.  Deformation of moments,
+ * application-specific energy signs, the virial sign convention, and any
+ * pair-counting factor remain the caller's responsibility.  In particular,
+ * this class applies no one-half factor and does not transpose strain indices.
+ * The local strain-field API remains available for callers that need fields at
+ * individual particles rather than only their global contraction.
  *
  * Prepare once per cell/kernel/mesh, and allocate a workspace per concurrent use.
  * The executor owns scratch placement; evaluate_into queues no inverse FFT,
@@ -156,21 +227,41 @@ template <StrainKernel       Kernel,
               BSplineMeshInterpolation<8, detail::kernel_scalar_t<Kernel>>>
 class PreparedReciprocalStrain
 {
+    using Traits     = ReciprocalStrainTraits<Kernel>;
     using Real       = detail::kernel_scalar_t<Kernel>;
     using Memory     = detail::ExecutionMemory<Executor>;
     using Derivative = StrainDerivativeKernel<Kernel>;
     using Operator   = typename detail::ReciprocalStrainPreparation<Kernel>::type;
     using Task       = detail::ReciprocalStrainReduction<Kernel, Executor>;
-    PeriodicCell<Real>                            cell_;
-    GridShape                                     grid_;
-    Derivative                                    derivative_;
-    typename Kernel::result_type                  weights_;
+    using Target     = typename Traits::target_type;
+    using Weights    = typename Traits::weights_type;
+    // Cell and grid identify the discrete Fourier problem and are also used
+    // to reject spectra prepared for a different mesh or periodic box.
+    PeriodicCell<Real> cell_;
+    GridShape          grid_;
+    // The wrapped kernel owns the analytic derivative and contraction rules.
+    Derivative derivative_;
+    // Target-channel factors (multiplicities or a uniform physical prefactor).
+    Weights weights_;
+    // Device/host-resident data for the active modes only.  The three buffers
+    // have matching entries: operator, full-grid point index, and scale.
     typename Memory::template Buffer<Operator>    operators_;
     typename Memory::template Buffer<std::size_t> points_;
     typename Memory::template Buffer<Real>        scales_;
-    // Shared identity also survives moves of the prepared object.
+    // Shared identity also survives moves of the prepared object.  It prevents
+    // a workspace made for one cell/operator preparation from being reused
+    // with another preparation that happens to have the same buffer sizes.
     std::shared_ptr<const int> identity_ = std::make_shared<const int>(0);
 
+    /**
+     * Check the layout and cell metadata required by the prepared reduction.
+     *
+     * The component count is representation-dependent: it is taken from the
+     * reciprocal-strain traits for the source and from the selected target
+     * type for the target.  Coefficients are stored component-major, with one
+     * complete mesh grid per component.  The cell check prevents combining
+     * Fourier coefficients generated for different reciprocal wavevectors.
+     */
     void validate_spectrum(const MeshSpectrum<Real>& spectrum, std::size_t components) const
     {
         if (spectrum.components != components || spectrum.grid.x != grid_.x ||
@@ -183,13 +274,24 @@ class PreparedReciprocalStrain
     }
 
    public:
+    /** The nine global Cartesian strain components in row-major storage. */
     using result_type = Tensor<Real, 3, 3>;
-    /** @brief Independent executor-resident reduction scratch. */
+
+    /**
+     * @brief Executor-resident partial sums for one evaluation.
+     *
+     * The first reduction writes one tensor for each block of active Fourier
+     * modes.  The second reduction combines those tensors into the caller's
+     * result.  A workspace is tied to the preparation that created it and
+     * must not be used concurrently by two evaluations.
+     */
     struct Workspace
     {
        private:
         friend class PreparedReciprocalStrain;
-        std::shared_ptr<const int>                    identity;
+        // Preparation identity used to reject workspaces from another object.
+        std::shared_ptr<const int> identity;
+        // One partial 3-by-3 tensor per block of active modes.
         typename Memory::template Buffer<result_type> partial;
         Workspace(std::shared_ptr<const int> id, std::size_t blocks, const Executor& e)
             : identity(std::move(id)), partial(Memory::template allocate<result_type>(blocks, e))
@@ -201,14 +303,39 @@ class PreparedReciprocalStrain
         Workspace& operator=(Workspace&&) = default;
     };
 
-    /** @brief Prepare active operators and target-component contraction weights.
-     * Packed source multiplicities remain in Kernel; put target multiplicities
-     * in weights exactly once. Uniform rank prefactors may also be included.
+    /**
+     * @brief Prepare the per-mode reciprocal strain operators and target weights.
+     *
+     * `parameters.grid` and `parameters.reciprocal_space_cutoff` determine
+     * the mesh and the active Fourier modes.  `cell` supplies the reciprocal
+     * wavevectors, volume, and metadata against which input spectra are
+     * checked.  `kernel` supplies the reciprocal strain response and its
+     * source convention.  `interpolation` supplies the same assignment/window
+     * correction used to build the spectra.  The preparation uploads only the
+     * active operators, mode indices, and correction/volume scales; it does
+     * not perform an FFT.
+     *
+     * `weights` are target-component weights.  Packed source multiplicities
+     * remain part of the kernel's source convention, so target multiplicities
+     * and any uniform target prefactor must be placed in `weights` exactly
+     * once.  `e` controls where the prepared data is allocated.
+     */
+    /**
+     * @param cell Periodic cell used for reciprocal wavevectors and volume.
+     * @param parameters Mesh dimensions and reciprocal cutoff defining the
+     *        active full-grid Fourier modes.
+     * @param kernel Kernel whose source/target conventions and analytic strain
+     *        operators are used for every active mode.
+     * @param weights Target-channel factors applied during the contraction;
+     *        they are not applied to the source spectrum.
+     * @param interpolation Assignment/window policy used to compute the mesh
+     *        correction for each active mode.
+     * @param e Executor where prepared buffers are allocated.
      */
     PreparedReciprocalStrain(PeriodicCell<Real>           cell,
                              ParticleMeshParameters<Real> parameters,
                              Kernel                       kernel,
-                             typename Kernel::result_type weights,
+                             Weights                      weights,
                              Interpolation                interpolation,
                              const Executor&              e)
         : cell_(cell), grid_(parameters.grid), derivative_(std::move(kernel)), weights_(weights)
@@ -234,16 +361,49 @@ class PreparedReciprocalStrain
         scales_    = Memory::upload(std::move(scales), e);
     }
 
-    /// @brief Allocate block sums outside the evaluation loop.
+    /**
+     * @brief Allocate partial sums for one evaluation of this preparation.
+     *
+     * The allocation has one tensor for each block of `block_size` active
+     * modes.  Reuse it across evaluations with the same preparation, but keep
+     * separate workspaces for concurrent evaluations.
+     */
+    /**
+     * @param e Executor where the partial-sum buffer is allocated.  It must be
+     *        compatible with the executor used by evaluate_into.
+     */
     Workspace make_workspace(const Executor& e) const
     {
         return Workspace(identity_, (points_.size() + Task::block_size - 1) / Task::block_size, e);
     }
 
-    /** @brief Overwrite one nine-component tensor in executor-accessible memory.
-     * Spectra, scratch, and output must outlive queued work. Inputs must use this
-     * preparation's interpolation policy; spectra may be borrowed from distinct
-     * plans when their assignment policies, cells and grids agree.
+    /**
+     * @brief Queue a direct Fourier-space reduction into one global tensor.
+     *
+     * The output is overwritten.  `source` and `target` must be forward
+     * spectra with the component layouts selected by `ReciprocalStrainTraits`,
+     * and must have been produced with compatible assignment/interpolation
+     * rules, cell, and grid.  `work` must belong to this preparation.  All
+     * spectra, the workspace, and `output` must remain valid until queued work
+     * using `e` has completed.
+     *
+     * The operation performs a mode-wise complex contraction followed by two
+     * executor reductions.  It does not create reciprocal strain fields,
+     * perform inverse FFTs, interpolate to particles, allocate temporary mesh
+     * arrays, or synchronize the host.  The returned tensor is the raw
+     * reciprocal derivative; callers apply their energy/virial sign and any
+     * physical pair-counting convention at the point where those conventions
+     * are known.
+     */
+    /**
+     * @param source Source spectrum, component-major and containing one full
+     *        complex mesh per `Traits::source_type` component.
+     * @param target Target spectrum, component-major and containing one full
+     *        complex mesh per `Traits::target_type` component.
+     * @param output Destination for the nine raw reciprocal strain derivatives
+     *        in row-major `(a,b)` order.
+     * @param work Workspace returned by make_workspace for this preparation.
+     * @param e Executor on which the two reductions are queued.
      */
     void evaluate_into(const MeshSpectrum<Real>& source,
                        const MeshSpectrum<Real>& target,
@@ -251,8 +411,8 @@ class PreparedReciprocalStrain
                        Workspace&                work,
                        const Executor&           e) const
     {
-        validate_spectrum(source, Kernel::source_type::size);
-        validate_spectrum(target, Kernel::result_type::size);
+        validate_spectrum(source, Traits::source_type::size);
+        validate_spectrum(target, Target::size);
         if (work.identity != identity_)
             throw std::invalid_argument(
                 "Reciprocal strain workspace belongs to another preparation");
