@@ -1,9 +1,14 @@
 Using libewald
 ==============
 
-Start with ``examples/coupled_yukawa.cpp`` for a custom tensor kernel or
-``examples/dipole_observables.cpp`` for charge and dipole observables.
-``examples/prepared_fields.c`` demonstrates the :doc:`c_api`.
+For a first calculation and an explanation of the objects below, read
+:doc:`getting_started`. This page describes the C++ interface and the rules
+for reusing storage across simulation steps. See :doc:`installation` for linking
+libewald into an application.
+
+``examples/prepared_plan.cpp`` is the minimal complete C++ program.
+``examples/dipole_observables.cpp`` adds charge and dipole observables;
+``examples/coupled_yukawa.cpp`` demonstrates a custom tensor kernel.
 
 C++: prepare, then evaluate
 ---------------------------
@@ -22,8 +27,8 @@ direct Coulomb evaluation and is also registered as the
 
    libewald::OpenMPExecutor executor{4};
    std::vector<libewald::FieldKernel<>> kernels{
-       libewald::CartesianMultipoleKernel<1, 0>{0.8},
        libewald::CartesianMultipoleKernel<1, 1>{0.8},
+       libewald::CartesianMultipoleKernel<1, 2>{0.8},
    };
    // Additional kernels can be appended before preparing the plan.
    libewald::PreparedPlan plan{
@@ -40,6 +45,9 @@ direct Coulomb evaluation and is also registered as the
 
    // Reuse descriptors, storage and scratch; update context in place.
    plan.evaluate_into(p, s, outputs, workspace, neighbors, executor);
+
+The two results above are the potential gradient and Hessian. Negate them
+to obtain the electric field and its gradient.
 
 ``FieldKernel`` owns its concrete kernel. Numerical loops retain that kernel's
 compiled type; runtime dispatch happens around stages. All kernels in a plan
@@ -118,8 +126,12 @@ adapter; see :doc:`observables`.
 
 Cell derivatives are fields too: pass ``StrainDerivativeKernel{kernel}`` to
 an ordinary prepared plan, or combine it with the original field in a
-``PreparedPlan``. Energy derivatives such as virials are application
-postprocessing. See :doc:`strain`.
+``PreparedPlan``. Energy derivatives such as virials require the application's coupling and sign
+conventions. When only a global reciprocal contribution is needed,
+``PreparedReciprocalStrain`` contracts the Fourier coefficients directly and
+avoids inverse FFTs and particle interpolation for strain fields. The local
+strain-field API remains useful when particle-resolved results are needed.
+See :doc:`strain`.
 
 Python
 ------
@@ -130,7 +142,7 @@ Python follows the same ordered-list workflow through the C API:
 
    executor = libewald.Executor(threads=4)
    plan = libewald.PreparedPlan(
-       cell, [libewald.MultipoleKernel(0.8, 1)], 6.0, 8.0, executor)
+       cell, [libewald.MultipoleKernel(0.8, 1, 1)], 6.0, 8.0, executor)
    workspace = plan.make_workspace(executor)
    field = np.empty((len(positions), 3))
    plan.evaluate_into(positions, dipoles, [field], workspace, executor,

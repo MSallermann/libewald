@@ -92,7 +92,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        0,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -102,7 +102,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        0,
-                                       1,
+                                       2,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -119,7 +119,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        0,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_STRAIN},
@@ -129,7 +129,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        1,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -139,7 +139,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        1,
-                                       1,
+                                       2,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -149,7 +149,7 @@ static void prepare(Evaluation* e, ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        1,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_STRAIN},
@@ -220,6 +220,23 @@ static Observables evaluate(Evaluation* e, const double positions[2][3], const d
                    e->executor,
                    EW_OVERWRITE));
     OK(ew_executor_synchronize(e->executor));
+    /* E = -grad(phi), including its spatial and strain derivatives. */
+    for (size_t i = 0; i < 2; ++i)
+        for (size_t a = 0; a < 3; ++a)
+        {
+            e->charge_field[i][a] *= -1;
+            e->dipole_field[i][a] *= -1;
+            for (size_t b = 0; b < 3; ++b)
+            {
+                e->charge_gradient[i][a][b] *= -1;
+                e->dipole_gradient[i][a][b] *= -1;
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    e->charge_strain[i][a][b][c] *= -1;
+                    e->dipole_strain[i][a][b][c] *= -1;
+                }
+            }
+        }
     Observables result = {0};
     for (size_t i = 0; i < 2; ++i)
     {

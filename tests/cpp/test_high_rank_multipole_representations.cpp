@@ -19,8 +19,8 @@ void require_close(const Left& left, const Right& right, double tolerance = 1.0e
 
 TEST_CASE("rank-3 packed symmetric multipoles contract without Cartesian expansion", "[multipole]")
 {
-    using Cartesian = libewald::CartesianMultipoleKernel<3>;
-    using Packed    = libewald::SymmetricMultipoleKernel<3>;
+    using Cartesian = libewald::CartesianMultipoleKernel<3, 1>;
+    using Packed    = libewald::SymmetricMultipoleKernel<3, 1>;
 
     libewald::Tensor<double, 3> displacement;
     displacement(0) = 0.7;
@@ -42,8 +42,8 @@ TEST_CASE("rank-3 packed symmetric multipoles contract without Cartesian expansi
 
 TEST_CASE("rank-4 tesseral multipoles support arbitrary compile-time rank", "[multipole]")
 {
-    using Cartesian = libewald::CartesianMultipoleKernel<4>;
-    using Tesseral  = libewald::TesseralMultipoleKernel<4>;
+    using Cartesian = libewald::CartesianMultipoleKernel<4, 1>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<4, 1>;
     using Source    = libewald::multipole::TesseralSource<4>;
 
     Source source;
@@ -66,4 +66,4 @@ TEST_CASE("rank-4 tesseral multipoles support arbitrary compile-time rank", "[mu
 
 static_assert(libewald::multipole::symmetric_component_count<4> == 15);
 static_assert(libewald::multipole::TesseralSource<4>::size == 9);
-static_assert(libewald::EwaldKernel<libewald::TesseralMultipoleKernel<4>>);
+static_assert(libewald::EwaldKernel<libewald::TesseralMultipoleKernel<4, 1>>);

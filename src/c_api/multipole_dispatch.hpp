@@ -91,7 +91,7 @@ ew_status multipole_builtin(
                                     E,
                                     MaximumOrder,
                                     MaximumDerivativeOrder,
-                                    MultipoleKernelConvention::physical_field>(
+                                    MultipoleKernelConvention::physical_potential>(
         alpha, order, derivative, flags, out);
 }
 

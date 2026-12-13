@@ -98,7 +98,8 @@ auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha)
     using Source = std::conditional_t<Tesseral,
                                       TesseralSource<SourceRank, Real>,
                                       SymmetricSource<SourceRank, Real>>;
-    using Result = SymmetricCartesianTensor<FieldRank, Real>;
+    using Result =
+        std::conditional_t<FieldRank == 0, Tensor<Real>, SymmetricCartesianTensor<FieldRank, Real>>;
     SeparableReciprocalStrain<Source, Result> result{};
     result.k = k;
     Real k2{};
@@ -107,7 +108,7 @@ auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha)
     constexpr auto phase   = (SourceRank + FieldRank) % 4;
     constexpr Real sign    = Convention == MultipoleKernelConvention::raw_derivative
                                  ? Real{1}
-                                 : (SourceRank % 2 == 0 ? -Real{1} : Real{1});
+                                 : (SourceRank % 2 == 0 ? Real{1} : -Real{1});
     const Real coefficient = sign * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *
                              std::numbers::pi_v<Real> * std::exp(-k2 / (Real{4} * alpha * alpha)) /
                              k2;

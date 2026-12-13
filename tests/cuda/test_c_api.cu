@@ -22,7 +22,7 @@
 #define CUDA_OK(x) REQUIRE_C((x) == cudaSuccess)
 template <class R>
 using Cartesian = libewald::
-    CartesianMultipoleKernel<1, 0, libewald::MultipoleKernelConvention::physical_field, R>;
+    CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::physical_potential, R>;
 
 // Exercise derivative construction and zero modes in actual device code.
 // Host-only annotations here can otherwise remain warnings in exported bundles.
@@ -59,7 +59,7 @@ void run(ew_method method)
                                                       sizeof(ew_multipole_kernel_options),
                                                       .8,
                                                       1,
-                                                      d,
+                                                      d + 1,
                                                       precision,
                                                       EW_OPENMP,
                                                       EW_KERNEL_DEFAULT};
@@ -67,7 +67,7 @@ void run(ew_method method)
                                                        sizeof(ew_multipole_kernel_options),
                                                        .8,
                                                        1,
-                                                       d,
+                                                       d + 1,
                                                        precision,
                                                        EW_CUDA,
                                                        EW_KERNEL_DEFAULT};

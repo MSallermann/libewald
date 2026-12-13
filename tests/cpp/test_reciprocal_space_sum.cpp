@@ -82,7 +82,7 @@ TEST_CASE("Reciprocal-space sum contracts tensor-valued dipole structure factors
           "[reciprocal_space_sum]")
 {
     const auto                                     cell = reciprocal_unit_cell();
-    const libewald::CartesianMultipoleKernel<1, 0> kernel(0.8);
+    const libewald::CartesianMultipoleKernel<1, 1> kernel(0.8);
 
     // Use padded field views and a nonzero position to exercise strided input
     // together with both the sine and cosine structure-factor accumulators.
@@ -92,7 +92,7 @@ TEST_CASE("Reciprocal-space sum contracts tensor-valued dipole structure factors
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 1, {4, 1});
 
     const auto result = test_support::reciprocal_reference(cell, kernel, positions, dipoles, 1.01);
-    const double diagonal_sum = -8.0 * std::numbers::pi * std::exp(-1.0 / (4.0 * 0.8 * 0.8));
+    const double diagonal_sum = 8.0 * std::numbers::pi * std::exp(-1.0 / (4.0 * 0.8 * 0.8));
 
     for (std::size_t component = 0; component < 3; ++component)
     {
@@ -155,8 +155,8 @@ TEST_CASE("Reciprocal-space sum validates its input sizes and cutoff", "[recipro
 TEST_CASE("Reciprocal field channels share structure factors", "[reciprocal_space_sum]")
 {
     const auto cell      = reciprocal_unit_cell();
-    using FieldKernel    = libewald::CartesianMultipoleKernel<0, 0>;
-    using GradientKernel = libewald::CartesianMultipoleKernel<0, 1>;
+    using FieldKernel    = libewald::CartesianMultipoleKernel<0, 1>;
+    using GradientKernel = libewald::CartesianMultipoleKernel<0, 2>;
     const FieldKernel                field_kernel(0.7);
     const GradientKernel             gradient_kernel(0.7);
     libewald::TensorField<double, 3> positions(2);

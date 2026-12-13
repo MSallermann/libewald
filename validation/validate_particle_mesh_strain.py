@@ -94,13 +94,13 @@ def evaluator(
     """Prepare the requested kernel and mesh plan."""
     kernel = (
         libewald.MultipoleKernel(
-            args.alpha, multipole_order=1, derivative_order=0, strain=strain
+            args.alpha, multipole_order=1, derivative_order=1, strain=strain
         )
         if case == "dipole"
         else libewald.MultipoleKernel(
             args.alpha,
             multipole_order=2,
-            derivative_order=1,
+            derivative_order=2,
             convention="raw_derivative",
             strain=strain,
         )

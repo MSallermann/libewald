@@ -361,8 +361,8 @@ consteval bool derivative_result_layout() noexcept
 }
 
 /** @brief Read the kernel's declaration of symmetry across all result indices.
- * A positive value is the base field rank and selects fully symmetric packing.
- * Zero, including when the declaration is absent, selects the ordinary layout
+ * A declared value is the base tensor rank, including zero for a potential.
+ * An absent declaration selects the ordinary layout
  * with a separate derivative axis. This trait trusts the kernel's declaration;
  * it does not establish symmetry from the numerical values.
  */
@@ -372,7 +372,7 @@ inline constexpr std::size_t symmetric_rank = []
     if constexpr (requires { Kernel::symmetric_result_rank; })
         return Kernel::symmetric_result_rank;
     else
-        return std::size_t{0};
+        return std::numeric_limits<std::size_t>::max();
 }();
 
 /** @brief Find the start of one order in a fully symmetric bundle result.
@@ -395,15 +395,18 @@ consteval std::size_t symmetric_offset() noexcept
 
 /** @brief Choose storage for a field and derivatives through MaxOrder.
  * Ordinary kernels keep the base shape and append derivative slots. Kernels
- * declaring a positive symmetric_rank use one flat axis containing successive
+ * declaring symmetric_result_rank use one flat axis containing successive
  * packed field ranks. The source representation does not affect this choice.
  */
 template <class Kernel, std::size_t MaxOrder>
 using bundle_result_t = std::conditional_t<
-    symmetric_rank<Kernel> == 0,
+    symmetric_rank<Kernel> == std::numeric_limits<std::size_t>::max(),
     appended_result_t<typename Kernel::result_type, total_channel_count<MaxOrder>>,
     Tensor<typename Kernel::result_type::value_type,
-           symmetric_offset<symmetric_rank<Kernel>, MaxOrder + 1>()>>;
+           symmetric_offset<(symmetric_rank<Kernel> == std::numeric_limits<std::size_t>::max()
+                                 ? 0
+                                 : symmetric_rank<Kernel>),
+                            MaxOrder + 1>()>>;
 
 /** @brief Check whether one derivative order fits the bundle's conventions.
  * @tparam Kernel Base kernel whose source, coordinates, and context are retained.
@@ -429,7 +432,7 @@ consteval bool valid_derivative() noexcept
                std::same_as<typename Derivative::zero_mode_context_type,
                             typename Kernel::zero_mode_context_type> &&
                ([] {
-                   if constexpr (symmetric_rank<Kernel> != 0)
+                   if constexpr (symmetric_rank<Kernel> != std::numeric_limits<std::size_t>::max())
                        return symmetric_rank<Derivative> == symmetric_rank<Kernel> + Order &&
                               Derivative::result_type::size ==
                                   component_count<symmetric_rank<Kernel> + Order>;
@@ -494,10 +497,13 @@ auto self_operator_pack_type(std::index_sequence<Orders...>)
  * yx. No averaging or multiplicity factors are applied. Other orders in the
  * destination are left untouched so successive calls can assemble the result.
  */
-template <class Result, std::size_t MaxOrder, std::size_t Order, std::size_t BaseRank = 0>
+template <class Result,
+          std::size_t MaxOrder,
+          std::size_t Order,
+          std::size_t BaseRank = std::numeric_limits<std::size_t>::max()>
 LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noexcept
 {
-    if constexpr (BaseRank != 0)
+    if constexpr (BaseRank != std::numeric_limits<std::size_t>::max())
     {
         constexpr auto offset = symmetric_offset<BaseRank, Order>();
         for (std::size_t i = 0; i < component_count<BaseRank + Order>; ++i)
@@ -769,8 +775,10 @@ concept SpatialDerivativeProvider =
  *   vector field through order two, the shape is `(3, 10)`; the final axis
  *   is `[F, x, y, z, xx, xy, xz, yy, yz, zz]`. For example,
  *   `result(0, result_layout::channel_for({1, 1, 0}))` selects d²F_x/dxdy.
- * - Kernels with positive `symmetric_result_rank` pack field and derivative
- *   indices together. For a rank-one field through order two, the result has
+ * - Kernels declaring `symmetric_result_rank` pack field and derivative
+ *   indices together. A scalar potential through order two stores 10 entries:
+ *   one potential, three gradient components, and six Hessian components.
+ *   For a rank-one field through order two, the result has
  *   19 entries: 3 field values, 6 first derivatives, and 10 second derivatives.
  *   `result(result_layout::component_for(0, {1, 1, 0}))` selects d²F_x/dxdy.
  *
@@ -797,7 +805,8 @@ class SpatialDerivativeBundle
         SpatialDerivativeLayout<MaxDerivativeOrder>::channel_count;
     using result_type   = spatial_derivative_detail::bundle_result_t<Kernel, MaxDerivativeOrder>;
     using result_layout = std::conditional_t<
-        spatial_derivative_detail::symmetric_rank<Kernel> != 0,
+        spatial_derivative_detail::symmetric_rank<Kernel> !=
+            std::numeric_limits<std::size_t>::max(),
         SymmetricDerivativeLayout<spatial_derivative_detail::symmetric_rank<Kernel>,
                                   MaxDerivativeOrder>,
         SpatialDerivativeLayout<MaxDerivativeOrder>>;
@@ -898,8 +907,10 @@ class SpatialDerivativeBundle
     }
 
     template <std::size_t... Order>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_impl(
-        const zero_mode_context_type& context, std::index_sequence<Order...>) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode_impl(const zero_mode_context_type& context,
+                   std::index_sequence<Order...>,
+                   const coordinate_type& position = {}) const noexcept
     {
         result_type result;
         (spatial_derivative_detail::pack_derivative<
@@ -907,7 +918,15 @@ class SpatialDerivativeBundle
              MaxDerivativeOrder,
              Order,
              spatial_derivative_detail::symmetric_rank<Kernel>>(
-             result, derivative_kernel<Order>().zero_mode(context)),
+             result,
+             [&]
+             {
+                 const auto k = derivative_kernel<Order>();
+                 if constexpr (requires { k.zero_mode(context, position); })
+                     return k.zero_mode(context, position);
+                 else
+                     return k.zero_mode(context);
+             }()),
          ...);
         return result;
     }
@@ -919,7 +938,8 @@ class SpatialDerivativeBundle
         const auto value =
             detail::contract_with_kernel(kernel_, operator_value.operator_value, source);
         result_type result;
-        if constexpr (spatial_derivative_detail::symmetric_rank<Kernel> != 0)
+        if constexpr (spatial_derivative_detail::symmetric_rank<Kernel> !=
+                      std::numeric_limits<std::size_t>::max())
         {
             // Split a canonical full index into a base field and appended derivatives.
             // No division by k is needed, including on reciprocal coordinate planes.
@@ -1119,6 +1139,14 @@ class SpatialDerivativeBundle
     zero_mode(const zero_mode_context_type& context) const noexcept
     {
         return zero_mode_impl(context, orders{});
+    }
+
+    /** @brief Boundary response evaluated at one target position. */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
+        requires requires(const Kernel& k) { k.zero_mode(context, position); }
+    {
+        return zero_mode_impl(context, orders{}, position);
     }
 
     /** @brief Apply a bundle operator to one source and pack the field values.

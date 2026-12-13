@@ -427,11 +427,24 @@ class KernelModel final
             }
             else if (stage == EwaldStage::zero_mode)
             {
-                const auto value = kernel_.zero_mode(
-                    output.context.template as<typename Kernel::zero_mode_context_type>());
-                e.for_each(r.size(),
-                           libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
-                               value, r});
+                const auto& context =
+                    output.context.template as<typename Kernel::zero_mode_context_type>();
+                if constexpr (requires {
+                                  kernel_.zero_mode(context, typename Kernel::coordinate_type{});
+                              })
+                    e.for_each(
+                        r.size(),
+                        libewald::detail::
+                            ZeroModeAtPositions<Kernel, decltype(p), decltype(r), Executor, Add>{
+                                kernel_, context, p, r});
+                else
+                {
+                    const auto value = kernel_.zero_mode(context);
+                    e.for_each(
+                        r.size(),
+                        libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
+                            value, r});
+                }
             }
         };
         if (write == WriteMode::add)

@@ -8,8 +8,8 @@ TEST_CASE("Coulomb field gradient is the derivative of the Coulomb field", "[cou
 {
     constexpr double                               alpha = 0.73;
     constexpr double                               step  = 1.0e-5;
-    const libewald::CartesianMultipoleKernel<0, 0> field_kernel(alpha);
-    const libewald::CartesianMultipoleKernel<0, 1> gradient_kernel(alpha);
+    const libewald::CartesianMultipoleKernel<0, 1> field_kernel(alpha);
+    const libewald::CartesianMultipoleKernel<0, 2> gradient_kernel(alpha);
 
     libewald::Tensor<double, 3> displacement;
     displacement(0) = 0.4;
@@ -38,8 +38,8 @@ TEST_CASE("Coulomb field gradient is the derivative of the Coulomb field", "[cou
 
 TEST_CASE("Coulomb field has the expected reciprocal operators", "[coulomb_field]")
 {
-    const libewald::CartesianMultipoleKernel<0, 0> field_kernel(0.81);
-    const libewald::CartesianMultipoleKernel<0, 1> gradient_kernel(0.81);
+    const libewald::CartesianMultipoleKernel<0, 1> field_kernel(0.81);
+    const libewald::CartesianMultipoleKernel<0, 2> gradient_kernel(0.81);
 
     libewald::Tensor<double, 3> wavevector;
     wavevector(0) = 0.3;
@@ -65,28 +65,28 @@ TEST_CASE("Coulomb field has the expected reciprocal operators", "[coulomb_field
     REQUIRE(zero_mode.data()[0] == 0.0);
 }
 
-TEST_CASE("Coulomb field approaches the bare electric field", "[coulomb_field]")
+TEST_CASE("Coulomb field approaches the bare potential gradient", "[coulomb_field]")
 {
-    const libewald::CartesianMultipoleKernel<0, 0>            kernel(1.0e-8);
-    libewald::CartesianMultipoleKernel<0, 0>::coordinate_type displacement;
+    const libewald::CartesianMultipoleKernel<0, 1>            kernel(1.0e-8);
+    libewald::CartesianMultipoleKernel<0, 1>::coordinate_type displacement;
     displacement(0)  = 2.0;
     const auto field = kernel.real_space(displacement);
-    REQUIRE(field(0) == Catch::Approx(0.25).margin(1.0e-12));
+    REQUIRE(field(0) == Catch::Approx(-0.25).margin(1.0e-12));
     REQUIRE(field(1) == 0.0);
     REQUIRE(field(2) == 0.0);
 }
 
 TEST_CASE("Coulomb field zero mode is a uniform boundary field", "[coulomb_field]")
 {
-    const libewald::CartesianMultipoleKernel<0, 0>                   kernel(0.8);
-    libewald::CartesianMultipoleKernel<0, 0>::zero_mode_context_type context;
+    const libewald::CartesianMultipoleKernel<0, 1>                   kernel(0.8);
+    libewald::CartesianMultipoleKernel<0, 1>::zero_mode_context_type context;
     context.total_dipole(0)       = 1.0;
     context.total_dipole(1)       = -2.0;
     context.volume                = 7.0;
     context.external_permittivity = 1.0;
 
     const auto   field     = kernel.zero_mode(context);
-    const double prefactor = -4.0 * std::numbers::pi / (3.0 * context.volume);
+    const double prefactor = 4.0 * std::numbers::pi / (3.0 * context.volume);
     REQUIRE(field(0) == Catch::Approx(prefactor));
     REQUIRE(field(1) == Catch::Approx(-2.0 * prefactor));
 }

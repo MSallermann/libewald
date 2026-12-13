@@ -82,7 +82,7 @@ field/gradient bundle:
 .. code-block:: cpp
 
    using Bundle = libewald::SpatialDerivativeBundle<
-       libewald::SymmetricMultipoleKernel<1>, 1>;
+       libewald::SymmetricMultipoleKernel<1, 1>, 1>;
 
    struct DipolePairVirial
    {
@@ -156,8 +156,8 @@ Python
 .. code-block:: python
 
    executor = libewald.Executor(threads=4)
-   kernel = libewald.MultipoleKernel(0.8, 1)
-   derivative = libewald.MultipoleKernel(0.8, 1, strain=True)
+   kernel = libewald.MultipoleKernel(0.8, 1, 1)
+   derivative = libewald.MultipoleKernel(0.8, 1, 1, strain=True)
    plan = libewald.PreparedPlan(
        cell, [kernel, derivative], real_cutoff, reciprocal_cutoff, executor,
        grid=(32, 32, 32))
@@ -166,6 +166,9 @@ Python
    response = np.empty((n, 3, 3, 3))
    plan.evaluate_into(positions, dipoles, [field, response], workspace, executor,
                       contexts=[context, context])
+
+These arrays contain the potential gradient and its strain response. Negate
+both to obtain the electric-field quantities used below.
 
 Omit ``grid`` for direct Ewald. Both paths share the source Fourier work across
 the list. Strain axes follow all ordinary result axes.

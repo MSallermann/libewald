@@ -26,7 +26,7 @@ TEST_CASE("Self correction subtracts the Coulomb self interaction", "[self_corre
 TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]")
 {
     constexpr double                               alpha = 0.8;
-    const libewald::CartesianMultipoleKernel<1, 0> kernel(alpha);
+    const libewald::CartesianMultipoleKernel<1, 1> kernel(alpha);
     double source_storage[8]{1.0, 2.0, -1.0, 0.0, -2.0, 0.5, 3.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 2, {4, 1});
 
@@ -34,7 +34,7 @@ TEST_CASE("Self correction contracts a strided dipole field", "[self_correction]
     libewald::TensorFieldView<double, 3> correction(correction_storage, 2, {4, 1});
     libewald::self_correction_into(kernel, dipoles, correction, libewald::SerialExecutor{});
     const double correction_prefactor =
-        4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
+        -4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
     for (std::size_t particle = 0; particle < dipoles.size(); ++particle)
     {
         for (std::size_t component = 0; component < 3; ++component)

@@ -33,9 +33,9 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
     for (int i = 0; i < 3; ++i) a(i, i) = R{6};
     a(0, 1) = R{0.3};
     const PeriodicCell<R> cell(a);
-    using K = CartesianMultipoleKernel<1, 0, MultipoleKernelConvention::physical_field, R>;
+    using K = CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_potential, R>;
     const K kernel(R{.8});
-    const CartesianMultipoleKernel<1, 1, MultipoleKernelConvention::physical_field, R> gradient(
+    const CartesianMultipoleKernel<1, 2, MultipoleKernelConvention::physical_potential, R> gradient(
         R{.8});
     const StrainDerivativeKernel strain(kernel);
     std::vector<FieldKernel<R>>  kernels{kernel, gradient};

@@ -40,7 +40,7 @@ set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
 if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER must be a nonnegative integer")
 endif()
-set(LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1 CACHE STRING
+set(LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 2 CACHE STRING
     "Maximum spatial derivative order compiled into the built-in multipole extensions")
 if(NOT LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER must be a nonnegative integer")
@@ -456,6 +456,7 @@ if(BUILD_TESTING)
         tests/cpp/test_mesh_interpolation.cpp
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_multipole_representations.cpp
+        tests/cpp/test_multipole_potential.cpp
         tests/cpp/test_precision.cpp
         tests/cpp/test_periodic_cell.cpp
         tests/cpp/test_strain.cpp
@@ -482,6 +483,14 @@ if(BUILD_TESTING)
         target_link_libraries(test_multipole_high_rank
             PRIVATE libewald::ewald Catch2::Catch2WithMain)
         add_test(NAME libewald_cpp_high_rank COMMAND test_multipole_high_rank)
+    endif()
+    if(LIBEWALD_ENABLE_CUDA)
+        add_executable(test_cuda_multipole_potential tests/cuda/test_multipole_potential.cu)
+        target_compile_options(test_cuda_multipole_potential PRIVATE
+            "$<$<COMPILE_LANGUAGE:CUDA>:--diag-error=20011;--diag-error=20014>")
+        target_link_libraries(test_cuda_multipole_potential PRIVATE libewald::cuda)
+        add_test(NAME libewald_cuda_multipole_potential COMMAND test_cuda_multipole_potential)
+        set_tests_properties(libewald_cuda_multipole_potential PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     if(LIBEWALD_ENABLE_CUDA_C_API AND LIBEWALD_BUILD_C_API_KERNELS AND
        LIBEWALD_BUILD_C_API_CARTESIAN)

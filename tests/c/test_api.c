@@ -41,7 +41,7 @@ static void run(ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        1,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -51,7 +51,7 @@ static void run(ew_method method)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        1,
-                                       1,
+                                       2,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -124,36 +124,40 @@ static void check_packed_result_shapes(void)
 {
     ew_status (*factories[])(const ew_multipole_kernel_options*, ew_kernel**) = {
         ew_symmetric_multipole_create, ew_tesseral_multipole_create};
-    const unsigned order = LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 ? 1 : 0;
-    for (size_t i = 0; i < 2; ++i)
-    {
-        ew_multipole_kernel_options options = {EW_ABI_VERSION,
-                                               sizeof(ew_multipole_kernel_options),
-                                               .8,
-                                               0,
-                                               order,
-                                               EW_FLOAT64,
-                                               EW_OPENMP,
-                                               EW_KERNEL_DEFAULT};
-        ew_kernel*                  kernel  = NULL;
-        ew_kernel*                  bundle  = NULL;
-        ew_kernel_info              info;
-        OK(factories[i](&options, &kernel));
-        OK(ew_kernel_get_info(kernel, &info));
-        const size_t count = (order + 2) * (order + 3) / 2;
-        CHECK(info.result_rank == 1 && info.result_shape[0] == count);
-        OK(ew_kernel_spatial_derivative_bundle_create(kernel, order, &bundle));
-        OK(ew_kernel_get_info(bundle, &info));
-        CHECK(info.result_rank == 1 && info.result_shape[0] == (order ? 16 : 3));
-        ew_kernel_destroy(bundle);
-        ew_kernel_destroy(kernel);
-        options.flags = EW_KERNEL_STRAIN;
-        OK(factories[i](&options, &kernel));
-        OK(ew_kernel_get_info(kernel, &info));
-        CHECK(info.result_rank == 3 && info.result_shape[0] == count && info.result_shape[1] == 3 &&
-              info.result_shape[2] == 3);
-        ew_kernel_destroy(kernel);
-    }
+    for (unsigned order = 0; order <= (LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 ? 1U : 0U);
+         ++order)
+        for (size_t i = 0; i < 2; ++i)
+        {
+            ew_multipole_kernel_options options = {EW_ABI_VERSION,
+                                                   sizeof(ew_multipole_kernel_options),
+                                                   .8,
+                                                   0,
+                                                   order,
+                                                   EW_FLOAT64,
+                                                   EW_OPENMP,
+                                                   EW_KERNEL_DEFAULT};
+            ew_kernel*                  kernel  = NULL;
+            ew_kernel*                  bundle  = NULL;
+            ew_kernel_info              info;
+            OK(factories[i](&options, &kernel));
+            OK(ew_kernel_get_info(kernel, &info));
+            const size_t count = (order + 1) * (order + 2) / 2;
+            CHECK(info.result_rank == (order ? 1 : 0) &&
+                  (order == 0 || info.result_shape[0] == count));
+            OK(ew_kernel_spatial_derivative_bundle_create(kernel, order, &bundle));
+            OK(ew_kernel_get_info(bundle, &info));
+            CHECK(info.result_rank == 1 && info.result_shape[0] == (order ? 9 : 1));
+            ew_kernel_destroy(bundle);
+            ew_kernel_destroy(kernel);
+            options.flags = EW_KERNEL_STRAIN;
+            OK(factories[i](&options, &kernel));
+            OK(ew_kernel_get_info(kernel, &info));
+            CHECK(info.result_rank == (order ? 3 : 2));
+            if (order) CHECK(info.result_shape[0] == count);
+            CHECK(info.result_shape[info.result_rank - 2] == 3 &&
+                  info.result_shape[info.result_rank - 1] == 3);
+            ew_kernel_destroy(kernel);
+        }
 }
 
 static void reciprocal_reduction(void)
@@ -228,7 +232,7 @@ int main(void)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        compressed_order,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -253,7 +257,7 @@ int main(void)
                                        EW_KERNEL_DEFAULT},
         &derivative_kernel));
     OK(ew_kernel_get_info(derivative_kernel, &info));
-    CHECK(info.source_rank == 0 && info.result_rank == derivative_order + 1);
+    CHECK(info.source_rank == 0 && info.result_rank == derivative_order);
     ew_kernel_destroy(derivative_kernel);
     ew_kernel* bundle = NULL;
     ew_kernel* base   = NULL;
@@ -262,7 +266,7 @@ int main(void)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        0,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -285,7 +289,7 @@ int main(void)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        0,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
@@ -316,7 +320,7 @@ int main(void)
                                        sizeof(ew_multipole_kernel_options),
                                        .8,
                                        compressed_order,
-                                       0,
+                                       1,
                                        EW_FLOAT64,
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},

@@ -22,7 +22,7 @@ extern "C"
         size_t         struct_size;       ///< Set to sizeof(ew_multipole_kernel_options).
         double         alpha;             ///< Positive Ewald splitting parameter.
         unsigned       source_order;      ///< Multipole rank compiled by the extension.
-        unsigned       derivative_order;  ///< Field derivative rank compiled by the extension.
+        unsigned       derivative_order;  ///< Potential derivative order (0: scalar, 1: gradient).
         ew_scalar_type scalar_type;       ///< Kernel scalar precision.
         ew_backend     backend;           ///< OpenMP or CUDA execution backend.
         unsigned       flags;             ///< Combination of ew_kernel_flags values.
@@ -32,7 +32,8 @@ extern "C"
     ew_status ew_cartesian_multipole_create(const ew_multipole_kernel_options* options,
                                             ew_kernel**                        result);
     /** @brief Create a packed symmetric Cartesian multipole kernel.
-     * Result shape is (binomial(derivative_order + 3, 2)); strain appends (3, 3).
+     * Order zero has scalar shape (); D > 0 has shape (binomial(D + 2, 2)).
+     * Strain appends (3, 3). Electric field is minus the order-one result.
      */
     ew_status ew_symmetric_multipole_create(const ew_multipole_kernel_options* options,
                                             ew_kernel**                        result);

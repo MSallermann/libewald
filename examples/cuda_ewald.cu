@@ -9,12 +9,12 @@ int main()
 {
     try
     {
-        using Real = float;
-        using Kernel =
-            libewald::CartesianMultipoleKernel<1,
-                                               0,
-                                               libewald::MultipoleKernelConvention::physical_field,
-                                               Real>;
+        using Real   = float;
+        using Kernel = libewald::CartesianMultipoleKernel<
+            1,
+            1,
+            libewald::MultipoleKernelConvention::physical_potential,
+            Real>;
         libewald::Tensor<Real, 3, 3> lattice;
         for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{4};
         libewald::CudaHostBuffer<Real>     host_positions(6), host_dipoles(6), host_field(6);
@@ -65,8 +65,9 @@ int main()
         device_field.download_async({field.data(), 6}, executor);
         executor.synchronize();
         for (std::size_t particle = 0; particle < field.size(); ++particle)
-            std::cout << "Ewald dipole field " << particle << ": " << field(particle, 0) << ' '
-                      << field(particle, 1) << ' ' << field(particle, 2) << '\n';
+            std::cout << "Ewald dipole potential gradient " << particle << ": "
+                      << field(particle, 0) << ' ' << field(particle, 1) << ' '
+                      << field(particle, 2) << '\n';
     }
     catch (const std::exception& error)
     {

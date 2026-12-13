@@ -23,15 +23,15 @@ class Fields:
         self.executor = libewald.Executor(threads=2)
         charge_kernels = [
             libewald.CoulombPotentialKernel(ALPHA),
-            libewald.MultipoleKernel(ALPHA, 0),
-            libewald.MultipoleKernel(ALPHA, 0, 1),
+            libewald.MultipoleKernel(ALPHA, 0, derivative_order=1),
+            libewald.MultipoleKernel(ALPHA, 0, 2),
             libewald.CoulombPotentialKernel(ALPHA, strain=True),
-            libewald.MultipoleKernel(ALPHA, 0, strain=True),
+            libewald.MultipoleKernel(ALPHA, 0, strain=True, derivative_order=1),
         ]
         dipole_kernels = [
-            libewald.MultipoleKernel(ALPHA, 1),
-            libewald.MultipoleKernel(ALPHA, 1, 1),
-            libewald.MultipoleKernel(ALPHA, 1, strain=True),
+            libewald.MultipoleKernel(ALPHA, 1, derivative_order=1),
+            libewald.MultipoleKernel(ALPHA, 1, 2),
+            libewald.MultipoleKernel(ALPHA, 1, strain=True, derivative_order=1),
         ]
         options = (
             {} if method == "direct" else {"grid": (24, 24, 24), "spline_order": 6}
@@ -89,6 +89,10 @@ class Fields:
             self.executor,
             contexts=[mc, mc, mc],
         )
+        # Multipole derivatives are derivatives of phi; E = -grad(phi).
+        for output in (self.charge_outputs[1], self.charge_outputs[2],
+                       self.charge_outputs[4], *self.dipole_outputs):
+            output *= -1
         return self.outputs
 
 

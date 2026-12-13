@@ -78,7 +78,7 @@ def main() -> None:
     fields_plan_executor = libewald.Executor(threads=1)
     fields_plan = libewald.PreparedPlan(
         cell,
-        [libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=0)],
+        [libewald.MultipoleKernel(alpha, multipole_order=1, derivative_order=1)],
         real_space_cutoff,
         reciprocal_space_cutoff,
         fields_plan_executor,
@@ -98,6 +98,7 @@ def main() -> None:
         fields_plan_executor,
         contexts=[zero_mode],
     )
+    fields *= -1  # E = -grad(phi).
     dipole_contraction = -float(np.dot(test_dipole, fields[0]))
 
     steps = np.array([0.4, 0.2, 0.1, 0.05, 0.025])

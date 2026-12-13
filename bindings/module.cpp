@@ -655,7 +655,7 @@ std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
                                        bool               strain,
                                        const std::string& convention)
 {
-    if (convention != "physical_field" && convention != "raw_derivative")
+    if (convention != "physical_potential" && convention != "raw_derivative")
         throw py::value_error("unknown multipole convention");
     const unsigned flags = (strain ? EW_KERNEL_STRAIN : 0) |
                            (convention == "raw_derivative" ? EW_KERNEL_RAW_DERIVATIVE : 0);
@@ -773,7 +773,10 @@ PYBIND11_MODULE(_core, m)
         py::arg("dtype")          = "float64",
         py::arg("backend")        = "openmp",
         py::arg("strain")         = false,
-        py::arg("convention")     = "physical_field");
+        py::arg("convention")     = "physical_potential",
+        "Multipole potential or its Cartesian derivatives. Order 0 is scalar; "
+        "order 1 is grad(phi), whose negative is the electric field. "
+        "Symmetric/tesseral results are packed for positive orders.");
     m.def(
         "CoulombPotentialKernel",
         [](double alpha, py::object scalar, const std::string& name, bool strain)

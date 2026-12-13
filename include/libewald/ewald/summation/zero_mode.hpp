@@ -40,6 +40,32 @@ struct ZeroModeBroadcast
         }
     }
 };
+/** @brief Evaluate a position-dependent boundary term for each target.
+ * Used when a kernel supplies zero_mode(context, position), for example the
+ * linear potential whose gradient is a uniform spherical-boundary field.
+ */
+template <class Kernel, class Positions, class Results, class Executor, bool Add = false>
+struct ZeroModeAtPositions
+{
+    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
+    typename ExecutionMemory<Executor>::template Capture<typename Kernel::zero_mode_context_type>
+                              context;
+    Positions                 positions;
+    Results                   results;
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
+    {
+        typename Kernel::coordinate_type position;
+        for (std::size_t a = 0; a < 3; ++a) position(a) = positions[particle](a);
+        const auto value   = kernel.zero_mode(context, position);
+        auto       result  = results[particle];
+        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
+        for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+            if constexpr (Add)
+                result.data()[offsets[c]] += value.data()[c];
+            else
+                result.data()[offsets[c]] = value.data()[c];
+    }
+};
 }  // namespace detail
 
 /**
@@ -51,7 +77,8 @@ struct ZeroModeBroadcast
  * @param results Caller-owned output field, one tensor per particle.
  * @param executor Loop executor used to copy the uniform value.
  *
- * The reciprocal zero mode has no spatial phase and is therefore uniform. The
+ * This overload broadcasts the origin value. For position-dependent boundary
+ * potentials, use the overload accepting target positions instead. The
  * function evaluates ``kernel.zero_mode(context)`` once and copies that value
  * to every particle, overwriting results. The kernel and context are evaluated
  * on the host; CUDA copies the resulting uniform tensor into the queued task.
@@ -87,6 +114,35 @@ void zero_mode_into(const Kernel&                                               
     executor.for_each(
         results.size(),
         detail::ZeroModeBroadcast<result_type, decltype(results), Executor>{value, results});
+}
+
+/** @brief Evaluate the boundary contribution at each target position.
+ * @param kernel Kernel providing the boundary convention.
+ * @param context Global moments, volume, and boundary parameters.
+ * @param positions Target coordinates; these fix the potential's origin.
+ * @param results Output tensors, one per target; existing values are overwritten.
+ * @param executor Executor for independent target evaluations.
+ *
+ * A uniform electric boundary field corresponds to a linear potential. Use
+ * this overload for potential kernels: the overload without positions returns
+ * their value at the origin. Kernels with only a uniform zero_mode(context)
+ * continue to use a broadcast. Input and output buffers must remain alive
+ * until the executor finishes.
+ */
+template <detail::ZeroModeKernel Kernel, class Positions, ExecutionPolicy Executor>
+void zero_mode_into(const Kernel&                                                 kernel,
+                    const typename Kernel::zero_mode_context_type&                context,
+                    Positions                                                     positions,
+                    detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+                    const Executor&                                               executor)
+{
+    if constexpr (requires { kernel.zero_mode(context, typename Kernel::coordinate_type{}); })
+        executor.for_each(
+            results.size(),
+            detail::ZeroModeAtPositions<Kernel, Positions, decltype(results), Executor>{
+                kernel, context, positions, results});
+    else
+        zero_mode_into(kernel, context, results, executor);
 }
 
 }  // namespace libewald

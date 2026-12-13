@@ -13,7 +13,7 @@ namespace libewald::detail::c_api
 #endif
 #ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
 // Keep direct compilation of this internal header useful outside CMake builds.
-#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1
+#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 2
 #endif
 
 /** @brief Internal ids used by the scalar implementation translation unit. */

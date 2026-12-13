@@ -141,9 +141,9 @@ using ResultField   = libewald::TensorField<double, 3>;
 template <std::size_t Rank>
 struct MultipoleData
 {
-    using CartesianKernel = libewald::CartesianMultipoleKernel<Rank>;
-    using SymmetricKernel = libewald::SymmetricMultipoleKernel<Rank>;
-    using TesseralKernel  = libewald::TesseralMultipoleKernel<Rank>;
+    using CartesianKernel = libewald::CartesianMultipoleKernel<Rank, 1>;
+    using SymmetricKernel = libewald::SymmetricMultipoleKernel<Rank, 1>;
+    using TesseralKernel  = libewald::TesseralMultipoleKernel<Rank, 1>;
     using CartesianField =
         libewald::detail::field_for_tensor_t<typename CartesianKernel::source_type>;
     using SymmetricField =
@@ -246,19 +246,19 @@ struct Traits;
 template <std::size_t Rank>
 struct Traits<Rank, Representation::cartesian>
 {
-    using Kernel = libewald::CartesianMultipoleKernel<Rank>;
+    using Kernel = libewald::CartesianMultipoleKernel<Rank, 1>;
 };
 
 template <std::size_t Rank>
 struct Traits<Rank, Representation::symmetric>
 {
-    using Kernel = libewald::SymmetricMultipoleKernel<Rank>;
+    using Kernel = libewald::SymmetricMultipoleKernel<Rank, 1>;
 };
 
 template <std::size_t Rank>
 struct Traits<Rank, Representation::tesseral>
 {
-    using Kernel = libewald::TesseralMultipoleKernel<Rank>;
+    using Kernel = libewald::TesseralMultipoleKernel<Rank, 1>;
 };
 
 struct Timing

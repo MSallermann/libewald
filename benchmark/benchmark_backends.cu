@@ -25,7 +25,7 @@ constexpr std::size_t particles = 1024;
 constexpr std::size_t mesh_size = 64;
 constexpr double      alpha = 0.7, real_cutoff = 5.0, reciprocal_cutoff = 5.0, skin = 0.5;
 const double          cell_length = 6.0 * std::cbrt(double(particles) / 32.0);
-using Kernel                      = libewald::CartesianMultipoleKernel<1, 0>;
+using Kernel                      = libewald::CartesianMultipoleKernel<1, 1>;
 using Field                       = libewald::TensorField<double, 3>;
 
 struct Timing

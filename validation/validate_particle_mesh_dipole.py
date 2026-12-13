@@ -135,7 +135,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
     """Compare direct and mesh dipole fields over grids and spline orders."""
     positions, dipoles = make_configuration(args)
     cell = np.asarray(np.eye(3) * args.cell_length)
-    kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
+    kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=1)
     zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=abs(np.linalg.det(cell)),
@@ -163,7 +163,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
             direct_plan_executor,
             contexts=[zero_mode],
         )
-        return values
+        return -values  # E = -grad(phi).
 
     reference = direct_sum(positions)
     reference_norm = float(np.linalg.norm(reference))
@@ -228,6 +228,7 @@ def run_sweep(args: argparse.Namespace) -> list[dict]:
                     mesh_plan_executor,
                     contexts=[zero_mode],
                 )
+                mesh *= -1  # E = -grad(phi).
                 if baseline_error is None:
                     baseline_error = mesh - direct
                 samples.append(

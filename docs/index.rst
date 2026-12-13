@@ -1,34 +1,57 @@
 libewald
 ========
 
-libewald is a C++20 library with Python bindings for Ewald summation of
-long-range, tensor-valued functions using analytical kernels.
+libewald evaluates long-range interactions in three-dimensional periodic cells
+using direct Ewald or particle-mesh Ewald (PME). Built-in kernels include Coulomb,
+Yukawa, and multipole fields. C++ applications can supply custom analytical
+kernels; C and Python interfaces expose the compiled evaluator.
+
+Start with :doc:`installation`, then :doc:`getting_started`. The latter explains
+a complete calculation, its inputs, and what the returned field means.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Contents
+   :maxdepth: 1
+   :caption: Start here
 
+   installation
+   getting_started
    workflow
-   c_api
-   precision
-   cuda
-   ewald_sum
-   field_convergence
-   performance
    python
-   tensors
+   c_api
+   cuda
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Representing a physical system
+
    periodic_cells
-   lattice_vectors
-   real_space_sum
-   neighbor_list
-   reciprocal_space_sum
-   mesh_interpolation
-   particle_mesh_sum
-   self_correction
+   multipoles
+   tensors
+   precision
+   kernels
    observables
    strain
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Numerical methods and performance
+
+   ewald_sum
+   real_space_sum
+   reciprocal_space_sum
+   particle_mesh_sum
+   mesh_interpolation
+   self_correction
    zero_mode
-   kernels
+   lattice_vectors
+   field_convergence
+   neighbor_list
+   performance
+
+.. toctree::
+   :maxdepth: 1
+   :caption: API reference
+
    api
 
 Building the documentation

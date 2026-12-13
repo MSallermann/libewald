@@ -28,8 +28,8 @@ void require_close(const Left& left, const Right& right, double tolerance = 1.0e
 
 TEST_CASE("Packed multipole contractions accept prepared layouts", "[multipole][contraction]")
 {
-    using Symmetric = libewald::SymmetricMultipoleKernel<1>;
-    using Tesseral  = libewald::TesseralMultipoleKernel<1>;
+    using Symmetric = libewald::SymmetricMultipoleKernel<1, 1>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<1, 1>;
 
     libewald::Tensor<double, 3> displacement;
     displacement(0) = 0.7;
@@ -70,9 +70,9 @@ TEST_CASE("Packed multipole contractions accept prepared layouts", "[multipole][
 #ifdef LIBEWALD_HAS_FFTW
 TEST_CASE("Compressed multipole representations agree through PME", "[multipole][pme]")
 {
-    using Cartesian = libewald::CartesianMultipoleKernel<2>;
-    using Symmetric = libewald::SymmetricMultipoleKernel<2>;
-    using Tesseral  = libewald::TesseralMultipoleKernel<2>;
+    using Cartesian = libewald::CartesianMultipoleKernel<2, 1>;
+    using Symmetric = libewald::SymmetricMultipoleKernel<2, 1>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<2, 1>;
 
     libewald::TensorField<double, 3> positions(2);
     positions(1, 0) = 2.0 * std::numbers::pi / 5.0;
@@ -191,7 +191,7 @@ void check_packed_derivatives(const Source&     source,
     {
         constexpr auto rank = base_rank + Order;
         using Kernel        = typename Base::template spatial_derivative_kernel<Order>;
-        using Cartesian     = libewald::CartesianMultipoleKernel<Base::multipole_order, rank - 1>;
+        using Cartesian     = libewald::CartesianMultipoleKernel<Base::multipole_order, rank>;
         const Kernel    kernel(0.7);
         const Cartesian cartesian(0.7);
         const auto      op = kernel.real_space(r);
@@ -270,8 +270,8 @@ void check_packed_derivatives(const Source&     source,
 TEST_CASE("Symmetric and tesseral results retain full field symmetry through bundles",
           "[multipole][derivatives][strain]")
 {
-    using Symmetric = libewald::SymmetricMultipoleKernel<2>;
-    using Tesseral  = libewald::TesseralMultipoleKernel<2>;
+    using Symmetric = libewald::SymmetricMultipoleKernel<2, 1>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<2, 1>;
     static_assert(std::same_as<Symmetric::result_type, Tesseral::result_type>);
     static_assert(libewald::SpatialDerivativeBundle<Symmetric, 4>::result_type::size == 55);
     static_assert(libewald::SpatialDerivativeBundle<Tesseral, 4>::result_type::size == 55);
@@ -291,15 +291,15 @@ TEST_CASE("Packed bundles support scalar sources and nonzero base derivative ord
 {
     libewald::Tensor<double> charge;
     charge() = 0.8;
-    check_packed_derivatives<libewald::SymmetricMultipoleKernel<0>>(
+    check_packed_derivatives<libewald::SymmetricMultipoleKernel<0, 1>>(
         charge, charge, std::make_index_sequence<5>{});
-    check_packed_derivatives<libewald::TesseralMultipoleKernel<0, 1>>(
+    check_packed_derivatives<libewald::TesseralMultipoleKernel<0, 2>>(
         charge, charge, std::make_index_sequence<5>{});
-    libewald::SymmetricMultipoleKernel<1>::source_type dipole;
+    libewald::SymmetricMultipoleKernel<1, 1>::source_type dipole;
     dipole(0) = 0.2;
     dipole(1) = -0.5;
     dipole(2) = 0.3;
-    check_packed_derivatives<libewald::SymmetricMultipoleKernel<1>>(
+    check_packed_derivatives<libewald::SymmetricMultipoleKernel<1, 1>>(
         dipole, dipole, std::make_index_sequence<5>{});
 }
 
@@ -307,9 +307,11 @@ TEST_CASE("Packed bundles support scalar sources and nonzero base derivative ord
 TEST_CASE("Packed derivative bundles preserve direct and PME evaluations",
           "[multipole][derivatives][pme]")
 {
-    using Cartesian = libewald::SpatialDerivativeBundle<libewald::CartesianMultipoleKernel<1>, 4>;
-    using Symmetric = libewald::SpatialDerivativeBundle<libewald::SymmetricMultipoleKernel<1>, 4>;
-    using Tesseral  = libewald::SpatialDerivativeBundle<libewald::TesseralMultipoleKernel<1>, 4>;
+    using Cartesian =
+        libewald::SpatialDerivativeBundle<libewald::CartesianMultipoleKernel<1, 1>, 4>;
+    using Symmetric =
+        libewald::SpatialDerivativeBundle<libewald::SymmetricMultipoleKernel<1, 1>, 4>;
+    using Tesseral = libewald::SpatialDerivativeBundle<libewald::TesseralMultipoleKernel<1, 1>, 4>;
     libewald::TensorField<double, 3> positions(2), sources(2), tesseral_sources(2);
     positions(1, 0) = 1.2;
     positions(1, 1) = 0.4;
@@ -329,9 +331,9 @@ TEST_CASE("Packed derivative bundles preserve direct and PME evaluations",
     context.volume                = cell.volume();
     context.external_permittivity = 1;
     context.total_dipole(0)       = 0.1;
-    const Cartesian cartesian(libewald::CartesianMultipoleKernel<1>(0.7));
-    const Symmetric symmetric(libewald::SymmetricMultipoleKernel<1>(0.7));
-    const Tesseral  tesseral(libewald::TesseralMultipoleKernel<1>(0.7));
+    const Cartesian cartesian(libewald::CartesianMultipoleKernel<1, 1>(0.7));
+    const Symmetric symmetric(libewald::SymmetricMultipoleKernel<1, 1>(0.7));
+    const Tesseral  tesseral(libewald::TesseralMultipoleKernel<1, 1>(0.7));
     for (bool mesh : {false, true})
     {
         const auto evaluate = [&](const auto& kernel, const auto& input)
@@ -366,9 +368,9 @@ TEST_CASE("Packed derivative bundles preserve direct and PME evaluations",
 TEST_CASE("Packed field operators retain conversion, strides and reciprocal strain",
           "[multipole][contraction][strain]")
 {
-    using Cartesian = libewald::CartesianMultipoleKernel<2, 2>;
-    using Symmetric = libewald::SymmetricMultipoleKernel<2, 2>;
-    using Tesseral  = libewald::TesseralMultipoleKernel<2, 2>;
+    using Cartesian = libewald::CartesianMultipoleKernel<2, 3>;
+    using Symmetric = libewald::SymmetricMultipoleKernel<2, 3>;
+    using Tesseral  = libewald::TesseralMultipoleKernel<2, 3>;
     libewald::Tensor<double, 3> r;
     r(0) = 0.7;
     r(1) = -0.3;

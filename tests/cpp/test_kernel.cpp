@@ -93,7 +93,7 @@ TEST_CASE("An Ewald kernel provides all required analytical contributions", "[ke
 TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k factors",
           "[kernel][derivatives]")
 {
-    using Base   = libewald::CartesianMultipoleKernel<0>;
+    using Base   = libewald::CartesianMultipoleKernel<0, 1>;
     using Bundle = libewald::SpatialDerivativeBundle<Base, 2>;
     using Layout = libewald::SpatialDerivativeLayout<2>;
     static_assert(!libewald::SpatialDerivativeProvider<ScalarKernel, 1>);
@@ -149,7 +149,7 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
 TEST_CASE("Spatial derivative bundles retain source-component directional derivatives",
           "[kernel][derivatives]")
 {
-    using Base   = libewald::CartesianMultipoleKernel<1>;
+    using Base   = libewald::CartesianMultipoleKernel<1, 1>;
     using Bundle = libewald::SpatialDerivativeBundle<Base, 1>;
 
     Bundle                      bundle(Base{0.7});

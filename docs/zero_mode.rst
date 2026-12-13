@@ -40,8 +40,8 @@ it contains the total dipole, cell volume, and exterior relative permittivity:
    #include <libewald/kernels/cartesian_multipole.hpp>
    #include <libewald/ewald/summation/zero_mode.hpp>
 
-   libewald::CartesianMultipoleKernel<1, 0> kernel(0.7);
-   libewald::CartesianMultipoleKernel<1, 0>::zero_mode_context_type context;
+   libewald::CartesianMultipoleKernel<1, 1> kernel(0.7);
+   libewald::CartesianMultipoleKernel<1, 1>::zero_mode_context_type context;
    context.total_dipole(0) = 1.0;
    context.volume = cell.volume();
    context.external_permittivity = 1.0;  // Vacuum boundary.
@@ -50,15 +50,20 @@ it contains the total dipole, cell volume, and exterior relative permittivity:
    libewald::OpenMPExecutor executor;
    libewald::zero_mode_into(kernel, context, field.view(), executor);
 
-The default exterior permittivity of the dipole context is infinity, which
-represents conducting boundary conditions and produces a zero contribution.
-The scalar-charge Coulomb field uses the same context because its boundary
-field is determined by the total dipole moment of the charges. Positive field
-derivatives and the quadrupole reciprocal operator approach zero at the origin,
-so their context values do not affect the result. The ordinary scalar Coulomb
-potential uses a separate charge zero-mode convention. The quadrupole
-reciprocal operator approaches zero as
-:math:`k^2`, so its empty context returns the ordinary vanishing zero mode.
+The example returns the boundary **potential gradient**, whose negative is
+the electric field. With total dipole M and exterior permittivity epsilon,
+let C = 4*pi/((2*epsilon+1)*volume). The order-zero multipole kernel returns
+the linear boundary potential C M·r and order one returns C M. Orders two
+and above vanish. Infinite exterior permittivity gives zero for every order.
+
+For potential results, use ``zero_mode_into(kernel, context, positions.view(),
+results.view(), executor)``. The overload without positions returns the value
+at the origin; complete prepared evaluations supply target positions
+automatically. The origin fixes the additive constant of this boundary
+potential. Charge sources use ``sum(q_i*r_i)`` as the total dipole; dipole
+sources use the sum of their Cartesian moments. Higher source ranks retain
+the built-in zero boundary convention. ``CoulombPotentialKernel`` instead
+uses its separate convention of a zero scalar zero mode.
 
 For the Yukawa kernel, the Fourier transform is finite at the origin. Its
 context contains the total charge ``Q`` and cell volume, and the returned mode

@@ -14,7 +14,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 6u
+#define EW_ABI_VERSION 7u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {

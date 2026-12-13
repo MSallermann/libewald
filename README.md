@@ -1,55 +1,68 @@
 # libewald
 
-C++20 library with C and Python interfaces for Ewald summation of long-range,
-tensor-valued functions using analytical kernels.
+libewald evaluates long-range interactions in three-dimensional periodic cells
+using direct Ewald or particle-mesh Ewald (PME). It provides Coulomb, Yukawa,
+and multipole kernels, spatial and cell derivatives, and CPU and CUDA execution.
+You can use it from C++, C, or Python; C++ also supports custom analytical kernels.
 
-The C and Python interfaces are optional. The default CMake build provides the
-C++ template library and its prepared runtime-sized evaluation interface;
-enable `-DLIBEWALD_BUILD_C_API=ON` for the C ABI. Python
-builds enable this option automatically.
+## Start here
 
-The C++ API supports `float` and `double`; see [scalar precision](docs/precision.rst).
-Include `<libewald/core.hpp>` for the dependency-light tensor, execution, and
-kernel building blocks, `<libewald/ewald/evaluation.hpp>` for prepared field
-evaluation, or `<libewald/ewald.hpp>` for the complete C++ API. Validation-only
-field convergence helpers are available from
-`<libewald/ewald/convergence.hpp>`.
-The CPU particle-mesh backend uses the single- and double-precision FFTW 3
-libraries, including their threaded variants. Configure with
-`-DLIBEWALD_ENABLE_FFTW=OFF` to build without that adapter.
-The optional [CUDA backend](docs/cuda.rst) supports direct and particle-mesh
-Ewald evaluation using cuFFT, with explicit device buffers and streams.
+1. [Install the library](docs/installation.rst).
+2. [Run and understand a first calculation](docs/getting_started.rst).
+3. Follow the [C++](docs/workflow.rst), [Python](docs/python.rst), or
+   [C](docs/c_api.rst) guide for your application.
 
-Start with `examples/prepared_plan.cpp` and the [prepared evaluation guide](docs/workflow.rst),
-then see the [charge-and-dipole examples](examples/). The [kernel capability guide](docs/kernels.rst)
-lists the information custom kernels provide and which calculations it enables.
-The [C interface](docs/c_api.rst) supports the same prepared workflow and
-compiled custom kernels; see [the minimal C example](examples/prepared_plan.c)
-and [the custom-kernel C example](examples/prepared_fields.c). The same minimal
-workflow is available in [Python](examples/prepared_plan.py).
+The library returns fields and derivatives. Your application combines them with
+its sources to obtain energies, forces, torques, and virials. The
+[observables guide](docs/observables.rst) explains these contractions; the
+[strain guide](docs/strain.rst) covers cell derivatives and global reductions.
 
-## Build and test
+## Python from a source checkout
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
-
-## Python
+You need a C++20 compiler, OpenMP, and FFTW development libraries (single and
+double precision, including their threaded variants). See the
+[installation guide](docs/installation.rst) for dependencies and build options.
 
 ```sh
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test]'
-python -m pytest
+python -m pip install .
+python examples/prepared_plan.py
 ```
 
-The [Python API](docs/python.rst) calls the C library through a thin pybind11
-wrapper. Run `python examples/dipole_observables.py` for mixed charge/dipole
-energies, forces, torques, source gradients and virials. Matching
-[C](examples/dipole_observables.c) and [C++](examples/dipole_observables.cpp)
-examples use the same configuration.
+This compiles the bindings and built-in kernels. It does not require you to
+build or run the test suite. For development, install with `-e '.[test]'` and
+run `python -m pytest`.
+
+## C++ and C installation
+
+From the source checkout:
+
+```sh
+cmake -S . -B build/install -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build/install --parallel 2
+cmake --install build/install
+```
+
+Downstream C++ projects use `find_package(libewald CONFIG REQUIRED)` and link
+`libewald::ewald`. Enable `-DLIBEWALD_BUILD_C_API=ON` to install the C interface
+and compiled kernel libraries. The [installation guide](docs/installation.rst)
+contains complete downstream CMake examples for both interfaces.
+
+Both precisions are supported; see [scalar precision](docs/precision.rst).
+The [CUDA guide](docs/cuda.rst) describes device execution, and the installation
+guide explains the separate native and C/Python CUDA build options.
+
+## Build and test the C++ library
+
+Use a separate development build:
+
+```sh
+cmake -S . -B build/dev -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/dev --parallel 2
+ctest --test-dir build/dev --output-on-failure
+```
 
 ## Validation
 

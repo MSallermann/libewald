@@ -22,10 +22,10 @@ def main() -> None:
         volume=abs(np.linalg.det(cell)),
     )
     field_kernel = libewald.MultipoleKernel(
-        alpha, multipole_order=0, derivative_order=0
+        alpha, multipole_order=0, derivative_order=1
     )
     gradient_kernel = libewald.MultipoleKernel(
-        alpha, multipole_order=0, derivative_order=1
+        alpha, multipole_order=0, derivative_order=2
     )
     real_cutoff = 7.0
     reciprocal_cutoff = 7.0
@@ -50,7 +50,7 @@ def main() -> None:
         plan_executor,
         contexts=[zero_mode],
     )
-    gradient = values[0]
+    gradient = -values[0]
 
     approximations: list[np.ndarray] = []
     for step in (2.0e-3, 1.0e-3, 5.0e-4):
@@ -79,7 +79,7 @@ def main() -> None:
                 plan_executor,
                 contexts=[zero_mode],
             )
-            field_plus = values[0]
+            field_plus = -values[0]
             plan_executor = libewald.Executor(threads=1)
             plan = libewald.PreparedPlan(
                 cell, [field_kernel], real_cutoff, reciprocal_cutoff, plan_executor
@@ -99,7 +99,7 @@ def main() -> None:
                 plan_executor,
                 contexts=[zero_mode],
             )
-            field_minus = values[0]
+            field_minus = -values[0]
             finite_difference[:, derivative_axis] = (field_plus - field_minus) / (
                 2.0 * step
             )

@@ -20,16 +20,17 @@ def test_reciprocal_strain_matches_interpolated_fields(dtype, representation, or
     targets = np.array([[0.3, -0.4, 0.1], [0.2, 0.7, -0.6]], dtype=dtype)
     # Nonuniform, strided weights exercise the host metadata conversion.
     weights = np.array([0.7, 9.0, -0.2, 9.0, 1.3, 9.0], dtype=dtype)[::2]
-    k = ew.MultipoleKernel(0.8, source_rank, representation=representation, dtype=dtype)
+    k = ew.MultipoleKernel(0.8, source_rank, representation=representation, dtype=dtype, derivative_order=1)
     strain = ew.MultipoleKernel(
-        0.8, source_rank, representation=representation, dtype=dtype, strain=True
+        0.8, source_rank, representation=representation, dtype=dtype, strain=True,
+        derivative_order=1,
     )
     options = dict(grid=(12, 14, 16), spline_order=order)
     plan = ew.PreparedPlan(cell, [k, strain], 2.0, 2.5, e, **options)
     sw = plan.make_workspace(e)
     # Target coefficients live in Cartesian result space, even for tesseral sources.
     target = ew.PreparedPlan(
-        cell, [ew.MultipoleKernel(0.8, 1, dtype=dtype)], 2.0, 2.5, e, **options
+        cell, [ew.MultipoleKernel(0.8, 1, dtype=dtype, derivative_order=1)], 2.0, 2.5, e, **options
     )
     tw = target.make_workspace(e)
     reduction = ew.PreparedReciprocalStrain(cell, k, 2.5, e, weights=weights, **options)
@@ -119,10 +120,10 @@ def test_reciprocal_strain_rejects_incompatible_spectra(mismatch):
 
 def test_reciprocal_strain_weights_validation():
     e = ew.Executor(threads=1)
-    k = ew.MultipoleKernel(0.8, 1)
+    k = ew.MultipoleKernel(0.8, 1, derivative_order=1)
     with pytest.raises(NotImplementedError):
         ew.PreparedReciprocalStrain(
-            np.eye(3) * 6, ew.MultipoleKernel(0.8, 1, strain=True),
+            np.eye(3) * 6, ew.MultipoleKernel(0.8, 1, strain=True, derivative_order=1),
             2.5, e, grid=(12, 12, 12),
         )
     for weights in (np.ones(2), np.ones(3, dtype=np.float32), np.full(3, np.nan)):

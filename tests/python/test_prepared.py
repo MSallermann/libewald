@@ -28,8 +28,8 @@ def system(request):
 def prepared(system, mesh=False):
     dtype, cell, positions, sources = system
     executor = ew.Executor(threads=2)
-    kernels = [ew.MultipoleKernel(0.8, 1, d, dtype=dtype) for d in (0, 1)]
-    kernels += [ew.MultipoleKernel(0.8, 1, dtype=dtype, strain=True)]
+    kernels = [ew.MultipoleKernel(0.8, 1, d + 1, dtype=dtype) for d in (0, 1)]
+    kernels += [ew.MultipoleKernel(0.8, 1, dtype=dtype, strain=True, derivative_order=1)]
     options = dict(grid=(24, 24, 24), spline_order=6) if mesh else {}
     plan = ew.PreparedPlan(cell, kernels, 2.0, 2.5, executor, **options)
     scratch = plan.make_workspace(executor)
@@ -131,14 +131,15 @@ def test_compressed_multipole_factories_support_rank_four(representation, expect
     if MAX_MULTIPOLE_ORDER < 4:
         pytest.skip("rank four disabled in this test build")
     kernel = ew.MultipoleKernel(
-        0.8, multipole_order=4, representation=representation
+        0.8, multipole_order=4, representation=representation,
+        derivative_order=1,
     )
     assert kernel.source_shape == expected_shape
     assert kernel.result_shape == (3,)
 
 
 def test_spatial_derivative_bundle_uses_layout_helpers():
-    kernel = ew.MultipoleKernel(0.8, multipole_order=0).spatial_derivative_bundle()
+    kernel = ew.MultipoleKernel(0.8, multipole_order=0, derivative_order=1).spatial_derivative_bundle()
     assert kernel.source_shape == ()
     assert kernel.result_shape == (3, 4)
     assert ew.spatial_derivative_channel_count(1) == 4
@@ -148,17 +149,17 @@ def test_spatial_derivative_bundle_uses_layout_helpers():
 
 @pytest.mark.parametrize("representation", ["symmetric", "tesseral"])
 def test_compressed_field_and_bundle_shapes(representation):
-    kernel = ew.MultipoleKernel(0.8, multipole_order=0, representation=representation)
+    kernel = ew.MultipoleKernel(0.8, multipole_order=0, representation=representation, derivative_order=1)
     assert kernel.spatial_derivative_bundle(order=1).result_shape == (9,)
     derivative = ew.MultipoleKernel(
-        0.8, multipole_order=0, derivative_order=1, representation=representation
+        0.8, multipole_order=0, derivative_order=2, representation=representation
     )
     assert derivative.result_shape == (6,)
     assert derivative.spatial_derivative_bundle(order=1).result_shape == (16,)
     strain = ew.MultipoleKernel(
         0.8,
         multipole_order=0,
-        derivative_order=1,
+        derivative_order=2,
         representation=representation,
         strain=True,
     )
@@ -268,7 +269,7 @@ def test_builtin_strain_finite_difference(kind, mesh):
         order = {"charge": 0, "dipole": 1, "quadrupole": 2}[kind]
         if order > MAX_MULTIPOLE_ORDER:
             pytest.skip("multipole rank disabled in this test build")
-        factory = lambda strain: ew.MultipoleKernel(0.8, order, strain=strain)
+        factory = lambda strain: ew.MultipoleKernel(0.8, order, strain=strain, derivative_order=1)
         sources = (
             np.arange(2 * 3**order, dtype=float).reshape((2,) + (3,) * order) / 7
         )
@@ -369,7 +370,8 @@ def test_custom_compiled_factory():
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("representation", ["scalar", "cartesian", "symmetric", "tesseral"])
-def test_cuda_arrays(dtype, representation):
+@pytest.mark.parametrize("derivative_order", [0, 1])
+def test_cuda_arrays(dtype, representation, derivative_order):
     """Use actual CUDA allocations without requiring CuPy as a test dependency."""
     import ctypes.util
 
@@ -448,7 +450,8 @@ def test_cuda_arrays(dtype, representation):
         if representation == "scalar":
             return ew.CoulombPotentialKernel(0.8, dtype=dtype, backend=backend, strain=strain)
         return ew.MultipoleKernel(
-            0.8, 1, representation=representation, dtype=dtype, backend=backend, strain=strain
+            0.8, 1, representation=representation, dtype=dtype, backend=backend, strain=strain,
+            derivative_order=derivative_order,
         )
 
     for grid in (None, (24,) * 3):
@@ -493,15 +496,26 @@ def test_cuda_arrays(dtype, representation):
             )
             result = DeviceArray(np.zeros((3, 3), dtype=dtype))
             scratch = reduction.make_workspace(executor)
+            target_plan, target_work, targets = plan, workspace, sources
+            if derivative_order == 0 and representation != "scalar":
+                targets = np.array([0.3, -0.8], dtype=dtype)
+                device_targets = DeviceArray(targets)
+                target_plan = ew.PreparedPlan(
+                    np.eye(3) * 6,
+                    [ew.CoulombPotentialKernel(0.8, dtype=dtype, backend="cuda")],
+                    2, 2.5, executor, grid=grid,
+                )
+                target_work = target_plan.make_workspace(executor)
+                target_plan.assign_source_spectrum(a, device_targets, target_work, executor)
             for assign_only in (False, True):
                 if assign_only:
                     plan.assign_source_spectrum(a, b, workspace, executor)
                 reduction.evaluate_into(
-                    plan, workspace, plan, workspace, result, scratch, executor
+                    plan, workspace, target_plan, target_work, result, scratch, executor
                 )
                 np.testing.assert_allclose(
                     result.download(),
-                    0.5 * np.tensordot(sources, expected[1], axes=sources.ndim),
+                    0.5 * np.tensordot(targets, expected[1], axes=targets.ndim),
                     rtol=0, atol=1e-6 if dtype == np.float32 else 1e-12,
                 )
 
@@ -530,8 +544,8 @@ def test_builtin_neighbors_and_minimum_grid(system):
 def test_raw_convention_and_bad_parameters():
     e = ew.Executor(threads=1)
     kernels = [
-        ew.MultipoleKernel(0.8, 0, convention=convention)
-        for convention in ("physical_field", "raw_derivative")
+        ew.MultipoleKernel(0.8, 0, convention=convention, derivative_order=1)
+        for convention in ("physical_potential", "raw_derivative")
     ]
     p = ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e)
     c = ew.MultipoleZeroModeContext([0, 0, 0], 216)
@@ -544,10 +558,11 @@ def test_raw_convention_and_bad_parameters():
         e,
         contexts=[c, c],
     )
-    np.testing.assert_array_equal(outputs[0], -outputs[1])
+    # Rank-zero sources have the same sign in both conventions.
+    np.testing.assert_array_equal(outputs[0], outputs[1])
     with pytest.raises(ValueError):
         ew.YukawaChargeKernel(0.8, -0.1)
     with pytest.raises(NotImplementedError):
-        ew.MultipoleKernel(0.8, 65535)
+        ew.MultipoleKernel(0.8, 65535, derivative_order=1)
     with pytest.raises(ValueError):
         ew.PreparedPlan(np.eye(3) * 6, kernels, 2, 2.5, e, grid=(0, 0, 0))

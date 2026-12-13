@@ -105,7 +105,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
 {
     constexpr double                               alpha = 0.8;
     const auto                                     cell  = reciprocal_unit_cell();
-    const libewald::CartesianMultipoleKernel<1, 0> kernel(alpha);
+    const libewald::CartesianMultipoleKernel<1, 1> kernel(alpha);
 
     libewald::TensorField<double, 3> positions(1);
     positions(0, 0) = 0.3;
@@ -114,7 +114,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
     double                                     source_storage[4]{1.0, 2.0, -1.0, 0.0};
     libewald::TensorFieldView<const double, 3> dipoles(source_storage, 1, {4, 1});
 
-    libewald::CartesianMultipoleKernel<1, 0>::zero_mode_context_type zero_mode_context;
+    libewald::CartesianMultipoleKernel<1, 1>::zero_mode_context_type zero_mode_context;
     for (std::size_t component = 0; component < 3; ++component)
     {
         zero_mode_context.total_dipole(component) = dipoles(0, component);
@@ -133,7 +133,7 @@ TEST_CASE("Complete dipole Ewald sum includes its boundary zero mode", "[ewald_s
                                                       .reciprocal_space = 0.5,
                                                   },
                                                   zero_mode_context);
-    const double prefactor = 4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0 -
+    const double prefactor = -4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0 +
                              4.0 * std::numbers::pi / (3.0 * cell.volume());
 
     for (std::size_t component = 0; component < 3; ++component)

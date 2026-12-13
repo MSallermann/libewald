@@ -14,8 +14,8 @@ extern "C" ew_status test_reciprocal_kernel(unsigned kind, int strain, ew_kernel
         return c_api::export_kernel<OpenMPExecutor>(
             out, "test.multipole.f64", [] { return K(0.8); });
     };
-    if (kind == 0) return make.template operator()<SymmetricMultipoleKernel<4, 1>>();
-    if (kind == 1) return make.template operator()<TesseralMultipoleKernel<4, 1>>();
-    if (kind == 2) return make.template operator()<SymmetricMultipoleKernel<2, 0>>();
+    if (kind == 0) return make.template operator()<SymmetricMultipoleKernel<4, 2>>();
+    if (kind == 1) return make.template operator()<TesseralMultipoleKernel<4, 2>>();
+    if (kind == 2) return make.template operator()<SymmetricMultipoleKernel<2, 1>>();
     return ew_report_error(EW_INVALID_ARGUMENT, "Unknown test kernel");
 }

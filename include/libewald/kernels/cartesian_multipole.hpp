@@ -23,8 +23,9 @@ namespace libewald
  *
  * The same context is used by scalar-charge fields and explicit dipole fields:
  * in both cases ``total_dipole`` is the first moment that determines the
- * boundary-dependent uniform field. Multipoles of higher rank and spatial
- * derivatives have a vanishing zero mode, but retain this context type so one
+ * boundary-dependent linear potential and uniform potential gradient. Higher
+ * source ranks and potential derivatives of order two or more use a zero
+ * boundary contribution, but retain this context type so one
  * generic kernel can represent all of them.
  */
 template <std::floating_point Real = double>
@@ -39,8 +40,8 @@ struct MultipoleZeroModeContext
 /** @brief Sign convention used by a multipole interaction operator. */
 enum class MultipoleKernelConvention
 {
-    physical_field,  ///< Include the electric-field sign for the source rank.
-    raw_derivative   ///< Represent the unsigned Cartesian derivative tensor.
+    physical_potential,  ///< Include the potential source sign (-1)^MultipoleOrder.
+    raw_derivative       ///< Represent the unsigned Cartesian derivative tensor.
 };
 
 namespace detail
@@ -318,26 +319,25 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
  * @brief Gaussian Ewald kernel for a Cartesian multipole and its derivatives.
  * @tparam Real Floating-point scalar used for coordinates, sources, and results.
  * @tparam MultipoleOrder Rank of each source multipole.
- * @tparam DerivativeOrder Number of spatial derivatives applied to the field.
+ * @tparam DerivativeOrder Number of spatial derivatives applied to the potential.
  * @tparam Convention Sign convention for the source multipole coupling.
  *
- * The kernel evaluates
+ * The order-zero result is the scalar potential. Order D returns its D-th
+ * Cartesian derivative; in particular, the electric field is minus the
+ * order-one result. With source rank L the unsplit interaction is
  *
  * @f[
- *   T_{a_0\ldots a_m b_0\ldots b_l}(\mathbf r)
- *   = C_l\partial_{a_0}\cdots\partial_{a_m}
- *     \partial_{b_0}\cdots\partial_{b_l}\frac{1}{r},
+ *   K_{a_1\ldots a_D,b_1\ldots b_L}(\mathbf r)
+ *   = C_L\partial_{a_1}\cdots\partial_{a_D}
+ *     \partial_{b_1}\cdots\partial_{b_L}\frac{1}{r},
  * @f]
  *
- * where ``l = MultipoleOrder``, ``m = DerivativeOrder``, and ``C_l`` is the
- * source-rank electric-field sign for ``physical_field`` or one for
- * ``raw_derivative``. The leading axes produce the requested field (or field
- * derivative), and the trailing axes contract with the source multipole.
- *
- * ``MultipoleOrder == 0`` gives a scalar-charge Coulomb field. ``MultipoleOrder
- * == 1`` gives the field of point dipoles. Higher source ranks use the same
- * derivative and contraction machinery. All result and source axes have
- * compile-time extent three.
+ * where C_L = (-1)^L for physical_potential and C_L = 1 for raw_derivative.
+ * Empty index lists mean no differentiation. Leading axes belong to the
+ * result; trailing axes contract with the supplied source moment. Moment
+ * normalization factors, such as factorials, belong in the supplied moments.
+ * Rank-zero sources are charges and rank-one sources are Cartesian dipoles.
+ * All non-scalar source and result axes have compile-time extent three.
  *
  * Odd total derivative ranks have purely imaginary reciprocal operators. They
  * use ``SplitComplexOperator`` while even ranks retain the cheaper real-tensor
@@ -345,17 +345,17 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
  */
 template <std::size_t               MultipoleOrder,
           std::size_t               DerivativeOrder = 0,
-          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_field,
+          MultipoleKernelConvention Convention      = MultipoleKernelConvention::physical_potential,
           std::floating_point       Real            = double>
 class CartesianMultipoleKernel
 {
-    static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder + 1;
+    static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder;
     using operator_tensor_type                 = detail::CartesianTensor<operator_rank, Real>;
 
    public:
     /// Rank of each source multipole.
     static constexpr std::size_t multipole_order = MultipoleOrder;
-    /// Number of spatial derivatives of the electric field.
+    /// Number of spatial derivatives of the potential.
     static constexpr std::size_t derivative_order = DerivativeOrder;
     /** @brief Precision used throughout the kernel. */
     using scalar_type = Real;
@@ -364,9 +364,9 @@ class CartesianMultipoleKernel
     using coordinate_type = Tensor<Real, 3>;
     /// Cartesian point multipole source.
     using source_type = detail::CartesianTensor<MultipoleOrder, Real>;
-    /// Electric field tensor with rank ``DerivativeOrder + 1``.
-    using result_type = detail::CartesianTensor<DerivativeOrder + 1, Real>;
-    /// Short-range derivative operator with rank ``DerivativeOrder + 1``.
+    /// Potential derivative tensor with rank ``DerivativeOrder``.
+    using result_type = detail::CartesianTensor<DerivativeOrder, Real>;
+    /// Short-range operator with source and result axes.
     using real_space_operator_type = operator_tensor_type;
     /// Real operator for even rank; split-complex operator for odd rank.
     using reciprocal_space_operator_type =
@@ -414,7 +414,7 @@ class CartesianMultipoleKernel
     /**
      * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
      * @param displacement Nonzero real-space displacement vector.
-     * @return Rank-``DerivativeOrder + 1`` short-range operator.
+     * @return Rank-``MultipoleOrder + DerivativeOrder`` short-range operator.
      */
     [[nodiscard]] LIBEWALD_HOST_DEVICE real_space_operator_type
     real_space(const coordinate_type& displacement) const noexcept
@@ -422,7 +422,7 @@ class CartesianMultipoleKernel
         auto result = detail::short_range_cartesian_derivative<operator_rank>(alpha_, displacement);
         constexpr Real sign = Convention == MultipoleKernelConvention::raw_derivative
                                   ? Real{1}
-                                  : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+                                  : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -442,7 +442,7 @@ class CartesianMultipoleKernel
             detail::short_range_cartesian_derivative<operator_rank + 1>(alpha_, displacement);
         constexpr Real           sign = Convention == MultipoleKernelConvention::raw_derivative
                                             ? Real{1}
-                                            : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+                                            : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
         real_space_operator_type result;
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] =
@@ -471,7 +471,7 @@ class CartesianMultipoleKernel
         constexpr std::size_t phase = operator_rank % 4;
         constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
                                                 ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
         if constexpr (operator_rank % 2 == 0)
         {
             reciprocal_space_operator_type result;
@@ -519,7 +519,7 @@ class CartesianMultipoleKernel
         constexpr std::size_t phase = operator_rank % 4;
         constexpr Real        source_sign = Convention == MultipoleKernelConvention::raw_derivative
                                                 ? Real{1}
-                                                : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+                                                : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
         constexpr Real        derivative_sign = phase == 0 || phase == 1 ? Real{1} : -Real{1};
         const Real            coefficient     = source_sign * derivative_sign * magnitude;
         const Real            radial_log_derivative =
@@ -614,7 +614,7 @@ class CartesianMultipoleKernel
         auto           result = detail::long_range_derivative_at_origin<operator_rank>(alpha_);
         constexpr Real sign   = Convention == MultipoleKernelConvention::raw_derivative
                                     ? Real{1}
-                                    : (MultipoleOrder % 2 == 0 ? -Real{1} : Real{1});
+                                    : (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
         for (std::size_t component = 0; component < result.size; ++component)
             result.data()[component] *= sign;
         return result;
@@ -627,63 +627,87 @@ class CartesianMultipoleKernel
         return {};
     }
 
-    /**
-     * @brief Evaluate the reciprocal zero-mode contribution.
-     * @param context Boundary data for a uniform field zero mode.
-     * @return Boundary field for a scalar charge or dipole field; zero for
-     * higher source ranks and spatial derivatives.
+    /** @brief Boundary contribution at the coordinate origin.
+     * Use the position overload for a scalar potential at a particle.
      */
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     zero_mode(const zero_mode_context_type& context) const noexcept
     {
-        if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
+        return zero_mode(context, coordinate_type{});
+    }
+
+    /** @brief Spherical-boundary potential or its Cartesian derivatives.
+     * The potential is C M.r, with C=4*pi/((2*epsilon_ext+1)*V),
+     * fixing its additive constant at the coordinate origin. Its gradient
+     * is C M and higher derivatives vanish. Conducting boundaries give zero.
+     * Charge-source M deforms with positions; dipole-source M stays fixed.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
+    {
+        result_type result;
+        if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
             assert(context.volume > Real{0});
             assert(context.external_permittivity >= Real{1});
+            constexpr Real sign =
+                Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
+                    ? -Real{1}
+                    : Real{1};
             const Real prefactor =
-                -Real{4} * std::numbers::pi_v<Real> /
+                sign * Real{4} * std::numbers::pi_v<Real> /
                 ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
-
-            result_type result;
             for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                result(axis) = prefactor * context.total_dipole(axis);
-            }
-            return result;
+                if constexpr (DerivativeOrder == 0)
+                    result.data()[0] += prefactor * context.total_dipole(axis) * position(axis);
+                else
+                    result.data()[axis] = prefactor * context.total_dipole(axis);
         }
-        else
-        {
-            static_cast<void>(context);
-            return {};
-        }
+        return result;
     }
 
-    /**
-     * @brief Boundary-field response, including its moment and volume dependence.
-     *
-     * For charge sources, total_dipole = sum(q_i r_i) deforms with the positions.
-     * For dipole sources, total_dipole = sum(mu_i) stays fixed in Cartesian axes.
-     * Exterior permittivity stays fixed in both cases. Higher derivatives and
-     * higher multipole ranks have identically zero boundary contributions.
-     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type zero_mode_strain(
         const zero_mode_context_type& context, std::size_t row, std::size_t column) const noexcept
     {
+        return zero_mode_strain(context, coordinate_type{}, row, column);
+    }
+
+    /** @brief Boundary response at fixed fractional position and Cartesian moments.
+     * Includes target motion, volume change, and (for charge sources) the
+     * deformation of the total dipole carried by the source positions.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode_strain(const zero_mode_context_type& context,
+                     const coordinate_type&        position,
+                     std::size_t                   row,
+                     std::size_t                   column) const noexcept
+    {
         assert(row < 3 && column < 3);
         result_type result;
-        if constexpr (DerivativeOrder == 0 && MultipoleOrder <= 1)
+        if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
-            const auto field = zero_mode(context);
-            for (std::size_t axis = 0; axis < 3; ++axis)
+            const auto value = zero_mode(context, position);
+            if constexpr (DerivativeOrder == 0)
             {
-                // d(1/V)/d epsilon_ab = -delta_ab/V.
-                result(axis) = row == column ? -field(axis) : Real{0};
+                constexpr Real sign =
+                    Convention == MultipoleKernelConvention::raw_derivative && MultipoleOrder == 1
+                        ? -Real{1}
+                        : Real{1};
+                const Real prefactor =
+                    sign * Real{4} * std::numbers::pi_v<Real> /
+                    ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
+                result.data()[0] = (row == column ? -value.data()[0] : Real{0}) +
+                                   prefactor * context.total_dipole(row) * position(column);
                 if constexpr (MultipoleOrder == 0)
-                {
-                    // dM_c/d epsilon_ab = delta_ca M_b for position-carried charge moments.
-                    if (axis == row) result(axis) += field(column);
-                }
+                    result.data()[0] += prefactor * context.total_dipole(column) * position(row);
             }
+            else
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    result.data()[axis] = row == column ? -value.data()[axis] : Real{0};
+                    if constexpr (MultipoleOrder == 0)
+                        if (axis == row) result.data()[axis] += value.data()[column];
+                }
         }
         return result;
     }

@@ -8,11 +8,13 @@
 TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
           "[quadrupole_quadrupole_kernel]")
 {
-    constexpr double                               alpha = 0.7;
-    constexpr double                               step  = 2.0e-4;
-    const libewald::CartesianMultipoleKernel<1, 0> dipole_kernel(alpha);
+    constexpr double alpha = 0.7;
+    constexpr double step  = 2.0e-4;
     const libewald::
-        CartesianMultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>
+        CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::raw_derivative>
+            dipole_kernel(alpha);
+    const libewald::
+        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
             quadrupole_kernel(alpha);
 
     libewald::Tensor<double, 3> displacement;
@@ -50,10 +52,12 @@ TEST_CASE("Quadrupole real-space kernel differentiates the dipole kernel twice",
 TEST_CASE("Quadrupole reciprocal kernel is the differentiated dipole kernel",
           "[quadrupole_quadrupole_kernel]")
 {
-    constexpr double                               alpha = 0.9;
-    const libewald::CartesianMultipoleKernel<1, 0> dipole_kernel(alpha);
+    constexpr double alpha = 0.9;
     const libewald::
-        CartesianMultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>
+        CartesianMultipoleKernel<1, 1, libewald::MultipoleKernelConvention::raw_derivative>
+            dipole_kernel(alpha);
+    const libewald::
+        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
                                 quadrupole_kernel(alpha);
     libewald::Tensor<double, 3> wavevector;
     wavevector(0) = 0.4;
@@ -83,7 +87,7 @@ TEST_CASE("Quadrupole self operator and zero mode use the fourth derivative limi
 {
     constexpr double alpha = 0.8;
     const libewald::
-        CartesianMultipoleKernel<2, 1, libewald::MultipoleKernelConvention::raw_derivative>
+        CartesianMultipoleKernel<2, 2, libewald::MultipoleKernelConvention::raw_derivative>
                  kernel(alpha);
     const auto   self        = kernel.self();
     const double coefficient = 8.0 * std::pow(alpha, 5) * std::numbers::inv_sqrtpi / 5.0;

@@ -298,6 +298,22 @@ class StrainDerivativeKernel
         return result;
     }
 
+    /** @brief Boundary strain including the deformation of the target position. */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    zero_mode(const zero_mode_context_type& context, const coordinate_type& position) const noexcept
+        requires requires(const Kernel& k) { k.zero_mode_strain(context, position, 0, 0); }
+    {
+        result_type result;
+        for (std::size_t a = 0; a < 3; ++a)
+            for (std::size_t b = 0; b < 3; ++b)
+            {
+                const auto value = kernel_.zero_mode_strain(context, position, a, b);
+                for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                    result.data()[c * 9 + 3 * a + b] = value.data()[c];
+            }
+        return result;
+    }
+
     /** @brief Apply each deformation operator to a source and collect the fields.
      * @tparam Operator Type of one base operator, not the nine-operator wrapper.
      * @tparam Source Tensor or compatible view accepted by the base contraction.

@@ -39,7 +39,7 @@ Fields and spatial derivatives
    positions = np.array([[0.2, 0.3, 0.4], [1.2, 1.3, 1.4]])
    dipoles = np.array([[1.0, 0.2, -0.4], [-0.3, 0.8, 0.5]])
    executor = ew.Executor(threads=4)
-   kernels = [ew.MultipoleKernel(0.8, 1), ew.MultipoleKernel(0.8, 1, 1)]
+   kernels = [ew.MultipoleKernel(0.8, 1, 1), ew.MultipoleKernel(0.8, 1, 2)]
    plan = ew.PreparedPlan(cell, kernels, 6.0, 8.0, executor)
    workspace = plan.make_workspace(executor)
    field = np.empty((2, 3))
@@ -47,6 +47,9 @@ Fields and spatial derivatives
    context = ew.MultipoleZeroModeContext(dipoles.sum(axis=0), np.linalg.det(cell))
    plan.evaluate_into(positions, dipoles, [field, gradient], workspace, executor,
                       contexts=[context, context])
+
+Here ``field`` stores the potential gradient and ``gradient`` its Hessian.
+Negate these arrays to obtain the electric field and its gradient.
 
 Outputs and contexts follow kernel order. A list has one source shape,
 precision and backend, but can contain different kernel types and result
@@ -64,6 +67,10 @@ odd grid extents covering the reciprocal cutoff.
 Built-in kernels
 ----------------
 
+Read :doc:`multipoles` before choosing a multipole representation. It defines
+what the components mean, how Cartesian and tesseral bases differ, and when
+converting between them removes trace information.
+
 * ``CoulombPotentialKernel(alpha)``: scalar sources and scalar potential;
   requires neutrality and fixes the average potential to zero.
 * ``YukawaChargeKernel(alpha, kappa)``: scalar screened potential. Supply
@@ -77,15 +84,21 @@ Built-in kernels
   through the configured maximum (4 by default; set
   ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake). The maximum spatial
   derivative order is controlled independently with
-  ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` in CMake.
-  All representations return Cartesian fields with shape
-  ``(3,) * (derivative_order + 1)``. Supply ``MultipoleZeroModeContext`` for
+  ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` in CMake (2 by default).
+  Cartesian kernels return full arrays with shape
+  ``(3,) * derivative_order``. Symmetric and tesseral kernels return
+  packed symmetric Cartesian results with ``binomial(derivative_order + 2, 2)``
+  components for positive orders. Order zero is a scalar potential; orders
+  one and two return its gradient (3 components) and Hessian (6 components).
+  The electric field is minus the potential gradient. Tesseral describes the source representation, not the
+  result representation. Query ``kernel.result_shape`` when allocating outputs.
+  Supply ``MultipoleZeroModeContext`` for
   multipole fields; its total dipole is ``charges @ positions`` for charge
   sources and ``dipoles.sum(axis=0)`` for dipoles.
 
 All factories accept ``dtype=np.float32`` or ``np.float64`` and
 ``backend="openmp"`` or ``"cuda"``. Context precision must match the kernel.
-Multipoles accept ``convention="physical_field"`` (default) or
+Multipoles accept ``convention="physical_potential"`` (default) or
 ``"raw_derivative"``. Every factory accepts ``strain=True`` to append two
 cell-deformation axes to its result; see :doc:`strain`. Include the ordinary
 kernel and its strain variant in one list to share Fourier work.
@@ -97,9 +110,10 @@ the field and symmetric Cartesian derivatives through that order. For Cartesian
 kernels, use ``spatial_derivative_channel`` when indexing the final derivative
 axis. Symmetric and tesseral kernels instead return a single packed axis of
 fully symmetric field tensors, grouped by rank. With base field rank ``r``
-(``derivative_order + 1``), include the field indices in the x/y/z counts and
+(``derivative_order``), include the field indices in the x/y/z counts and
 use ``spatial_derivative_channel(r + order, counts) -
-spatial_derivative_channel_count(r - 1)`` as the flat component index.
+spatial_derivative_channel_count(r - 1)`` as the flat component index for
+``r > 0``; for ``r == 0`` the subtraction is zero.
 Always allocate from the returned kernel's result shape. See :doc:`kernels`
 for the component ordering and strain layout.
 

@@ -47,9 +47,10 @@ Preparation and evaluation
    Coulomb, Yukawa, and the three built-in multipole representations through
    the configured maximum source order. The default maximum is 4; set
    ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake to change it. The default
-   maximum spatial derivative order is 1; set
+   maximum spatial derivative order is 2; set
    ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` to compile additional derivative
-   orders. All supported orders are available in float or double precision.
+   orders. Multipole order zero returns the potential; order one its gradient
+   (the negative electric field), and order two its Hessian. All supported orders are available in float or double precision.
    A kernel that provides spatial derivatives can be transformed with
    ``ew_kernel_spatial_derivative_bundle_create``. The requested order is
    selected at runtime from the derivative orders compiled into that kernel;
@@ -207,5 +208,6 @@ cell, kernel, cutoff, or mesh changes.
 The extension descriptor now includes an optional ``reciprocal_strain`` factory.
 ``export_kernel`` provides it for kernels satisfying ``StrainKernel``. Custom
 exporters can leave it NULL, in which case creation returns ``EW_UNSUPPORTED``.
-This changes the extension descriptor layout: **ABI version 6 requires rebuilding
+The current ABI also incorporates potential-relative multipole orders and their
+scalar order-zero layout: **ABI version 7 requires rebuilding
 C/Python extensions and clients against the matching headers and library**.

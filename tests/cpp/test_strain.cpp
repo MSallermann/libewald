@@ -135,7 +135,7 @@ void check_builtins(const Evaluate& evaluate)
         check_strain(example::CoupledYukawaKernel(0.7, 0.6), evaluate);
     }
     SECTION("Coulomb potential") { check_strain(CoulombPotentialKernel<>(0.7), evaluate); }
-    SECTION("Dipole field") { check_strain(CartesianMultipoleKernel<1, 0>(0.7), evaluate); }
+    SECTION("Dipole field") { check_strain(CartesianMultipoleKernel<1, 1>(0.7), evaluate); }
 }
 }  // namespace
 
@@ -336,9 +336,9 @@ struct PairVirial
 // A kernel extension with Stone's real-space difference. Derivative providers
 // must retain that difference; the pair observer must see the customized result.
 template <std::size_t SourceRank, std::size_t Order = 0>
-struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order>
+struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order + 1>
 {
-    using Base = SymmetricMultipoleKernel<SourceRank, Order>;
+    using Base = SymmetricMultipoleKernel<SourceRank, Order + 1>;
     DampedPairKernel() : Base(0.45) {}
     template <std::size_t D>
     using spatial_derivative_kernel = DampedPairKernel<SourceRank, Order + D>;
@@ -489,17 +489,17 @@ void check_pair_virial(const Kernel& kernel)
 
 TEST_CASE("Pair virials reuse packed derivatives and preserve image conventions", "[strain][pairs]")
 {
-    SECTION("Dipoles") { check_pair_virial<1>(SymmetricMultipoleKernel<1>(0.45)); }
+    SECTION("Dipoles") { check_pair_virial<1>(SymmetricMultipoleKernel<1, 1>(0.45)); }
     SECTION("Quadrupole source and octupole target")
     {
-        check_pair_virial<3>(SymmetricMultipoleKernel<2>(0.45));
+        check_pair_virial<3>(SymmetricMultipoleKernel<2, 1>(0.45));
     }
     SECTION("Octupole source and quadrupole target")
     {
-        check_pair_virial<2>(SymmetricMultipoleKernel<3>(0.45));
+        check_pair_virial<2>(SymmetricMultipoleKernel<3, 1>(0.45));
     }
-    SECTION("Hexadecapoles") { check_pair_virial<4>(SymmetricMultipoleKernel<4>(0.45)); }
-    SECTION("Tesseral source") { check_pair_virial<4>(TesseralMultipoleKernel<2>(0.45)); }
+    SECTION("Hexadecapoles") { check_pair_virial<4>(SymmetricMultipoleKernel<4, 1>(0.45)); }
+    SECTION("Tesseral source") { check_pair_virial<4>(TesseralMultipoleKernel<2, 1>(0.45)); }
     SECTION("Stone damped source") { check_pair_virial<4>(DampedPairKernel<4>{}); }
 }
 
@@ -510,8 +510,8 @@ template <std::size_t SourceRank, std::size_t TargetRank>
 void check_fourier_strain()
 {
     using namespace libewald;
-    using Kernel        = SymmetricMultipoleKernel<SourceRank, TargetRank - 1>;
-    using TargetKernel  = SymmetricMultipoleKernel<TargetRank>;
+    using Kernel        = SymmetricMultipoleKernel<SourceRank, TargetRank>;
+    using TargetKernel  = SymmetricMultipoleKernel<TargetRank, 1>;
     using Interpolation = BSplineMeshInterpolation<8>;
     using FK            = FieldKernel<double, OpenMPExecutor, Interpolation>;
     const OpenMPExecutor           executor(2);
@@ -681,29 +681,29 @@ void check_separable_reciprocal(const Kernel& kernel)
 TEST_CASE("Separable Fourier factors preserve complex multipole fields and strains",
           "[strain][particle_mesh]")
 {
-    check_separable_reciprocal(SymmetricMultipoleKernel<0>(0.7));
-    check_separable_reciprocal(SymmetricMultipoleKernel<1, 1>(0.7));
-    check_separable_reciprocal(SymmetricMultipoleKernel<2, 2>(0.7));
-    check_separable_reciprocal(SymmetricMultipoleKernel<3, 3>(0.7));
-    check_separable_reciprocal(SymmetricMultipoleKernel<4, 4>(0.7));
-    check_separable_reciprocal(TesseralMultipoleKernel<4, 3>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<0, 1>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<1, 2>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<2, 3>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<3, 4>(0.7));
+    check_separable_reciprocal(SymmetricMultipoleKernel<4, 5>(0.7));
+    check_separable_reciprocal(TesseralMultipoleKernel<4, 4>(0.7));
     check_separable_reciprocal(
-        TesseralMultipoleKernel<3, 2, MultipoleKernelConvention::raw_derivative>(0.7));
-    check_separable_reciprocal(
-        SpatialDerivativeBundle<SymmetricMultipoleKernel<4>, 4>(SymmetricMultipoleKernel<4>(0.7)));
-    check_separable_reciprocal(
-        SpatialDerivativeBundle<TesseralMultipoleKernel<2>, 4>(TesseralMultipoleKernel<2>(0.7)));
+        TesseralMultipoleKernel<3, 3, MultipoleKernelConvention::raw_derivative>(0.7));
+    check_separable_reciprocal(SpatialDerivativeBundle<SymmetricMultipoleKernel<4, 1>, 4>(
+        SymmetricMultipoleKernel<4, 1>(0.7)));
+    check_separable_reciprocal(SpatialDerivativeBundle<TesseralMultipoleKernel<2, 1>, 4>(
+        TesseralMultipoleKernel<2, 1>(0.7)));
 }
 
 TEST_CASE("Derived reciprocal kernels retain their dense override unless explicitly opted in",
           "[particle_mesh]")
 {
-    struct ModifiedKernel : SymmetricMultipoleKernel<1>
+    struct ModifiedKernel : SymmetricMultipoleKernel<1, 1>
     {
-        using SymmetricMultipoleKernel<1>::SymmetricMultipoleKernel;
+        using SymmetricMultipoleKernel<1, 1>::SymmetricMultipoleKernel;
         auto reciprocal_space(const coordinate_type& k) const noexcept
         {
-            auto op = SymmetricMultipoleKernel<1>::reciprocal_space(k);
+            auto op = SymmetricMultipoleKernel<1, 1>::reciprocal_space(k);
             for (std::size_t c = 0; c < op.size; ++c) op.data()[c] *= 0.7;
             return op;
         }

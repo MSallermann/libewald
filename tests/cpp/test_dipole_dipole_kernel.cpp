@@ -55,25 +55,25 @@ double finite_difference_hessian(const libewald::Tensor<double, 3>& point,
 
 }  // namespace
 
-TEST_CASE("Dipole real-space kernel approaches the bare Hessian", "[kernel][dipole]")
+TEST_CASE("Dipole real-space kernel approaches the negative bare Hessian", "[kernel][dipole]")
 {
-    const libewald::CartesianMultipoleKernel<1, 0>            kernel(1.0e-8);
-    libewald::CartesianMultipoleKernel<1, 0>::coordinate_type displacement;
+    const libewald::CartesianMultipoleKernel<1, 1>            kernel(1.0e-8);
+    libewald::CartesianMultipoleKernel<1, 1>::coordinate_type displacement;
     displacement(0) = 2.0;
 
     const auto interaction = kernel.real_space(displacement);
-    REQUIRE(interaction(0, 0) == Catch::Approx(0.25).margin(1.0e-12));
-    REQUIRE(interaction(1, 1) == Catch::Approx(-0.125).margin(1.0e-12));
-    REQUIRE(interaction(2, 2) == Catch::Approx(-0.125).margin(1.0e-12));
+    REQUIRE(interaction(0, 0) == Catch::Approx(-0.25).margin(1.0e-12));
+    REQUIRE(interaction(1, 1) == Catch::Approx(0.125).margin(1.0e-12));
+    REQUIRE(interaction(2, 2) == Catch::Approx(0.125).margin(1.0e-12));
     REQUIRE(interaction(0, 1) == 0.0);
 }
 
-TEST_CASE("Dipole real-space kernel is the Hessian of the screened Coulomb kernel",
+TEST_CASE("Dipole real-space kernel is the negative Hessian of the screened Coulomb kernel",
           "[kernel][dipole]")
 {
     const double                                              alpha = 0.7;
-    const libewald::CartesianMultipoleKernel<1, 0>            kernel(alpha);
-    libewald::CartesianMultipoleKernel<1, 0>::coordinate_type displacement;
+    const libewald::CartesianMultipoleKernel<1, 1>            kernel(alpha);
+    libewald::CartesianMultipoleKernel<1, 1>::coordinate_type displacement;
     displacement(0) = 0.8;
     displacement(1) = -1.1;
     displacement(2) = 0.6;
@@ -84,21 +84,21 @@ TEST_CASE("Dipole real-space kernel is the Hessian of the screened Coulomb kerne
         for (std::size_t column = 0; column < displacement.size; ++column)
         {
             const double numerical = finite_difference_hessian(displacement, alpha, row, column);
-            REQUIRE(interaction(row, column) == Catch::Approx(numerical).margin(2.0e-8));
+            REQUIRE(interaction(row, column) == Catch::Approx(-numerical).margin(2.0e-8));
         }
     }
 }
 
-TEST_CASE("Dipole reciprocal and self operators use the Hessian convention", "[kernel][dipole]")
+TEST_CASE("Dipole reciprocal and self operators use the potential convention", "[kernel][dipole]")
 {
     const double                                              alpha = 0.8;
-    const libewald::CartesianMultipoleKernel<1, 0>            kernel(alpha);
-    libewald::CartesianMultipoleKernel<1, 0>::coordinate_type wavevector;
+    const libewald::CartesianMultipoleKernel<1, 1>            kernel(alpha);
+    libewald::CartesianMultipoleKernel<1, 1>::coordinate_type wavevector;
     wavevector(0) = 1.0;
     wavevector(1) = 2.0;
 
     const double wavevector_squared = 5.0;
-    const double prefactor          = -4.0 * std::numbers::pi *
+    const double prefactor          = 4.0 * std::numbers::pi *
                                       std::exp(-wavevector_squared / (4.0 * alpha * alpha)) /
                                       wavevector_squared;
     const auto   reciprocal         = kernel.reciprocal_space(wavevector);
@@ -107,7 +107,7 @@ TEST_CASE("Dipole reciprocal and self operators use the Hessian convention", "[k
     REQUIRE(reciprocal(2, 2) == 0.0);
 
     const auto   self     = kernel.self();
-    const double diagonal = -4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
+    const double diagonal = 4.0 * alpha * alpha * alpha * std::numbers::inv_sqrtpi / 3.0;
     REQUIRE(self(0, 0) == Catch::Approx(diagonal));
     REQUIRE(self(1, 1) == Catch::Approx(diagonal));
     REQUIRE(self(0, 1) == 0.0);
@@ -115,14 +115,14 @@ TEST_CASE("Dipole reciprocal and self operators use the Hessian convention", "[k
 
 TEST_CASE("Dipole zero mode supports vacuum and tin-foil boundaries", "[kernel][dipole]")
 {
-    const libewald::CartesianMultipoleKernel<1, 0>                   kernel(0.8);
-    libewald::CartesianMultipoleKernel<1, 0>::zero_mode_context_type context;
+    const libewald::CartesianMultipoleKernel<1, 1>                   kernel(0.8);
+    libewald::CartesianMultipoleKernel<1, 1>::zero_mode_context_type context;
     context.total_dipole(0)       = 1.0;
     context.total_dipole(1)       = 2.0;
     context.volume                = 10.0;
     context.external_permittivity = 1.0;
 
-    const double vacuum_prefactor = -4.0 * std::numbers::pi / 30.0;
+    const double vacuum_prefactor = 4.0 * std::numbers::pi / 30.0;
     const auto   vacuum_field     = kernel.zero_mode(context);
     REQUIRE(vacuum_field(0) == Catch::Approx(vacuum_prefactor));
     REQUIRE(vacuum_field(1) == Catch::Approx(2.0 * vacuum_prefactor));

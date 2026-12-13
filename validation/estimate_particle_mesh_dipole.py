@@ -112,7 +112,7 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
 
     positions, dipoles = make_configuration(args)
     cell = np.asarray(np.eye(3) * args.cell_length)
-    kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=0)
+    kernel = libewald.MultipoleKernel(args.alpha, multipole_order=1, derivative_order=1)
     zero_mode = libewald.MultipoleZeroModeContext(
         total_dipole=dipoles.sum(axis=0),
         volume=abs(np.linalg.det(cell)),
@@ -138,6 +138,7 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
         direct_plan_executor,
         contexts=[zero_mode],
     )
+    direct *= -1  # E = -grad(phi).
     rows: list[dict[str, object]] = []
     selected: dict[int, dict[str, object]] = {}
 
@@ -170,6 +171,7 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
                 field_plan_executor,
                 contexts=[zero_mode],
             )
+            field *= -1  # E = -grad(phi).
             fields.append(field)
             rows.append(
                 {
