@@ -1,0 +1,32 @@
+Total: 801 samples
+     339  42.3%  42.3%      339  42.3% __hypot_finite
+      71   8.9%  51.2%      135  16.9% erfcf64
+      64   8.0%  59.2%       64   8.0% f64xsubf128
+      56   7.0%  66.2%       56   7.0% libewald::contract (inline)
+      46   5.7%  71.9%      102  12.7% _ZN8libewald6detail21centered_displacementIdEENS_13AlignedTensorIT_XatS3_EJLm3EEEERKNS_12PeriodicCellIS3_EERKS4_ (inline)
+      40   5.0%  76.9%       40   5.0% libewald::TensorView::operator (inline)
+      33   4.1%  81.0%      738  92.1% visit_real_space_pairs (inline)
+      29   3.6%  84.6%      368  45.9% hypotf64
+      23   2.9%  87.5%       23   2.9% libewald::detail::StridedNeighborImageRange::Iterator::operator* (inline)
+      18   2.2%  89.8%      158  19.7% libewald::CoulombPotentialKernel::evaluate_real_space (inline)
+      13   1.6%  91.4%       13   1.6% libewald::OpenMPExecutor::for_each_worker [clone ._omp_fn.0] (inline)
+      12   1.5%  92.9%       12   1.5% _ZN8libewald6detail14is_zero_vectorIdEEbRKNS_13AlignedTensorIT_XatS3_EJLm3EEEE (inline)
+      11   1.4%  94.3%      384  47.9% _ZN8libewald6detail11vector_normIdEET_RKNS_13AlignedTensorIS2_XatS2_EJLm3EEEE (inline)
+      10   1.2%  95.5%       10   1.2% libewald::detail::StridedNeighborImageRange::Iterator::operator== (inline)
+      10   1.2%  96.8%      801 100.0% operator (inline)
+       9   1.1%  97.9%      167  20.8% evaluate_real_space_batch (inline)
+       7   0.9%  98.8%        7   0.9% libewald::TensorFieldView::operator[] (inline)
+       5   0.6%  99.4%        5   0.6% _init
+       5   0.6% 100.0%        5   0.6% libewald::CoulombPotentialKernel::squared_norm (inline)
+       0   0.0% 100.0%      801 100.0% GOMP_parallel
+       0   0.0% 100.0%      801 100.0% __libc_start_main
+       0   0.0% 100.0%      801 100.0% _start
+       0   0.0% 100.0%      801 100.0% evaluate_real_space_into
+       0   0.0% 100.0%      801 100.0% libewald::OpenMPExecutor::for_each_worker [clone ._omp_fn.0]
+       0   0.0% 100.0%       37   4.6% libewald::PeriodicCell::cartesian_to_fractional (inline)
+       0   0.0% 100.0%       19   2.4% libewald::PeriodicCell::fractional_to_cartesian (inline)
+       0   0.0% 100.0%        2   0.2% libewald::TensorFieldView::operator (inline)
+       0   0.0% 100.0%      801 100.0% libewald::evaluate_real_space_into [clone .constprop.0] (inline)
+       0   0.0% 100.0%      801 100.0% main
+       0   0.0% 100.0%      801 100.0% main (inline)
+       0   0.0% 100.0%      801 100.0% submit_real_space_targets (inline)

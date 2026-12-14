@@ -15,6 +15,8 @@ option(LIBEWALD_BUILD_C_API_SYMMETRIC "Build symmetric Cartesian multipole C API
 option(LIBEWALD_BUILD_C_API_TESSERAL "Build tesseral multipole C API extension" ON)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
+option(LIBEWALD_BUILD_SIMD_BENCHMARK
+    "Build the experimental host real-space SIMD benchmark (requires <experimental/simd>)" OFF)
 option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
 option(LIBEWALD_BUILD_HIGH_RANK_TESTS
     "Build the opt-in rank-3 and rank-4 multipole representation tests" OFF)
@@ -273,6 +275,11 @@ if(LIBEWALD_BUILD_PYTHON)
     set_target_properties(_core PROPERTIES INSTALL_RPATH "$ORIGIN")
     install(TARGETS _core ewald_c ${LIBEWALD_C_API_EXTENSION_TARGETS}
         LIBRARY DESTINATION libewald RUNTIME DESTINATION libewald)
+endif()
+
+if(LIBEWALD_BUILD_SIMD_BENCHMARK)
+    add_executable(benchmark_real_space_simd benchmark/benchmark_real_space_simd.cpp)
+    target_link_libraries(benchmark_real_space_simd PRIVATE libewald::ewald)
 endif()
 
 if(LIBEWALD_BUILD_BENCHMARKS)

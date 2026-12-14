@@ -356,3 +356,32 @@ Archived artifacts, including commands and SHA-256 manifests:
   `comparison_original.png` / `.csv` retain the historical comparison.
 - `pme_derivatives.png` and `pme_speedup.png` show optimized bundle versus
   independent evaluation, with number of sources on the x-axis.
+
+## Optional real-space SIMD experiment
+
+`benchmark_real_space_simd.cpp` compares scalar pair evaluation, scalar batch
+control, and `SimdCoulombPotentialKernel` for float/double and batch sizes 8, 32,
+and 128. It reports both already packed pair evaluation and complete real-space
+neighbor traversal. Traversal timing includes scratch allocation, filtering,
+gathering, and result accumulation; neighbor-list construction is excluded.
+It checks numerical agreement and rotates measurement order across 15 samples.
+Packed-pair measurements are always single-threaded; `traversal_threads` applies
+only to traversal. This is a Coulomb real-space experiment, not an end-to-end PME benchmark.
+
+With GCC 13 and libstdc++'s Parallelism TS support:
+
+```sh
+g++-13 -std=c++20 -O3 -DNDEBUG -march=native -ffp-contract=off -fopenmp \
+  -Iinclude benchmark/benchmark_real_space_simd.cpp -o /tmp/benchmark-real-space-simd
+/tmp/benchmark-real-space-simd 1 > benchmark/results/real_space_simd_1thread.csv
+/tmp/benchmark-real-space-simd 4 > benchmark/results/real_space_simd_4threads.csv
+```
+
+Alternatively enable `LIBEWALD_BUILD_SIMD_BENCHMARK` and build only the
+`benchmark_real_space_simd` target. Target CPU flags are the caller's choice;
+the library does not enable `-march=native` or fast-math automatically. Use
+identical flags for all variants. The command above disables FMA contraction
+and does not enable fast-math. Native vector widths on the initial AVX2 host
+are four doubles and eight floats. Vector transcendental performance depends
+on the standard-library implementation; a vector API alone does not guarantee
+that every transcendental operation uses vector instructions.

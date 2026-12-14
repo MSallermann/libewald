@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/kernel_batch.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/periodic_cell.hpp>
@@ -52,9 +53,38 @@ struct IgnoreRealSpacePairs
     LIBEWALD_HOST_DEVICE void store(std::size_t, const value_type&) const noexcept {}
 };
 
-// Accumulate one target using identical neighbor, image, and contraction logic
-// on every backend. Existing direct/PME paths add to their results; the prepared
-// real-space plan clears each target before calling this function.
+// Shared geometry and filtering for scalar and batched evaluation.
+template <class Real, class Positions, class Neighbors, class Visit>
+LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
+                                                 Real                      cutoff,
+                                                 const Positions&          positions,
+                                                 const Neighbors&          neighbors,
+                                                 std::size_t               target,
+                                                 const Visit&              visit)
+{
+    static_assert(RealSpaceNeighborList<Neighbors>);
+    assert(neighbors.translation_scalar_size() == sizeof(Real));
+    const auto* image_translations = static_cast<const Tensor<Real, 3>*>(neighbors.translations());
+    for (const auto& entry : neighbors.neighbors(target))
+    {
+        const std::size_t source = entry.source;
+        assert(source < positions.size());
+        assert(entry.translation < neighbors.translation_count());
+        Tensor<Real, 3> displacement;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            displacement(axis) = positions[target](axis) - positions[source](axis);
+        const auto centered = centered_displacement(cell, displacement);
+        auto       image    = centered;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            image(axis) += image_translations[entry.translation](axis);
+        if (vector_norm(image) <= cutoff && (target != source || !is_zero_vector(image)))
+        {
+            visit(source, image);
+        }
+    }
+}
+
+// Accumulate the scalar path without batch storage on either CPU or GPU.
 template <class Kernel,
           class Positions,
           class Sources,
@@ -72,36 +102,21 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     Result                                       result,
     const ObservePair&                           observe_pair)
 {
-    using result_type    = typename Kernel::result_type;
-    const auto offsets   = logical_offsets<0, result_type::rank>(result);
-    const auto add_image = [&](std::size_t source, const auto& image)
-    {
-        const auto value = kernel.evaluate_real_space(image, sources[source]);
-        observe_pair(target, source, image, value);
-        for (std::size_t component = 0; component < result_type::size; ++component)
-            result.data()[offsets[component]] += value.data()[component];
-    };
-    static_assert(RealSpaceNeighborList<Neighbors>);
-    assert(neighbors.translation_scalar_size() == sizeof(kernel_scalar_t<Kernel>));
-    const auto* image_translations =
-        static_cast<const typename Kernel::coordinate_type*>(neighbors.translations());
-    for (const auto& entry : neighbors.neighbors(target))
-    {
-        const std::size_t source = entry.source;
-        assert(source < sources.size());
-        assert(entry.translation < neighbors.translation_count());
-        typename Kernel::coordinate_type displacement;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            displacement(axis) = positions[target](axis) - positions[source](axis);
-        const auto centered = centered_displacement(cell, displacement);
-        auto       image    = centered;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            image(axis) += image_translations[entry.translation](axis);
-        if (vector_norm(image) <= cutoff && (target != source || !is_zero_vector(image)))
-        {
-            add_image(source, image);
-        }
-    }
+    using result_type  = typename Kernel::result_type;
+    const auto offsets = logical_offsets<0, result_type::rank>(result);
+    visit_real_space_pairs(cell,
+                           cutoff,
+                           positions,
+                           neighbors,
+                           target,
+                           [&](std::size_t source, const auto& image)
+                           {
+                               const auto value =
+                                   kernel.evaluate_real_space(image, sources[source]);
+                               observe_pair(target, source, image, value);
+                               for (std::size_t c = 0; c < result_type::size; ++c)
+                                   result.data()[offsets[c]] += value.data()[c];
+                           });
 }
 
 template <class Kernel, class Positions, class Sources, class Neighbors, class Result>
@@ -175,6 +190,156 @@ struct RealSpaceTarget
         }
     }
 };
+// Ordinary scalar storage, component-major within each worker's batch.
+template <class TensorType>
+class RealSpaceBatchField
+{
+    using Real = typename TensorType::value_type;
+    std::size_t       capacity_;
+    std::vector<Real> storage_;
+
+   public:
+    explicit RealSpaceBatchField(std::size_t capacity) : capacity_(capacity)
+    {
+        if (capacity >
+            static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / TensorType::size)
+            throw std::length_error("Real-space batch storage exceeds supported size");
+        storage_.resize(capacity * TensorType::size);
+    }
+    auto view(std::size_t count)
+    {
+        assert(count <= capacity_);
+        using View = field_view_for_tensor_t<TensorType>;
+        std::array<std::ptrdiff_t, TensorType::rank + 1> strides{};
+        strides[0] = 1;
+        auto pitch = static_cast<std::ptrdiff_t>(capacity_);
+        for (std::size_t axis = TensorType::rank; axis > 0; --axis)
+        {
+            strides[axis] = pitch;
+            pitch *= static_cast<std::ptrdiff_t>(TensorType::extents[axis - 1]);
+        }
+        return View(storage_.data(), count, strides);
+    }
+};
+
+template <class Kernel>
+struct RealSpaceBatchScratch
+{
+    RealSpaceBatchField<typename Kernel::coordinate_type> displacements;
+    RealSpaceBatchField<typename Kernel::source_type>     sources;
+    RealSpaceBatchField<typename Kernel::result_type>     results;
+    std::vector<std::size_t>                              source_indices;
+    explicit RealSpaceBatchScratch(std::size_t capacity)
+        : displacements(capacity), sources(capacity), results(capacity), source_indices(capacity)
+    {
+    }
+};
+
+template <bool Add,
+          class Kernel,
+          class Positions,
+          class Sources,
+          class Neighbors,
+          class Results,
+          class Executor,
+          class PairAccumulator = IgnoreRealSpacePairs>
+void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell,
+                               const Kernel&                                kernel,
+                               kernel_scalar_t<Kernel>                      cutoff,
+                               const Positions&                             positions,
+                               const Sources&                               sources,
+                               const Neighbors&                             neighbors,
+                               Results                                      results,
+                               const Executor&                              executor,
+                               PairAccumulator                              pairs = {})
+{
+    if constexpr (HostExecutionPolicy<Executor> && BatchedRealSpaceKernel<Kernel>)
+    {
+        if (positions.empty()) return;
+        const auto capacity = kernel.preferred_real_space_batch_size();
+        if (capacity == 0) throw std::invalid_argument("Real-space batch size must be positive");
+        // Allocate before entering worker callbacks; reuse across all their targets.
+        std::vector<RealSpaceBatchScratch<Kernel>> scratch;
+        scratch.reserve(executor.concurrency());
+        for (std::size_t worker = 0; worker < executor.concurrency(); ++worker)
+            scratch.emplace_back(capacity);
+        executor.for_each_worker(
+            positions.size(),
+            [&](std::size_t target, std::size_t worker)
+            {
+                auto&                                batch = scratch[worker];
+                const auto                           r     = batch.displacements.view(capacity);
+                const auto                           s     = batch.sources.view(capacity);
+                typename Kernel::result_type         total{};
+                typename PairAccumulator::value_type pair_total{};
+                std::size_t                          count = 0;
+                const auto                           flush = [&]
+                {
+                    if (count == 0) return;
+                    const_field_view_for_tensor_t<typename Kernel::coordinate_type> input_r =
+                        batch.displacements.view(count);
+                    const_field_view_for_tensor_t<typename Kernel::source_type> input_s =
+                        batch.sources.view(count);
+                    const auto output = batch.results.view(count);
+                    kernel.evaluate_real_space_batch(input_r, input_s, output);
+                    for (std::size_t pair = 0; pair < count; ++pair)
+                    {
+                        typename Kernel::coordinate_type image;
+                        typename Kernel::result_type     value;
+                        for (std::size_t axis = 0; axis < 3; ++axis) image(axis) = r(pair, axis);
+                        const auto field   = output[pair];
+                        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(field);
+                        for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                        {
+                            value.data()[c] = field.data()[offsets[c]];
+                            total.data()[c] += value.data()[c];
+                        }
+                        pairs.accumulate(
+                            target, batch.source_indices[pair], image, value, pair_total);
+                    }
+                    count = 0;
+                };
+                visit_real_space_pairs(
+                    cell,
+                    cutoff,
+                    positions,
+                    neighbors,
+                    target,
+                    [&](std::size_t source, const auto& image)
+                    {
+                        for (std::size_t axis = 0; axis < 3; ++axis) r(count, axis) = image(axis);
+                        const auto src         = sources[source];
+                        const auto dst         = s[count];
+                        const auto src_offsets = logical_offsets<0, Kernel::source_type::rank>(src);
+                        const auto dst_offsets = logical_offsets<0, Kernel::source_type::rank>(dst);
+                        for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
+                            dst.data()[dst_offsets[c]] = src.data()[src_offsets[c]];
+                        batch.source_indices[count] = source;
+                        if (++count == capacity) flush();
+                    });
+                flush();
+                pairs.store(target, pair_total);
+                const auto output  = results[target];
+                const auto offsets = logical_offsets<0, Kernel::result_type::rank>(output);
+                for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                    if constexpr (Add)
+                        output.data()[offsets[c]] += total.data()[c];
+                    else
+                        output.data()[offsets[c]] = total.data()[c];
+            });
+    }
+    else
+        executor.for_each(positions.size(),
+                          RealSpaceTarget<Kernel,
+                                          Positions,
+                                          Sources,
+                                          Neighbors,
+                                          Results,
+                                          Executor,
+                                          Add,
+                                          PairAccumulator>{
+                              cell, kernel, cutoff, positions, sources, neighbors, results, pairs});
+}
 }  // namespace detail
 
 /**
@@ -196,8 +361,9 @@ struct RealSpaceTarget
  * Neighbors must already contain a translation table (including for all-pairs
  * lists). Views, neighbor storage, and accumulator bindings must remain valid
  * until executor completion and must not alias field output. WriteMode controls
- * only the field; the accumulator defines its own store/add semantics. This
- * function neither allocates nor synchronizes and evaluates no other Ewald stage.
+ * only the field; the accumulator defines its own store/add semantics. The scalar
+ * path neither allocates nor synchronizes; host batching allocates worker scratch
+ * once per call and evaluates no other Ewald stage.
  */
 template <detail::RealSpaceSummationKernel Kernel,
           detail::TensorFieldArgument      Positions,
@@ -231,16 +397,8 @@ void evaluate_real_space_into(const PeriodicCell<detail::kernel_scalar_t<Kernel>
     const auto s      = detail::borrow_field(sources);
     const auto submit = [&]<bool Add>()
     {
-        executor.for_each(positions.size(),
-                          detail::RealSpaceTarget<Kernel,
-                                                  decltype(p),
-                                                  decltype(s),
-                                                  Neighbors,
-                                                  decltype(results),
-                                                  Executor,
-                                                  Add,
-                                                  PairAccumulator>{
-                              cell, kernel, cutoff, p, s, neighbors, results, pairs});
+        detail::submit_real_space_targets<Add>(
+            cell, kernel, cutoff, p, s, neighbors, results, executor, pairs);
     };
     if (write == WriteMode::add)
         submit.template operator()<true>();

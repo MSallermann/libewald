@@ -1,0 +1,55 @@
+Total: 1219 samples
+     449  36.8%  36.8%      449  36.8% libewald::contract (inline)
+     364  29.9%  66.7%      364  29.9% __hypot_finite
+      84   6.9%  73.6%      133  10.9% erfcf64
+      80   6.6%  80.1%     1155  94.7% libewald::detail::visit_real_space_pairs
+      49   4.0%  84.2%       49   4.0% f64xsubf128
+      33   2.7%  86.9%      482  39.5% _ZN8libewald6detail21centered_displacementIdEENS_13AlignedTensorIT_XatS3_EJLm3EEEERKNS_12PeriodicCellIS3_EERKS4_
+      25   2.1%  88.9%       26   2.1% libewald::TensorFieldView::operator[] (inline)
+      20   1.6%  90.6%      384  31.5% hypotf64
+      20   1.6%  92.2%       20   1.6% libewald::detail::StridedNeighborImageRange::Iterator::operator* (inline)
+      14   1.1%  93.4%      209  17.1% libewald::detail::submit_real_space_targets::{lambda#1}::operator::{lambda#1}::operator (inline)
+      12   1.0%  94.3%       12   1.0% _ZN8libewald6detail14is_zero_vectorIdEEbRKNS_13AlignedTensorIT_XatS3_EJLm3EEEE (inline)
+      10   0.8%  95.2%       10   0.8% libewald::detail::StridedNeighborImageRange::Iterator::operator== (inline)
+       9   0.7%  95.9%        9   0.7% libewald::TensorView::operator (inline)
+       7   0.6%  96.5%        7   0.6% _init
+       6   0.5%  97.0%        6   0.5% std::experimental::parallelism_v2::_SimdImplBuiltin::_S_multiplies (inline)
+       5   0.4%  97.4%      394  32.3% _ZN8libewald6detail11vector_normIdEET_RKNS_13AlignedTensorIS2_XatS2_EJLm3EEEE (inline)
+       5   0.4%  97.8%      163  13.4% libewald::SimdCoulombPotentialKernel::evaluate_real_space_batch
+       5   0.4%  98.2%        5   0.4% std::experimental::parallelism_v2::_SimdWrapper::operator[] (inline)
+       4   0.3%  98.5%      110   9.0% libewald::detail::submit_real_space_targets::{lambda#1}::operator::{lambda#1}::operator
+       4   0.3%  98.9%        4   0.3% std::experimental::parallelism_v2::_CommonImplBuiltin::_S_load (inline)
+       3   0.2%  99.1%        9   0.7% libewald::CoulombPotentialKernel::evaluate_real_space (inline)
+       3   0.2%  99.3%        3   0.2% std::experimental::parallelism_v2::_CommonImplBuiltin::_S_store (inline)
+       2   0.2%  99.5%     1219 100.0% libewald::detail::submit_real_space_targets::{lambda#1}::operator (inline)
+       2   0.2%  99.7%        2   0.2% std::vector::operator[] (inline)
+       1   0.1%  99.8%        1   0.1% libewald::TensorFieldView::TensorFieldView (inline)
+       1   0.1%  99.8%        1   0.1% libewald::TensorFieldView::component (inline)
+       1   0.1%  99.9%        1   0.1% libewald::TensorFieldView::tensor_strides (inline)
+       1   0.1% 100.0%      135  11.1% std::experimental::parallelism_v2::__generate_vector_impl (inline)
+       0   0.0% 100.0%     1219 100.0% GOMP_parallel
+       0   0.0% 100.0%     1219 100.0% _ZZN8libewald24evaluate_real_space_intoINS_26SimdCoulombPotentialKernelIdEENS_11TensorFieldIdJLm3EEEENS3_IdJEEENS_20ExternalNeighborListENS_14OpenMPExecutorENS_6detail20IgnoreRealSpacePairsEEEvRKNS_12PeriodicCellINT_15coordinate_type10value_typeEEERKSB_SD_RKT0_RKT1_DTcl21field_view_for_tensorINSB_11result_typeEEtlSt16integer_sequenceImJXspcl14__integer_packsrSP_4rankEEEEEEERKT2_RKT3_T4_NS_9WriteModeEENKUlTnbvE_clILb0EEEDav (inline)
+       0   0.0% 100.0%     1219 100.0% __libc_start_main
+       0   0.0% 100.0%     1219 100.0% _start
+       0   0.0% 100.0%     1219 100.0% libewald::OpenMPExecutor::for_each_worker (inline)
+       0   0.0% 100.0%     1219 100.0% libewald::OpenMPExecutor::for_each_worker [clone ._omp_fn.0]
+       0   0.0% 100.0%      214  17.6% libewald::PeriodicCell::cartesian_to_fractional (inline)
+       0   0.0% 100.0%      235  19.3% libewald::PeriodicCell::fractional_to_cartesian (inline)
+       0   0.0% 100.0%        6   0.5% libewald::TensorFieldView::operator (inline)
+       0   0.0% 100.0%        1   0.1% libewald::detail::RealSpaceBatchField::view (inline)
+       0   0.0% 100.0%     1219 100.0% libewald::detail::submit_real_space_targets
+       0   0.0% 100.0%     1219 100.0% libewald::evaluate_real_space_into
+       0   0.0% 100.0%     1219 100.0% main
+       0   0.0% 100.0%     1219 100.0% main (inline)
+       0   0.0% 100.0%     1219 100.0% operator (inline)
+       0   0.0% 100.0%        3   0.2% std::experimental::parallelism_v2::_CommonImplX86::_S_store (inline)
+       0   0.0% 100.0%      135  11.1% std::experimental::parallelism_v2::_SimdImplBuiltin::_S_erfc (inline)
+       0   0.0% 100.0%      134  11.0% std::experimental::parallelism_v2::_SimdImplBuiltin::_S_erfc::{lambda#1}::operator (inline)
+       0   0.0% 100.0%        4   0.3% std::experimental::parallelism_v2::_SimdImplBuiltin::_S_load (inline)
+       0   0.0% 100.0%        3   0.2% std::experimental::parallelism_v2::_SimdImplBuiltin::_S_store (inline)
+       0   0.0% 100.0%        6   0.5% std::experimental::parallelism_v2::_SimdImplX86::_S_multiplies (inline)
+       0   0.0% 100.0%      135  11.1% std::experimental::parallelism_v2::__generate_vector (inline)
+       0   0.0% 100.0%      135  11.1% std::experimental::parallelism_v2::erfc (inline)
+       0   0.0% 100.0%        6   0.5% std::experimental::parallelism_v2::operator* (inline)
+       0   0.0% 100.0%        3   0.2% std::experimental::parallelism_v2::simd::copy_to (inline)
+       0   0.0% 100.0%        4   0.3% std::experimental::parallelism_v2::simd::simd (inline)

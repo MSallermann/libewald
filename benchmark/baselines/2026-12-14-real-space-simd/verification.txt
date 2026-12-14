@@ -1,0 +1,8 @@
+Existing C++ suite: 124 test cases, 68434 assertions passed.
+Public API prepared-plan example: passed.
+Existing CUDA kernel API, kernel output, and multipole potential targets: passed.
+Focused temporary verification: float/double SIMD batches with lengths 0 through 33, unaligned addresses, padded component blocks, remainder handling and output sentinels.
+Focused traversal verification: batch sizes 1, 3, 4, 7, 32, 128; reverse-strided sources; padded outputs; scalar and dipole tensor sources/results; periodic self images; empty neighbor rows; add/overwrite; pair observers; Serial and OpenMP execution.
+Focused checks passed with ASan and UBSan (leak detection disabled because of environment ptrace incompatibility).
+Direct PreparedPlan with scalar and SIMD Coulomb fields: matching output.
+No new regression tests were added.

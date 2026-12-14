@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <libewald/core/tensor.hpp>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -119,6 +120,29 @@ class TensorFieldView
         assert(field_index < field_size_);
         return tensor_view_type(data_ + static_cast<std::ptrdiff_t>(field_index) * strides_[0],
                                 tensor_strides());
+    }
+
+    /**
+     * @brief Borrow one component across the field as a contiguous scalar span.
+     * @param indices Tensor component indices; omit them for scalar fields.
+     * @return Span of size() elements, preserving T's constness.
+     * @throws std::invalid_argument If the field-axis stride is not one.
+     * @pre Component indices are in bounds, including for an empty field.
+     *
+     * Host-only accessor. No data is copied and no SIMD alignment is assumed.
+     * The span borrows the same storage as this view. Padding between component
+     * blocks is supported; padding between successive field entries is not.
+     */
+    template <std::integral... Indices>
+        requires(sizeof...(Indices) == rank)
+    [[nodiscard]] constexpr std::span<T> component(Indices... indices) const
+    {
+        if (strides_[0] != 1)
+            throw std::invalid_argument("Component spans require a field-axis stride of one");
+        const auto offset = Indexing::offset(tensor_strides(), indices...);
+        // Empty views may have null storage; do not perform pointer arithmetic.
+        if (empty()) return {};
+        return {data_ + offset, field_size_};
     }
 
     /// @brief Return the number of tensors in the field.

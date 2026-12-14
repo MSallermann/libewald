@@ -101,6 +101,15 @@ as follows:
    double storage[6]{};
    libewald::TensorFieldView<double, 3> positions(storage, 2, {1, 2});
    positions(1, 2) = 5.0;  // Writes z1, which is storage[5].
+   auto z = positions.component(2); // std::span<double> over z0, z1.
+
+``component(indices...)`` borrows one tensor component across all field entries.
+It requires a field-axis stride of one and throws ``std::invalid_argument``
+otherwise. Component blocks may have padding between them. The returned span
+has ``size()`` elements and preserves the element type's constness; for scalar
+fields, use ``component()`` without indices. This host-only accessor performs no
+copy and guarantees no alignment beyond that of the scalar type. Empty fields
+with unit field stride return an empty span.
 
 Indexing a field view with ``operator[]`` produces a ``TensorView`` that keeps
 the component strides. Consequently, tensor algorithms such as ``contract`` can

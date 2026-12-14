@@ -573,3 +573,53 @@ In reciprocal space, a derivative bundle applies the base map once and
 multiplies the result by the monomials :math:`(ik)^\alpha` for all requested
 derivatives. This works for dense and separable base maps alike and avoids
 constructing a separate Fourier operator for each derivative.
+
+Optional host real-space batches
+--------------------------------
+
+``BatchedRealSpaceKernel`` (``core/kernel_batch.hpp``) adds two optional methods
+without changing ``EwaldKernel``:
+
+.. code-block:: cpp
+
+   std::size_t preferred_real_space_batch_size() const noexcept;
+   void evaluate_real_space_batch(
+       TensorFieldView<const Real, 3> displacements,
+       /* source-shaped */ TensorFieldView<const Real, ...> sources,
+       /* result-shaped */ TensorFieldView<Real, ...> results) const;
+
+The first method returns a positive preferred number of particle pairs, not a
+hardware vector width. The second overwrites each pair's result. All three views
+have equal sizes and field-axis stride one; component blocks can have padding.
+Inputs are read-only and do not overlap the output. Use ``component(indices...)``
+to borrow a contiguous scalar span across pairs. No SIMD alignment is promised.
+Implementations must accept any pair count, including zero and incomplete final
+batches, and must not throw for valid inputs. Never read or write inactive lanes.
+
+The host evaluator selects batching when these methods are available. For each
+target, it packs accepted neighbors into component-major buffers, evaluates each
+batch, and adds pair results in neighbor order. Filtering, periodic images, self
+exclusion, strided user fields, and pair-observer semantics are shared with the
+scalar path. The current prototype allocates scratch once per worker per evaluation
+and reuses it across targets; scratch is not yet retained in prepared workspaces.
+The CUDA evaluator continues to use single-pair evaluation.
+
+An opt-in implementation is available as
+``SimdCoulombPotentialKernel<Real>`` in
+``kernels/simd/coulomb_potential.hpp``. It requires ``<experimental/simd>`` and uses
+the compilation target's native vector width. It does not perform runtime CPU
+dispatch or change compilation flags. Only real-space pair evaluation is batched;
+reciprocal, self, and zero-mode behavior comes from ``CoulombPotentialKernel``.
+Ordinary kernels do not include or depend on the experimental SIMD header.
+
+.. code-block:: cpp
+
+   #include <libewald/kernels/simd/coulomb_potential.hpp>
+
+   libewald::SimdCoulombPotentialKernel<double> kernel(alpha, 32);
+   // Pass kernel to evaluate_real_space_into or a host PreparedPlan as usual.
+
+The capability is independent of multipoles and does not require SIMD internally.
+Custom kernels can implement the same batch method with scalar loops or another
+vector library. Multipole and derivative-bundle SIMD implementations are not part
+of this initial prototype.

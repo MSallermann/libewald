@@ -1,0 +1,40 @@
+{
+  "branch": "perf/optional-kernel-simd",
+  "base_commit": "cb40c2ec6cf3365497aea4c8ddaf12faf2137ad5",
+  "implementation": "working tree with optional host batch path and SimdCoulombPotentialKernel",
+  "compiler": "GCC 13 / libstdc++ Parallelism TS",
+  "cpu": "Intel Core i7-10750H (AVX2)",
+  "flags": "-O3 -DNDEBUG -march=native -ffp-contract=off -fopenmp",
+  "environment": {
+    "OMP_PROC_BIND": "true",
+    "OMP_PLACES": "cores"
+  },
+  "timing": "median of 15 rotated samples, 10 evaluations per sample",
+  "traversal_includes": [
+    "worker scratch allocation",
+    "neighbor filtering",
+    "pair gathering",
+    "kernel evaluation",
+    "pair result accumulation"
+  ],
+  "traversal_excludes": [
+    "neighbor-list construction"
+  ],
+  "precision_reference": "same-precision scalar Coulomb kernel",
+  "vector_width": {
+    "double": 4,
+    "float": 8
+  },
+  "limitations": [
+    "Coulomb only; no multipole or bundle SIMD yet",
+    "erfc/erfcf uses scalar libm calls in this toolchain",
+    "No fast-math or runtime ISA dispatch"
+  ],
+  "source_sha256": {
+    "include/libewald/core/kernel_batch.hpp": "b72b10ff4d95030e6fd23ee8365255ca6a3c117390661bc5f3ebb356f2281517",
+    "include/libewald/ewald/summation/real_space.hpp": "3a02b608621b64d11b141b99c19911b5435e990603fc155d7ae74056644a0000",
+    "include/libewald/kernels/simd/coulomb_potential.hpp": "c4f8367c49c045696fbe63a9bd07efd36236019bbf4d820f2317e547cee59281",
+    "benchmark/benchmark_real_space_simd.cpp": "5b629e647a7fc69f85d4df6f8d4c3c62e870f8c1e8501465673e60a51ecb9d44"
+  },
+  "packed_pairs_threading": "Always serial; traversal_threads column applies only to traversal"
+}

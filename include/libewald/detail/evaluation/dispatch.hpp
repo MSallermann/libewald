@@ -364,17 +364,8 @@ class KernelModel final
                     {
                         const auto evaluate_rows = [&](const auto& bound_rows)
                         {
-                            using Rows = std::remove_cvref_t<decltype(bound_rows)>;
-
-                            e.for_each(p.size(),
-                                       libewald::detail::RealSpaceTarget<Kernel,
-                                                                         decltype(p),
-                                                                         decltype(s),
-                                                                         Rows,
-                                                                         decltype(r),
-                                                                         Executor,
-                                                                         Add>{
-                                           g.cell, kernel_, g.cutoff, p, s, bound_rows, r});
+                            libewald::detail::submit_real_space_targets<Add>(
+                                g.cell, kernel_, g.cutoff, p, s, bound_rows, r, e);
                         };
                         if constexpr (std::same_as<std::remove_cvref_t<decltype(rows)>,
                                                    AllPairsNeighborList>)
