@@ -1,0 +1,55 @@
+{
+  "base_commit": "1861cc122fdae7a903c51fcaa5b0ad61f237e1b7",
+  "compiler": "g++-13 (Ubuntu 13.1.0-8ubuntu1~20.04.2) 13.1.0",
+  "cpu": "Intel Core i7-10750H",
+  "cpu_affinity": {
+    "1_thread": [
+      2
+    ],
+    "4_threads": [
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "omp_proc_bind": "true",
+  "fft_threads": 1,
+  "sources": 4096,
+  "flags": "-std=c++20 -O3 -march=native -ffp-contract=off -fopenmp -DLIBEWALD_HAS_FFTW=1",
+  "governor": "powersave",
+  "cpu_frequency_locked": false,
+  "second_cpu_measured": false,
+  "binary_sha256": {
+    "/tmp/libewald-profile-native": "501659d4d835aed0d8292e2861eff315205af071fa3858649328c42fe29a9a3d",
+    "/tmp/libewald-profile-128": "dc61cbd3963b43e11900a93391f65a21d587bd1cc4d9d976c52eb8d2021f2942",
+    "/tmp/libewald-profile-no-autovec": "1bfeee354cebb9919fed720e952f7b0de6b2d9d82cca10d432af719288cd69ce",
+    "/tmp/benchmark-interpolation-pme": "85e7bb83f0c849c8e09c77b4b2e29b86423a6a1da65db14159285dbe39e68d85"
+  },
+  "sources_sha256": {
+    "benchmark/reciprocal_profile/build.sh": "4e0e4aa6d083bb784cc9819f3be91d2edefa9ea8d86997a7e2458f9dcd1fd394",
+    "benchmark/reciprocal_profile/summarize.py": "c73cb8a7e56fb1b13d433367b5ddc3c3956585d6f7f0aacc1697415f5b3968ca",
+    "benchmark/reciprocal_profile/instrument.py": "965a371d9224c72966bd7a746bfe3e37668e843255ed6567a1690c26e4f91837",
+    "benchmark/reciprocal_profile/phase_timer.hpp": "320c60be8dd0a8fc5a55345a126120ea7d37a541ca1df69f0d1c8684de7b99ef",
+    "benchmark/reciprocal_profile/profile.cpp": "65ee64cb3e9ff44bb1dd34f3354720ac3dee344c17f30c003eebe151aedf5f14"
+  },
+  "max_normalized_error": {
+    "native-1-threads.csv": 1.212074419e-07,
+    "native-4-threads.csv": 1.818111628e-07,
+    "128-1-threads.csv": 1.212074419e-07,
+    "128-4-threads.csv": 2.424148837e-07,
+    "no-autovec-1-threads.csv": 1.212074419e-07
+  },
+  "artifacts_sha256": {
+    "phase-summary.csv": "b10c1e486fc9a1b8c3489c4af5e271a6bd90d20a99845b7d63a49b16bd7c1ae8",
+    "phase-breakdown.png": "ab4568fec1920aeef876c7b2c4cdf54a8d4c2fdab08505659f844bccb6951322",
+    "128-4-threads.csv": "29996d86f0634460f4d92d845033907ae0113a0a36e00658b816148d84bf33cb",
+    "native-1-threads.csv": "d1604e54b5b5f5e7a78385d00f87dd01937e644b9270a9d4cc1fcbe49d901a19",
+    "controls.png": "7131c2305251e424bc6ee0512be4a67578972c537bc3b47230632eeeff1e282a",
+    "128-1-threads.csv": "c5e7f361449b5b67307f94674bda84c328aab8157e88b2cb64a29462455405e9",
+    "trial-totals.csv": "42a46b9b975bd1b214d2b87faff0dd2b99fa4e67ebce877f40b35ae979fd9b65",
+    "native-4-threads.csv": "81a138c8fbedaf4a9c892b7c54234dc317dce322ca6256edca3b85f6b26108a9",
+    "no-autovec-1-threads.csv": "23807da06d1b52e3e4d3a7b7e0779e58ec60c3c44c9da4bdda096aab6429c18f",
+    "original-rerun-1-threads.csv": "7fa81df244abf75c2838d2c4abf23162a632ccd036a621f14a3d501010e2ec30"
+  }
+}

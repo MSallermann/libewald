@@ -1,0 +1,31 @@
+{
+  "base_commit": "1861cc122fdae7a903c51fcaa5b0ad61f237e1b7",
+  "branch": "perf/optional-kernel-simd",
+  "compiler": "g++-13 (Ubuntu 13.1.0-8ubuntu1~20.04.2) 13.1.0",
+  "flags": "-std=c++20 -O3 -march=native -ffp-contract=off -fopenmp",
+  "highway_version": "1.3.0",
+  "source_sha256": {
+    "include/libewald/ewald/mesh/interpolation.hpp": "2702a2f4936298f55faedff3342ac26d39bfd29c75f65151a6bff64d89fc028a",
+    "include/libewald/ewald/mesh/simd/interpolation.hpp": "280d2013389011cb7c5f23ad4c0440f1f27b5418d28f1e1c3c7b43585f0608fb",
+    "include/libewald/detail/evaluation/dispatch.hpp": "19e7813bff19c50bb2c730806aefd3a08303f2db9d57247e7da9225643f1e075",
+    "benchmark/benchmark_interpolation_simd.cpp": "3da2eabf7317922ede14718899a081d23d6a2778710cb1773edcbb8187a48b0e",
+    "benchmark/benchmark_interpolation_pme_simd.cpp": "0849f142d7e958f14c6fbabe182479f3d192ff2812de725a726c5d6c2cd9b2d5"
+  },
+  "cpu": "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz",
+  "artifacts_sha256": {
+    "verify-sanitized.csv": "79d0b76e702f41d6c9ff5333a1e9352e2be32cd885c41b48df3ae6b83bd0036a",
+    "pme-1-threads.csv": "8427e1a25f9ac967bafd8bdcf5c42cb8c8bc4110d51e168781f7b98acbef575d",
+    "pme-4-threads.png": "9653b0127f6e71427a016464a896e1ce14443951f3d7c892ff868f848b95bee0",
+    "pme-4-threads.csv": "1e3bcdceb4e6c0f7ed1e6fa43032c45fb849b81885e3eae24650693b1aa8281f",
+    "verify-scalar.csv": "99dc88cda8067207db97a9bca2b63ddd3e59ef6c20147af626a2dad59682e6e5",
+    "gather-4-threads.csv": "f01271aaa8940e22c0fd91b0e58d2890ecfe20530fba1116f87f82b4204d105b",
+    "gather-4-threads.png": "7441f21870fec7972a5af14afb5fc0c2c51157e88cacd5de0caeab2b6f85abab",
+    "pme-1-threads.png": "0c261c71b18f3664f484382cb0bbe2fabcfcb0579daf6047b83a0504a0a23722",
+    "gather-1-threads.csv": "8aa93192f713615eba9960386797ef9993cfb9028332e910cba61545b7e336b6",
+    "gather-1-threads.png": "ce6cf3c67c0a4ae1ad6008e517cb47a0c62729f84d03eb8bd9a3700a70b1ddd7"
+  },
+  "binaries_sha256": {
+    "build/highway-experiment/benchmark_interpolation_simd": "31a3d9e0b5146211c2e9e65b068833fde1c6da77bc25a55d81e09609ceea8b08",
+    "/tmp/benchmark-interpolation-pme": "85e7bb83f0c849c8e09c77b4b2e29b86423a6a1da65db14159285dbe39e68d85"
+  }
+}

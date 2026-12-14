@@ -5,6 +5,7 @@
  * @brief Particle-to-mesh assignment and mesh-to-particle interpolation.
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <concepts>
@@ -140,6 +141,21 @@ concept MeshInterpolation =
              GridFrequency frequency) {
         { interpolation.for_each_point(cell, shape, position, visitor) } -> std::same_as<void>;
         { interpolation.fourier_window(frequency, shape) } -> std::same_as<typename Interpolation::scalar_type>;
+    };
+/** @brief Optional host batching capability for mesh-to-particle interpolation.
+ * Batch methods accept full views plus a particle subrange and support both
+ * overwrite and additive writes. The preferred batch size must be positive.
+ * Concurrent calls on disjoint output ranges must be safe.
+ */
+template <class Interpolation, class Positions, class Mesh, class Results>
+concept BatchedMeshInterpolation = MeshInterpolation<Interpolation> &&
+    requires(const Interpolation& interpolation,
+             const PeriodicCell<typename Interpolation::scalar_type>& cell,
+             GridShape shape, const Positions& positions, const Mesh& mesh,
+             Results& results, std::size_t first, std::size_t count) {
+        { interpolation.preferred_gather_batch_size() } noexcept -> std::same_as<std::size_t>;
+        { interpolation.template gather_batch<false>(cell, shape, positions, mesh, results, first, count) } -> std::same_as<void>;
+        { interpolation.template gather_batch<true>(cell, shape, positions, mesh, results, first, count) } -> std::same_as<void>;
     };
 // clang-format on
 
@@ -565,6 +581,53 @@ LIBEWALD_HOST_DEVICE void gather_particle(
             result.data()[offsets[c]] = value(c);
     }
 }
+// Shared host dispatch for public gathers and prepared PME evaluations. Policies
+// own the batching strategy; interaction kernels do not participate.
+template <bool Add = false,
+          class Interpolation,
+          class Positions,
+          class Mesh,
+          class Results,
+          HostExecutionPolicy Executor>
+void submit_mesh_gather(const Interpolation&                                     interpolation,
+                        const PeriodicCell<typename Interpolation::scalar_type>& cell,
+                        GridShape                                                shape,
+                        const Positions&                                         positions,
+                        const Mesh&                                              mesh,
+                        Results&                                                 results,
+                        const Executor&                                          executor)
+{
+    if constexpr (BatchedMeshInterpolation<Interpolation, Positions, Mesh, Results>)
+    {
+        const auto batch = interpolation.preferred_gather_batch_size();
+        if (batch == 0) throw std::invalid_argument("Mesh gather batch size must be positive");
+        executor.for_each(positions.size() / batch + (positions.size() % batch != 0),
+                          [&](std::size_t block)
+                          {
+                              const auto first = block * batch;
+                              interpolation.template gather_batch<Add>(
+                                  cell,
+                                  shape,
+                                  positions,
+                                  mesh,
+                                  results,
+                                  first,
+                                  std::min(batch, positions.size() - first));
+                          });
+    }
+    else
+        executor.for_each(positions.size(),
+                          [&](std::size_t particle)
+                          {
+                              gather_particle<Add>(interpolation,
+                                                   cell,
+                                                   shape,
+                                                   shape.point_count(),
+                                                   positions[particle],
+                                                   mesh,
+                                                   results[particle]);
+                          });
+}
 }  // namespace detail
 
 /**
@@ -720,17 +783,7 @@ void gather_from_mesh(const Interpolation& interpolation,
         return;
     }
 
-    executor.for_each(positions.size(),
-                      [&](std::size_t particle)
-                      {
-                          detail::gather_particle(interpolation,
-                                                  cell,
-                                                  shape,
-                                                  point_count,
-                                                  positions[particle],
-                                                  mesh,
-                                                  results[particle]);
-                      });
+    detail::submit_mesh_gather(interpolation, cell, shape, positions, mesh, results, executor);
 }
 
 }  // namespace libewald

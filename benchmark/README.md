@@ -445,3 +445,50 @@ map preparation, FFTs, interpolation, direct structure factors and particle
 projection are excluded. This isolates map application; its speedup is not an
 end-to-end PME or direct-Ewald speedup. See the saved reciprocal SIMD baseline
 for verification and measurements.
+
+### SIMD interpolation
+
+`benchmark_interpolation_simd` compares ordinary B-spline interpolation with
+Highway SIMD across stencil points and across particles. It includes stencil
+preparation and mesh reads, uses a 32³ complex mesh, and measures spline orders
+4 and 6, float/double, and 1 or 10 output components. The source count varies
+from 256 to 16,384. Ten components match a potential/gradient/Hessian bundle.
+Build with the same `LIBEWALD_ENABLE_HIGHWAY` and
+`LIBEWALD_BUILD_SIMD_BENCHMARK` options as the other SIMD benchmarks:
+
+```sh
+./build/highway-experiment/benchmark_interpolation_simd 1 > interpolation-1-thread.csv
+./build/highway-experiment/benchmark_interpolation_simd 4 > interpolation-4-threads.csv
+```
+
+The argument is the OpenMP thread count. Each variant is calibrated to at least
+5 ms per sample; the CSV reports the median of five rotated samples. Outputs
+are checked against the ordinary implementation before timing and consumed
+afterward. This isolates interpolation; FFTs, assignment and Ewald kernels are
+excluded.
+
+With FFTW enabled, `benchmark_interpolation_pme_simd` also measures the full
+reciprocal stage and complete PME evaluation for a rank-five symmetric
+potential/gradient/Hessian bundle. It holds the SIMD interaction kernel fixed
+and changes only the interpolation policy. It uses a 32³ mesh, cubic splines,
+256–4096 sources, FFTW with one FFT thread, and the requested OpenMP thread
+count. Its complete evaluation uses all-pairs neighbor traversal, a 0.25 real
+cutoff in a box of side 16, and includes self and zero-mode terms. Preparation
+is excluded; reusable plans/workspaces are timed with five rotated samples
+calibrated to at least 10 ms each.
+
+### Reciprocal-phase diagnosis
+
+`reciprocal_profile/` measures assignment, forward FFT, reciprocal maps, inverse
+FFT and interpolation inside the actual `PreparedPlan` evaluation. Its Python
+instrumenter generates a private header overlay; it does not add timing hooks
+to the public library. See `reciprocal_profile/build.sh` for the diagnostic
+builds and `reciprocal_profile/profile.cpp` for the controls. Both precisions use
+rank-five symmetric potential/gradient/Hessian bundles on a 32³ mesh.
+
+Each run compares separately prepared scalar/SIMD policies and a shared-plan
+control that switches only gather. Raw CSVs contain every phase of every sample,
+with equal repetition counts and alternating variant order. Use
+`reciprocal_profile/summarize.py` to summarize them. These measurements diagnose
+one CPU/compiler combination; narrower interpolation vectors on the same CPU
+are a width experiment, not a substitute for measurements on another CPU.

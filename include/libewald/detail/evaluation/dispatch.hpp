@@ -380,17 +380,21 @@ class KernelModel final
                 const Executor&              e) const override
     {
         const auto p   = RuntimeField<Tensor<Real, 3>>::view(positions);
-        const auto r   = RuntimeField<Result>::view(output);
+        auto       r   = RuntimeField<Result>::view(output);
         const auto run = [&]<bool Add>()
         {
-            e.for_each(p.size(),
-                       libewald::detail::GatherParticles<Interpolation,
-                                                         decltype(p),
-                                                         decltype(r),
-                                                         ComplexView<Real>,
-                                                         Executor,
-                                                         Add>{
-                           g.interpolation, g.cell, g.grid, g.grid.point_count(), p, r, mesh});
+            if constexpr (HostExecutionPolicy<Executor>)
+                libewald::detail::submit_mesh_gather<Add>(
+                    g.interpolation, g.cell, g.grid, p, mesh, r, e);
+            else
+                e.for_each(p.size(),
+                           libewald::detail::GatherParticles<Interpolation,
+                                                             decltype(p),
+                                                             decltype(r),
+                                                             ComplexView<Real>,
+                                                             Executor,
+                                                             Add>{
+                               g.interpolation, g.cell, g.grid, g.grid.point_count(), p, r, mesh});
         };
         if (write == WriteMode::add)
             run.template operator()<true>();

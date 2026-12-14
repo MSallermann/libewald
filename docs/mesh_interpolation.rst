@@ -90,3 +90,57 @@ For example, select cubic B-spline interpolation with:
    libewald::PreparedPlan plan(
        cell, parameters, kernels, libewald::FftwBackend<>{},
        libewald::CubicBSplineMeshInterpolation<>{}, executor);
+
+Optional SIMD interpolation
+----------------------------
+
+Link ``libewald::simd`` and include
+``<libewald/ewald/mesh/simd/interpolation.hpp>`` to select Highway interpolation:
+
+.. code-block:: cpp
+
+   using Interpolation = libewald::SimdBSplineMeshInterpolation<4, double>;
+   using Executor = libewald::OpenMPExecutor;
+   std::vector<libewald::FieldKernel<double, Executor, Interpolation>> kernels{kernel};
+   libewald::PreparedPlan plan(
+       cell, parameters, kernels, libewald::FftwBackend<double>{},
+       Interpolation{}, executor);
+
+``SimdDynamicBSplineInterpolation<Real>`` selects spline orders 1–8 at runtime.
+Both policies use ordinary scalar tensor fields and work with any interaction
+kernel, including derivative bundles. Stencils are prepared once per particle
+and reused across output components. Scatter and the Fourier window retain the
+ordinary B-spline definitions.
+
+The default ``MeshSimdAxis::stencil`` vectorizes neighboring mesh samples along
+z. It keeps lanes independent through the x and y contractions, then performs
+one horizontal reduction per vector block. Periodically wrapped samples use
+their exact wrapped indices. The alternative ``MeshSimdAxis::particles`` uses
+one particle per lane, gathers its mesh samples, and avoids horizontal
+reductions. Select the axis as the third template argument of the fixed-order
+policy, or the second argument of the runtime policy. Their relative speed
+depends on precision, spline order, grid layout and workload; the supplied
+benchmark compares both. SIMD changes floating-point summation order.
+
+The shared host gather dispatch in ``gather_from_mesh`` and ``PreparedPlan``
+recognizes ``BatchedMeshInterpolation<Interpolation, Positions, Mesh, Results>``.
+A custom policy opts in by supplying:
+
+.. code-block:: cpp
+
+   std::size_t preferred_gather_batch_size() const noexcept;
+
+   template<bool Add, class Positions, class Mesh, class Results>
+   void gather_batch(const PeriodicCell<Real>& cell, GridShape shape,
+                     const Positions& positions, const Mesh& mesh,
+                     Results& results, std::size_t first,
+                     std::size_t count) const;
+
+The views describe the full fields. The method processes only
+``[first, first + count)``, accepts zero counts and arbitrary tails, and writes
+every logical result component. ``Add`` selects accumulation instead of
+replacement. The batch size must be positive, and disjoint batches must be safe
+to execute concurrently. The built-in SIMD policies allocate no heap storage
+while gathering and accept strided particle fields. CUDA retains its existing
+per-particle gather dispatch. Highway uses the compile target selected by the
+consumer; this implementation does not add runtime ISA dispatch.

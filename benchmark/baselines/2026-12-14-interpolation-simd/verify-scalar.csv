@@ -1,0 +1,17 @@
+precision,order,max_abs_error
+float,1,0
+double,1,0
+float,2,2.38419e-07
+double,2,4.44089e-16
+float,3,2.98023e-07
+double,3,4.44089e-16
+float,4,2.38419e-07
+double,4,6.66134e-16
+float,5,2.38419e-07
+double,5,4.44089e-16
+float,6,1.78814e-07
+double,6,5.55112e-16
+float,7,1.78814e-07
+double,7,4.44089e-16
+float,8,2.38419e-07
+double,8,4.44089e-16
