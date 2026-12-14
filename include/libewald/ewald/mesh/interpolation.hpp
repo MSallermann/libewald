@@ -500,15 +500,52 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     Add                                                      add)
 {
     const auto offsets = logical_offsets<0, Source::rank>(source);
-    interpolation.for_each_point(cell,
-                                 shape,
-                                 position,
-                                 [&](std::size_t point, typename Interpolation::scalar_type weight)
-                                 {
-                                     for (std::size_t c = 0; c < Source::size; ++c)
-                                         add(mesh.real(c * points + point),
-                                             weight * source.data()[offsets[c]]);
-                                 });
+    using Real         = typename Interpolation::scalar_type;
+
+    // Separable policies expose their stencil so assignment can follow the
+    // component-major mesh layout. Each source component is loaded once, and
+    // the product of the x/y weights is reused for the contiguous z row.
+    if constexpr (requires {
+                      typename Interpolation::separable_interpolation;
+                      Interpolation::separable_interpolation::order;
+                      interpolation.stencil(cell, shape, position);
+                  })
+    {
+        using Separable               = typename Interpolation::separable_interpolation;
+        constexpr std::size_t Order   = Separable::order;
+        const auto            stencil = interpolation.stencil(cell, shape, position);
+        for (std::size_t c = 0; c < Source::size; ++c)
+        {
+            const Real source_value = source.data()[offsets[c]];
+            for (std::size_t x = 0; x < Order; ++x)
+                for (std::size_t y = 0; y < Order; ++y)
+                {
+                    const Real xy_weight = stencil.weights[0][x] * stencil.weights[1][y];
+                    const auto base =
+                        c * points +
+                        (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
+                    for (std::size_t z = 0; z < Order; ++z)
+                    {
+                        const auto point = base + stencil.indices[2][z];
+                        add(mesh.real(point), xy_weight * stencil.weights[2][z] * source_value);
+                    }
+                }
+        }
+    }
+    else
+    {
+        std::array<Real, Source::size> source_values{};
+        for (std::size_t c = 0; c < Source::size; ++c) source_values[c] = source.data()[offsets[c]];
+        interpolation.for_each_point(cell,
+                                     shape,
+                                     position,
+                                     [&](std::size_t point, Real weight)
+                                     {
+                                         for (std::size_t c = 0; c < Source::size; ++c)
+                                             add(mesh.real(c * points + point),
+                                                 weight * source_values[c]);
+                                     });
+    }
 }
 
 template <bool Add = false, class Interpolation, class Position, class Mesh, class Result>
