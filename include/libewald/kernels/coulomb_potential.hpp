@@ -83,19 +83,23 @@ class CoulombPotentialKernel
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
     /**
-     * @brief Evaluate ``erfc(alpha * r) / r``.
-     * @param displacement Nonzero real-space displacement vector.
-     * @param output Destination for scalar short-range Coulomb operator.
+     * @brief Evaluate the short-range Coulomb potential of a charge.
+     * @param r Nonzero real-space displacement vector.
+     * @param source Scalar source charge.
      * @pre The displacement norm is nonzero; checked in debug builds.
      */
     template <class Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
-        result_type value;
-        real_space(r, value.view());
-        value() *= source();
-        return value;
+        const Real radius_squared = squared_norm(r);
+        assert(radius_squared > Real{0});
+        const Real radius = std::sqrt(radius_squared);
+
+        result_type result;
+        result() = std::erfc(alpha_ * radius) / radius;
+        result() *= source();
+        return result;
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
@@ -104,19 +108,6 @@ class CoulombPotentialKernel
         DenseReciprocalOperator<result_type, reciprocal_space_operator_type> result{};
         reciprocal_space(k, result.real.view());
         return result;
-    }
-
-    LIBEWALD_HOST_DEVICE void real_space(
-        const coordinate_type&                                      displacement,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        const Real radius_squared = squared_norm(displacement);
-        assert(radius_squared > Real{0});
-        const Real radius = std::sqrt(radius_squared);
-
-        real_space_operator_type result;
-        result() = std::erfc(alpha_ * radius) / radius;
-        libewald::detail::write_kernel_output(output, result);
     }
 
     /** @brief Short-range field operator derivative r_b dK/dr_a. */

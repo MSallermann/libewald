@@ -267,8 +267,24 @@ void check_operator_output(const Kernel& kernel)
 
 TEST_CASE("Built-in kernels share allocation-free output evaluation", "[kernel][output]")
 {
-    check_operator_output(libewald::CoulombPotentialKernel<>(0.7));
-    check_operator_output(libewald::YukawaChargeKernel<>(0.7, 0.4));
+    const auto check_scalar_pair = [](const auto& kernel, double unit_potential)
+    {
+        using Kernel = std::remove_cvref_t<decltype(kernel)>;
+        typename Kernel::coordinate_type r;
+        r(0) = 2.0;
+        for (double charge : {-2.5, 0.0, 1.0, 3.0})
+        {
+            typename Kernel::source_type source;
+            source() = charge;
+            REQUIRE(kernel.evaluate_real_space(r, source.view())() ==
+                    Catch::Approx(charge * unit_potential));
+        }
+    };
+    check_scalar_pair(libewald::CoulombPotentialKernel<>(0.7), std::erfc(1.4) / 2.0);
+    check_scalar_pair(
+        libewald::YukawaChargeKernel<>(0.7, 0.4),
+        (std::exp(0.8) * std::erfc(1.4 + 0.4 / 1.4) + std::exp(-0.8) * std::erfc(1.4 - 0.4 / 1.4)) /
+            4.0);
     check_operator_output(libewald::CartesianMultipoleKernel<0, 0>(0.7));
     check_operator_output(libewald::CartesianMultipoleKernel<2, 1>(0.7));
     check_operator_output(libewald::SymmetricMultipoleKernel<2, 2>(0.7));

@@ -1,9 +1,30 @@
 #pragma once
 #include <libewald/core/kernel.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/yukawa.hpp>
 
 namespace kernel_test
 {
 // Test-only value adapters: allocate static storage and exercise the output API.
+// Scalar radial references are the potential of a unit charge.
+template <class Real>
+LIBEWALD_HOST_DEVICE auto real_space(
+    const libewald::CoulombPotentialKernel<Real>&                           kernel,
+    const typename libewald::CoulombPotentialKernel<Real>::coordinate_type& coordinate)
+{
+    typename libewald::CoulombPotentialKernel<Real>::source_type source;
+    source() = Real{1};
+    return kernel.evaluate_real_space(coordinate, source);
+}
+template <class Real>
+LIBEWALD_HOST_DEVICE auto real_space(
+    const libewald::YukawaChargeKernel<Real>&                           kernel,
+    const typename libewald::YukawaChargeKernel<Real>::coordinate_type& coordinate)
+{
+    typename libewald::YukawaChargeKernel<Real>::source_type source;
+    source() = Real{1};
+    return kernel.evaluate_real_space(coordinate, source);
+}
 template <class Kernel>
 LIBEWALD_HOST_DEVICE auto real_space(const Kernel&                           kernel,
                                      const typename Kernel::coordinate_type& coordinate)

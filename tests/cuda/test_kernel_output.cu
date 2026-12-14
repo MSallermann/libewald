@@ -26,7 +26,9 @@ LIBEWALD_HOST_DEVICE void evaluate(const Kernel& kernel, double* output)
         context.volume       = 8;
     }
     using View = libewald::TensorView<double>;
-    kernel.real_space(r, View(output));
+    typename Kernel::source_type source;
+    source()  = -2.5;
+    output[0] = kernel.evaluate_real_space(r, source)();
     kernel.reciprocal_space(r, View(output + 1));
     kernel.self(View(output + 2));
     kernel.zero_mode(context, r, View(output + 3));
