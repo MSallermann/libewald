@@ -1,0 +1,20 @@
+{
+  "library_commit": "1960b6a",
+  "cpu": "Intel Core i7-10750H",
+  "cpu_threads": 4,
+  "gpu": "NVIDIA GeForce GTX 1650 Ti, 4 GB",
+  "compiler": "GCC 13 / CUDA 12.4, sm_75, Release",
+  "performance_command": "benchmark_pme_scaling --sources 128,512,2048 --ranks 0,1,2,3,4,5 --backend both --threads 4 --warmups 2 --repeats 7",
+  "benchmark_baseline_commit": "7080f87",
+  "environment": {
+    "OMP_PROC_BIND": "false"
+  },
+  "measurement_order": "original baseline, optimized accuracy, optimized performance, preserved-executable baseline repeat",
+  "executable_sha256": "bd9bf85689173919fb45b44ccd62e7a89614b03854672ef2b89552ca206c587a",
+  "note": "Preserved pre-optimization executable rerun after optimized measurements; no compilation overlapped either performance run.",
+  "files": {
+    "pme_scaling.csv": "d7d38623721d95063b54cfc07d78200ce1d6847305ae319f1cfa41136db02088",
+    "pme_scaling.csv.accuracy.csv": "7a30ce1359713898cbedd20b49ca4475bf5f91cc28338642437dedcebaab3d85",
+    "pme_scaling.log": "534bfee72b3a440f2f0c3116cd534f32be4e1b204cc92a4ba5e02498c27765de"
+  }
+}

@@ -269,6 +269,85 @@ The script rejects mismatched cases or numerical/timing settings. It writes
 new evaluation is faster. Solid lines show bundles; dashed lines show the
 independent evaluations, which serve as controls because this optimization
 changes only the bundle's real-space pair path. Differences in those controls
-help identify run-to-run variability. The complete operator interface remains
+help assess run-to-run variability and possible compiler effects from the generic dispatch refactor. The complete operator interface remains
 available as a fallback and numerical reference; optimized kernels opt into
 fused evaluation through the mechanism described in `docs/kernels.rst`.
+
+
+### Fused bundle results (2026-12-14)
+
+Branch `perf/fused-real-space-bundles`, implementation commit `ecd6624`, adds
+kernel opt-ins for direct real-space evaluation, shared geometry preparation,
+and shared source preparation. The generic dispatch does not depend on multipole
+ranks or representations. Built-in multipole bundles contract unique derivatives
+directly and pack each derivative result immediately, avoiding the live tuple of
+operators. Cartesian source preparation preserves nonsymmetric and strided inputs.
+The operator interface remains useful for custom kernels, inspection, reuse at a
+fixed displacement with multiple sources, and as a numerical reference.
+
+The full performance matrix was rerun with the original settings: 128, 512,
+and 2,048 sources; ranks zero through five; all three representations; CPU double
+with four threads and GPU float; two warmups and seven timed repeats. No compiler
+ran during measurement. Because CPU timings differed from the historical run,
+the preserved old executable was also rerun after the optimized measurements.
+Both comparisons are archived; the following table uses that fresh repeat.
+These are complete PME bundle timings for potential, gradient, and Hessian,
+not isolated real-space timings.
+
+At 2,048 sources and rank five:
+
+| Representation | CPU before → after (ms) | CPU improvement | GPU before → after (ms) | GPU improvement |
+| --- | ---: | ---: | ---: | ---: |
+| Cartesian | 4084.78 → 1042.66 | 3.92x | 829.10 → 393.86 | 2.11x |
+| Symmetric | 135.95 → 98.71 | 1.38x | 33.92 → 26.48 | 1.28x |
+| Tesseral | 109.91 → 78.27 | 1.40x | 21.86 → 14.21 | 1.54x |
+
+Against the original saved baseline, the corresponding CPU improvements are
+4.81x, 1.45x, and 2.79x; GPU improvements are 2.10x, 1.28x, and 1.54x.
+The CPU difference between baseline runs is material, especially for tesseral.
+Across all 54 bundle cases per backend, median improvement versus the repeat
+is 1.40x on CPU and 1.06x on GPU. Six cases per backend became slower:
+CPU ratios reach 0.824x and GPU ratios 0.979x. Low-rank gains should therefore
+not be generalized. Independent-evaluation control ratios have medians near
+one but outliers remain; timing variation and compiler effects are not separated
+by this experiment.
+
+The optimized rank-five GPU bundles are 3.40x, 2.89x, and 3.19x faster than
+computing the three derivatives independently at 2,048 sources. Across the
+whole optimized matrix, bundle speedups range from 1.47–7.43x on CPU and
+0.73–10.66x on GPU: some GPU cases still favor independent evaluation.
+
+Static CUDA resource reports support the reduced-storage explanation:
+
+| Rank-five representation | Registers before → after | Stack bytes/thread before → after |
+| --- | ---: | ---: |
+| Cartesian | 255 → 255 | 44,688 → 8,128 |
+| Symmetric | 163 → 128 | 1,352 → 0 |
+| Tesseral | 168 → 128 | 1,416 → 0 |
+
+These are compiler-reported resources for the float bundle real-space kernel
+(sm_75, external neighbor list, additive evaluation), not measured spill traffic
+or a dynamic occupancy profile. Rank-five Cartesian still has substantial
+stack requirements and is a candidate for further work.
+
+Validation passed all 122 C++ test cases (68,708 assertions), including five new
+tests covering generic non-multipole opt-ins, fallback and inheritance behavior,
+exception propagation, all multipole representations, ranks zero through five,
+float/double, strided sources, and nonsymmetric Cartesian moments. The optimized
+performance sweep's bundle/independent relative L2 discrepancy stayed below
+7.21e-7 for float and 1.28e-15 for double. The worst GPU-float / CPU-double PME
+error was 4.12e-6 (original: 4.18e-6). In the separate 810-comparison accuracy
+sweep, it was 2.19e-6; GPU-float / CPU-float was 2.73e-7, and GPU-float PME /
+CPU-double direct was 1.99e-5. No severe high-rank float failure was reproduced
+in these cases; changed contraction order does introduce small rounding changes.
+
+Archived artifacts, including commands and SHA-256 manifests:
+
+- Original: `baselines/2026-12-14-before-fusion/`.
+- Fresh old-executable repeat: `baselines/2026-12-14-before-fusion-repeat/`.
+- Optimized data, accuracy, tests, resources, and plots:
+  `baselines/2026-12-14-after-fusion/`.
+- `comparison_repeat.png` / `.csv` compare against the repeat;
+  `comparison_original.png` / `.csv` retain the historical comparison.
+- `pme_derivatives.png` and `pme_speedup.png` show optimized bundle versus
+  independent evaluation, with number of sources on the x-axis.

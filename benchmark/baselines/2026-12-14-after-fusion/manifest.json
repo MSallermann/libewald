@@ -1,0 +1,40 @@
+{
+  "library_commit": "ecd6624",
+  "cpu": "Intel Core i7-10750H",
+  "cpu_threads": 4,
+  "gpu": "NVIDIA GeForce GTX 1650 Ti, 4 GB",
+  "compiler": "GCC 13 / CUDA 12.4, sm_75, Release",
+  "performance_command": "benchmark_pme_scaling --sources 128,512,2048 --ranks 0,1,2,3,4,5 --backend both --threads 4 --warmups 2 --repeats 7",
+  "accuracy_command": "benchmark_pme_scaling --accuracy --sources 16,32,128 --backend both --threads 4 --warmups 1 --repeats 2",
+  "cuda_resources": "cuobjdump --dump-resource-usage; sm_75 RealSpaceTarget, ExternalNeighborList, add=true, float32 bundle orders 0\u20132; static per-thread registers and stack bytes",
+  "benchmark_baseline_commit": "7080f87",
+  "environment": {
+    "OMP_PROC_BIND": "false"
+  },
+  "measurement_order": "original baseline, optimized accuracy, optimized performance, preserved-executable baseline repeat",
+  "executable_sha256": "d54885b60c506d5791561e8070b7c1b5758edeacfac2d73eaab7a27a8c83c52a",
+  "validation": {
+    "cpp_tests": 122,
+    "assertions": 68708,
+    "performance_rows": 324,
+    "accuracy_sweep_comparisons": 810
+  },
+  "comparisons": "comparison_repeat uses fresh old-executable repeat; comparison_original uses original saved baseline",
+  "files": {
+    "comparison_original.csv": "d13754e63c60d74f25f0ef3dd1a702a5e57b6cdac93a6da1304528ef7af27101",
+    "comparison_original.png": "65289d28768161863509852516f2703300fc08928fc58afaa739e3e61337e3d8",
+    "comparison_repeat.csv": "d9efe9bc3a0d279302846d8faa766430d5f95fd3eae9a4fc4a23ee30321e3ea7",
+    "comparison_repeat.png": "14a207d62a84f688da92e1d71b648b826d5fa146c8de0a455e356e3673047301",
+    "cuda_bundle_resources.csv": "43d8893648fb9738a46cf8c30b6e7940c1d2f00d633915ce2018c02b37936726",
+    "pme_accuracy.csv": "fe9ebbd9049d2d46ffc30ba1fcc8652632dccafbc11ec6e3a8ed5f78b7f31f82",
+    "pme_accuracy.csv.accuracy.csv": "01fb1877c55463150ba3fc6b63812390ce3f642b3004c284a4b281cde7bce857",
+    "pme_accuracy.log": "ade5fe0986c7d22ad724f622615e91f5cc8b3cd867e971ddac405459b6818adb",
+    "pme_derivatives.png": "39657aa72694fee389cb8f7f9e263fc49034823bda726ce922fcae762e204f5d",
+    "pme_gradient.png": "d87496c23010145c58feefd65445cc9f3456c2b043ef697ccc73c99b04093454",
+    "pme_scaling.csv": "560a7d9c0de77d4369174e856f6ffc74b061e26cce047e437d270454777fa6d3",
+    "pme_scaling.csv.accuracy.csv": "571b523f1cc802746e23a5cee0497cab287e042c2c2731885cd437af28d7e346",
+    "pme_scaling.log": "636eab4d4e3ff860541a3117f7addd278851a568ca2889b3139c06f2a373b5c1",
+    "pme_speedup.png": "85aad63e36a50e79205199938e03ff211aa2050c24a511eb5433f1a1baeb2b2a",
+    "tests.log": "98a50d61f28e1edb996a68e537e6496b79893c18741dbc6350bd8dac43f31c30"
+  }
+}
