@@ -118,10 +118,7 @@ class PeriodicCell
     [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
     fractional_to_cartesian(const vector_type& fractional) const noexcept
     {
-        // Keep constexpr offsets local: CUDA cannot take the address of a
-        // host-only class-static layout when contract reads its arrays.
-        constexpr auto layout = make_contraction_layout(matrix_type{}, vector_type{});
-        return contract(lattice_, fractional, layout);
+        return transform(lattice_, fractional);
     }
 
     /**
@@ -132,11 +129,26 @@ class PeriodicCell
     [[nodiscard]] LIBEWALD_HOST_DEVICE vector_type
     cartesian_to_fractional(const vector_type& cartesian) const noexcept
     {
-        constexpr auto layout = make_contraction_layout(matrix_type{}, vector_type{});
-        return contract(inverse_lattice_, cartesian, layout);
+        return transform(inverse_lattice_, cartesian);
     }
 
    private:
+    // These are always contiguous 3x3 matrix-vector products. Express their
+    // fixed indices directly instead of passing an indirect contraction layout
+    // through every periodic-image calculation. Preserve accumulation order.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static vector_type transform(
+        const matrix_type& matrix, const vector_type& vector) noexcept
+    {
+        vector_type result;
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+            result(row) += matrix(row, 0) * vector(0);
+            result(row) += matrix(row, 1) * vector(1);
+            result(row) += matrix(row, 2) * vector(2);
+        }
+        return result;
+    }
+
     [[nodiscard]] static bool all_finite(const matrix_type& matrix) noexcept
     {
         for (std::size_t component = 0; component < matrix_type::size; ++component)

@@ -1,0 +1,7 @@
+Existing C++ suite: 124 cases, 68434 assertions passed.
+Public API prepared-plan example: passed.
+Existing CUDA kernel API, kernel output, and multipole potential targets: passed.
+Focused geometry checks: 400020 cutoff decisions and 200000 skew-cell transform/wrapping comparisons per precision, for float and double, both with and without FMA contraction. Exact agreement with previous operations in these checks.
+Cutoff samples include log-uniform scales, exact-boundary and nextafter neighbors, denormals, minimum/maximum finite values, infinity, and NaN.
+Focused batch/traversal verification passed under ASan/UBSan after the geometry changes, including strided tensor fields, observers, partial/empty batches, add/overwrite, and OpenMP. Leak detection disabled due to environment ptrace incompatibility.
+No new regression tests were added.

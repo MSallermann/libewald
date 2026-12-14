@@ -385,3 +385,9 @@ and does not enable fast-math. Native vector widths on the initial AVX2 host
 are four doubles and eight floats. Vector transcendental performance depends
 on the standard-library implementation; a vector API alone does not guarantee
 that every transcendental operation uses vector instructions.
+
+The follow-up geometry experiment is archived in
+`baselines/2026-12-14-real-space-geometry`. It uses the same benchmark with direct
+3x3 coordinate transforms and a squared-distance cutoff check that retains the
+robust norm near the boundary and for extreme cutoffs. The transform-only build
+keeps the previous cutoff implementation to separate the two changes.

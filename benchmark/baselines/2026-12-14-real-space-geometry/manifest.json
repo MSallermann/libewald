@@ -1,0 +1,44 @@
+{
+  "baseline_commit": "afc799e",
+  "branch": "perf/optional-kernel-simd",
+  "cpu": "Intel Core i7-10750H (AVX2)",
+  "compiler": "GCC 13 / libstdc++ Parallelism TS",
+  "flags": "-O3 -DNDEBUG -march=native -ffp-contract=off -fopenmp",
+  "environment": {
+    "OMP_PROC_BIND": "true",
+    "OMP_PLACES": "cores"
+  },
+  "changes": [
+    "Direct fixed-index 3x3 matrix-vector products for periodic coordinate transforms",
+    "Squared-distance cutoff with 16-epsilon boundary band and robust norm fallback for extreme cutoff magnitudes"
+  ],
+  "source_sha256": {
+    "include/libewald/core/periodic_cell.hpp": "491eaf7caeb91ba809c6cb7dd96a4436d4aeb51b8e545b9dcb027b74fb624781",
+    "include/libewald/ewald/summation/real_space.hpp": "e251cf7fb8bd001a78cf98fbb1fd10ab8c95bf0f29f2ea1436cb7af4e46eba0c",
+    "benchmark/benchmark_real_space_simd.cpp": "5b629e647a7fc69f85d4df6f8d4c3c62e870f8c1e8501465673e60a51ecb9d44"
+  },
+  "timing": "same benchmark as baseline: median of 15 rotated samples, 10 evaluations per sample",
+  "traversal_includes": [
+    "worker scratch allocation",
+    "neighbor filtering",
+    "periodic geometry",
+    "gathering",
+    "kernel evaluation",
+    "pair result accumulation"
+  ],
+  "traversal_excludes": [
+    "neighbor-list construction"
+  ],
+  "packed_pairs": "always serial",
+  "ablation": "transform-only executable uses the afc799e real_space.hpp via an include overlay, with the modified periodic_cell.hpp",
+  "baseline_comparison": {
+    "one_thread": "saved 2026-12-14-real-space-simd/one_thread.csv",
+    "four_threads": "fresh repeat of unchanged afc799e benchmark executable"
+  },
+  "profile": {
+    "frequency_hz": 500,
+    "evaluations_per_variant": 100,
+    "candidates": 312046,
+    "accepted": 231574
+  }
+}

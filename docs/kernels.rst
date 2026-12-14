@@ -623,3 +623,9 @@ The capability is independent of multipoles and does not require SIMD internally
 Custom kernels can implement the same batch method with scalar loops or another
 vector library. Multipole and derivative-bundle SIMD implementations are not part
 of this initial prototype.
+
+Scalar and batched traversal share the same periodic-image selection. Cell
+coordinate transforms use direct fixed-index 3x3 matrix-vector products.
+Cutoff filtering normally compares squared distances; a narrow rounding band
+around the boundary and extreme cutoff magnitudes use the original robust norm.
+These geometry optimizations also apply to the scalar CUDA traversal.

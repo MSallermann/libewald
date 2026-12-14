@@ -1,0 +1,34 @@
+Total: 667 samples
+     211  31.6%  31.6%      312  46.8% erfcf64
+     100  15.0%  46.6%      100  15.0% f64xsubf128
+      74  11.1%  57.7%      441  66.1% libewald::detail::accumulate_real_space_target::{lambda#1}::operator (inline)
+      63   9.4%  67.2%       63   9.4% libewald::PeriodicCell::transform (inline)
+      44   6.6%  73.8%      361  54.1% libewald::CoulombPotentialKernel::evaluate_real_space (inline)
+      39   5.8%  79.6%       39   5.8% libewald::detail::SphericalCutoff::contains (inline)
+      37   5.5%  85.2%       37   5.5% libewald::TensorView::operator (inline)
+      33   4.9%  90.1%       96  14.4% _ZN8libewald6detail21centered_displacementIdEENS_13AlignedTensorIT_XatS3_EJLm3EEEERKNS_12PeriodicCellIS3_EERKS4_ (inline)
+      28   4.2%  94.3%      666  99.9% libewald::detail::visit_real_space_pairs
+      11   1.6%  96.0%       11   1.6% libewald::detail::StridedNeighborImageRange::Iterator::operator* (inline)
+      10   1.5%  97.5%       10   1.5% _ZN8libewald6detail14is_zero_vectorIdEEbRKNS_13AlignedTensorIT_XatS3_EJLm3EEEE (inline)
+       8   1.2%  98.7%        8   1.2% libewald::TensorFieldView::operator[] (inline)
+       3   0.4%  99.1%        3   0.4% libewald::CoulombPotentialKernel::squared_norm (inline)
+       2   0.3%  99.4%        2   0.3% _init
+       2   0.3%  99.7%        2   0.3% libewald::TensorView::data (inline)
+       1   0.1%  99.9%        1   0.1% GLIBC_2.15
+       1   0.1% 100.0%      667 100.0% libewald::detail::accumulate_real_space_target (inline)
+       0   0.0% 100.0%      667 100.0% GOMP_parallel
+       0   0.0% 100.0%      667 100.0% _ZZN8libewald24evaluate_real_space_intoINS_22CoulombPotentialKernelIdEENS_11TensorFieldIdJLm3EEEENS3_IdJEEENS_20ExternalNeighborListENS_14OpenMPExecutorENS_6detail20IgnoreRealSpacePairsEEEvRKNS_12PeriodicCellINT_15coordinate_type10value_typeEEERKSB_SD_RKT0_RKT1_DTcl21field_view_for_tensorINSB_11result_typeEEtlSt16integer_sequenceImJXspcl14__integer_packsrSP_4rankEEEEEEERKT2_RKT3_T4_NS_9WriteModeEENKUlTnbvE_clILb0EEEDav (inline)
+       0   0.0% 100.0%      667 100.0% __libc_start_main
+       0   0.0% 100.0%      667 100.0% _start
+       0   0.0% 100.0%      667 100.0% libewald::OpenMPExecutor::for_each (inline)
+       0   0.0% 100.0%      667 100.0% libewald::OpenMPExecutor::for_each::{lambda#1}::operator (inline)
+       0   0.0% 100.0%      667 100.0% libewald::OpenMPExecutor::for_each_worker (inline)
+       0   0.0% 100.0%      667 100.0% libewald::OpenMPExecutor::for_each_worker [clone ._omp_fn.0]
+       0   0.0% 100.0%       29   4.3% libewald::PeriodicCell::cartesian_to_fractional (inline)
+       0   0.0% 100.0%       34   5.1% libewald::PeriodicCell::fractional_to_cartesian (inline)
+       0   0.0% 100.0%      667 100.0% libewald::detail::RealSpaceTarget::operator (inline)
+       0   0.0% 100.0%      667 100.0% libewald::detail::submit_real_space_targets (inline)
+       0   0.0% 100.0%      667 100.0% libewald::evaluate_real_space_into
+       0   0.0% 100.0%      667 100.0% main
+       0   0.0% 100.0%      667 100.0% main (inline)
+       0   0.0% 100.0%      667 100.0% operator (inline)

@@ -1,0 +1,7 @@
+PROFILE: interrupts/evictions/bytes = 667/281/29032
+PROFILE: interrupts/evictions/bytes = 623/413/31896
+PROFILE: interrupts/evictions/bytes = 628/98/26336
+candidates=312046 accepted=231574
+/tmp/real-space-scalar.prof checksum=4.08782
+/tmp/real-space-batch-scalar.prof checksum=4.08782
+/tmp/real-space-simd.prof checksum=4.08782
