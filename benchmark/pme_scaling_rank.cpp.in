@@ -1,0 +1,9 @@
+// Each rank compiles separately to keep high-rank template compilation manageable.
+#include "pme_scaling/cases.hpp"
+namespace pme_scaling
+{
+void rank@PME_RANK@(const Options& options, std::ostream& csv)
+{
+    run_rank<@PME_RANK@>(options, csv);
+}
+}

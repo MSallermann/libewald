@@ -78,3 +78,171 @@ uninstrumented `evaluate_into` wall time provides a check on profiling overhead;
 the profiled field must also agree with that normal evaluation. No transfers,
 neighbor-list rebuilding or preparation are timed. The profiling sequence uses
 internal tasks in the benchmark; it adds no library API.
+
+## PME scaling: ranks 0–5 and derivative bundles
+
+`benchmark_pme_scaling` benchmarks the public C++ `PreparedPlan` API. It sweeps
+**number of sources** for Cartesian, packed symmetric Cartesian, and tesseral
+moments at every rank from 0 through 5. CPU evaluations use double precision
+and OpenMP/FFTW; GPU evaluations use **float throughout**, including moments,
+positions, kernels, mesh storage, and cuFFT. Source and target positions coincide.
+
+Each case measures three workloads:
+
+- `gradient`: one potential-gradient evaluation (three output components).
+- `independent_0_2`: potential, gradient, and Hessian computed by three separate
+  prepared plans, timed together with one final synchronization.
+- `bundle_0_2`: the same quantities computed by `SpatialDerivativeBundle<Base, 2>`
+  in one prepared plan. The bundle stores ten unique components; the independent
+  Cartesian Hessian stores nine entries, including symmetric duplicates.
+
+Build a Release executable (rank 5 is included independently of the C ABI's
+`LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER` setting):
+
+```sh
+cmake -S . -B build/bench-cuda \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DLIBEWALD_BUILD_BENCHMARKS=ON \
+  -DLIBEWALD_ENABLE_OPENMP=ON -DLIBEWALD_ENABLE_FFTW=ON \
+  -DLIBEWALD_ENABLE_CUDA=ON \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.4/bin/nvcc \
+  -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/bench-cuda --target benchmark_pme_scaling --parallel 2
+build/bench-cuda/benchmark_pme_scaling \
+  --sources 128,512,2048 --ranks 0,1,2,3,4,5 \
+  --backend both --threads 4 --warmups 2 --repeats 7
+python benchmark/plot_pme_scaling.py benchmark/results/pme_scaling.csv
+```
+
+Adjust the CUDA toolkit, host compiler, and architecture for your machine.
+For a CPU-only build, set `LIBEWALD_ENABLE_CUDA=OFF` and use `--backend cpu`.
+A quick smoke run is `--sources 16,32 --ranks 0,5 --warmups 1 --repeats 2`.
+The program checks that OpenMP supplies the requested number of CPU threads.
+High-rank CUDA compilation can take tens of minutes, especially Cartesian
+rank-five derivative bundles. Separate rank translation units bound compiler
+memory usage; subsequent runs reuse the executable.
+
+The plotter writes `pme_gradient.png`, `pme_derivatives.png`, and
+`pme_speedup.png`, with **number of sources on every x-axis**. Panels separate
+rank and backend; colors distinguish representations. The derivative plot
+uses solid bundle lines and dashed independent lines. Speedup is independent
+median time divided by bundle median time; values above one favor bundling.
+The CPU/GPU panels explicitly label their different precisions.
+
+Timing includes the complete real-space, reciprocal-space, self, and zero-mode
+evaluation and executor synchronization. Plans, allocation, neighbor-list
+construction, transfers, and output validation are outside the timed interval.
+The same static neighbor list is reused. These are steady-state timings, not
+end-to-end molecular-dynamics step timings. The independent plans repeat source
+spreading and forward transforms; the bundle can share that work. Independent
+plans are destroyed before allocating the bundle to reduce peak memory.
+
+The cubic cell length is `6 * cbrt(N / 32)`, giving constant density. A jittered
+lattice gives reproducible separated positions in linear setup time. Unit-norm
+random tesseral moments are expanded into mathematically equivalent Cartesian
+and symmetric moments before precision conversion. Rank-zero charges are
+neutralized. Conducting boundary conditions are used. The mesh is the next
+even 2/3/5-smooth extent at least `2 * cell_length` (minimum 8), so mesh spacing
+stays approximately constant as the source count grows. All runs use alpha 0.7,
+real and reciprocal cutoffs 5, spline order 6, and neighbor skin 0.5. These are
+fixed comparison settings, **not an equal-accuracy calibration across ranks**.
+
+Every case checks the bundle against the independent outputs outside timing,
+including packing Cartesian Hessians into their six unique entries. Nonfinite
+outputs or relative L2 discrepancies above `1e-9` (CPU double) / `5e-3` (GPU float)
+fail the run. This checks bundle consistency, not absolute Ewald accuracy or
+CPU/GPU agreement. When both backends run, a separate `.accuracy.csv` file
+records GPU-float versus CPU-double PME error per derivative order at every
+source count. The timing CSV records the discrepancy, median/minimum time, precision,
+source components, geometry, mesh, numerical parameters, repeats, and seed.
+Rows are flushed after each completed case so partial runs remain inspectable.
+The default source sweep is 128,512,2048; large Cartesian rank-five cases
+use substantial memory (243 source components), so select counts appropriate
+for the device.
+
+Code organization:
+
+- `benchmark_pme_scaling.cpp`: command-line validation and source/rank sweep.
+- `pme_scaling/options.hpp`: defaults, numerical settings, rank entry points.
+- `pme_scaling/data.hpp`: equivalent inputs and representation selection.
+- `pme_scaling/evaluation.hpp`: host/device storage and prepared-plan wrapper.
+- `pme_scaling/timing.hpp`: warmups, synchronized samples, median and minimum.
+- `pme_scaling/cases.hpp`: the three workloads, validation, and CSV rows.
+- `pme_scaling_rank.cpp.in`: tiny per-rank translation units generated by CMake.
+- `plot_pme_scaling.py`: plotting saved measurements without rerunning them.
+
+### Investigating float accuracy
+
+Run a small diagnostic sweep separately from performance measurements:
+
+```sh
+build/bench-cuda/benchmark_pme_scaling --accuracy \
+  --sources 16,32,128 --ranks 0,1,2,3,4,5 --backend both \
+  --threads 4 --warmups 1 --repeats 2 \
+  --output benchmark/results/pme_accuracy.csv
+```
+
+This also evaluates CPU float and a CPU double direct-Ewald reference, writing
+`pme_accuracy.csv.accuracy.csv`. Each derivative order has its own relative L2,
+maximum absolute error, and maximum reference magnitude. Compare CPU float and
+GPU float with CPU double PME to assess precision/backend effects; compare
+CPU double PME with CPU double direct to assess the mesh approximation at the
+same cutoffs. The rank-five Hessian involves derivatives through total order
+seven. Absolute errors alone can be misleading because high-order derivatives
+have different magnitudes.
+
+Accuracy mode is limited to 128 sources to keep the direct reference tractable,
+requires a CPU reference, and records bundle discrepancies without applying the
+normal bundle-consistency threshold. Nonfinite values still fail. Float/double
+comparisons include rounding of positions, cell geometry, alpha, and moments,
+not just arithmetic on exactly identical binary inputs. This is a deterministic
+configuration study, not a worst-case error bound for arbitrary systems.
+
+### Measured results (2026-12-14)
+
+The commands above were run on an Intel Core i7-10750H (four OpenMP threads)
+and NVIDIA GeForce GTX 1650 Ti (4 GB), with GCC 13, CUDA 12.4, and architecture
+75 in a Release build. The performance sweep used two warmups and seven timed
+repetitions, with no compiler running. CPU uses double and GPU uses float, so
+their timing ratio includes a precision difference as well as a backend difference.
+All 324 timing rows and 162 accompanying precision comparisons completed.
+
+At 2,048 sources and multipole rank five:
+
+| Representation | CPU gradient (ms) | GPU gradient (ms) | CPU bundle speedup | GPU bundle speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Cartesian | 2409.94 | 412.36 | 1.23x | 1.66x |
+| Symmetric | 86.23 | 24.00 | 1.99x | 2.26x |
+| Tesseral | 104.60 | 14.58 | 1.63x | 2.07x |
+
+Across all source counts, ranks, and representations, bundle speedups ranged
+from 0.90–2.27x on CPU and 0.72–2.67x on GPU. Bundling is therefore not always
+faster, particularly for small cases. Bundle versus independent relative L2
+discrepancies stayed below 1.1e-7. The full timings are in
+`results/pme_scaling.csv`; the plots are `results/pme_gradient.png`,
+`results/pme_derivatives.png`, and `results/pme_speedup.png`.
+
+The separate accuracy sweep covered 16, 32, and 128 sources, every rank and
+representation, and each derivative order individually (810 comparisons):
+
+| Comparison | Largest relative L2 error |
+| --- | ---: |
+| GPU float PME / CPU double PME | 2.30e-6 |
+| CPU float PME / CPU double PME | 2.32e-6 |
+| GPU float PME / CPU float PME | 3.25e-7 |
+| CPU double PME / CPU double direct | 1.98e-5 |
+| GPU float PME / CPU double direct | 1.98e-5 |
+
+The largest float/double PME discrepancies occurred in the rank-five Cartesian
+Hessian. Its GPU maximum absolute error was about 0.0128, against a maximum
+reference magnitude of about 5,330; the relative L2 error was 2.30e-6.
+In the larger performance sweep, the worst GPU-float / CPU-double PME error
+was 4.18e-6 at 2,048 sources, also in the rank-five Cartesian Hessian.
+
+These cases do **not** reproduce a severe high-rank float failure. The much
+smaller GPU-float / CPU-float discrepancy suggests that most of the observed
+float/double difference comes from precision and rounded inputs rather than
+a CUDA-specific problem. Large absolute errors alone would overstate the
+problem for these high-magnitude derivatives. This does not establish safety
+for near-cancelling fields, close contacts, other units, or different Ewald
+parameters. Raw diagnostic data are in `results/pme_accuracy.csv.accuracy.csv`.
