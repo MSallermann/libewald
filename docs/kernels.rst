@@ -604,28 +604,131 @@ scalar path. The current prototype allocates scratch once per worker per evaluat
 and reuses it across targets; scratch is not yet retained in prepared workspaces.
 The CUDA evaluator continues to use single-pair evaluation.
 
-An opt-in implementation is available as
-``SimdCoulombPotentialKernel<Real>`` in
-``kernels/simd/coulomb_potential.hpp``. It requires ``<experimental/simd>`` and uses
-the compilation target's native vector width. It does not perform runtime CPU
-dispatch or change compilation flags. Only real-space pair evaluation is batched;
-reciprocal, self, and zero-mode behavior comes from ``CoulombPotentialKernel``.
-Ordinary kernels do not include or depend on the experimental SIMD header.
+Optional Highway implementations are available as ``SimdCoulombPotentialKernel<Real>``
+in ``kernels/simd/coulomb_potential.hpp`` and ``SimdCartesianMultipoleKernel<M, D, Real>``,
+``SimdSymmetricMultipoleKernel<M, D, Real>``, and ``SimdTesseralMultipoleKernel<M, D, Real>``
+in ``kernels/simd/multipole.hpp``. Enable ``LIBEWALD_ENABLE_HIGHWAY`` and link
+``libewald::simd``. Highway 1.3 or newer, including its contrib math headers, must
+be installed separately. Ordinary kernels have no Highway dependency.
+
+These implementations use Highway's static target selected by the compiler flags;
+they do not yet enable runtime CPU dispatch. No architecture flags are added by
+libewald. Multipole scratch storage bounds vectors to at most 512 bits, with fewer
+lanes on narrower targets. Tensor and view elements remain ordinary float/double
+values. Even intermediate arrays use scalar backing storage, permitting Highway
+targets with sizeless vector types.
 
 .. code-block:: cpp
 
-   #include <libewald/kernels/simd/coulomb_potential.hpp>
+   #include <libewald/kernels/simd/multipole.hpp>
+   #include <libewald/ewald/spatial_derivatives.hpp>
 
-   libewald::SimdCoulombPotentialKernel<double> kernel(alpha, 32);
+   libewald::SimdSymmetricMultipoleKernel<5, 0, double> kernel(alpha, 32);
    // Pass kernel to evaluate_real_space_into or a host PreparedPlan as usual.
+   auto gradient = kernel.spatial_derivative<1>(); // retains SIMD batching
+   libewald::SpatialDerivativeBundle<decltype(kernel), 2> bundle(kernel);
+   // Passing bundle selects joint SIMD batching automatically on the host.
+
+Individual derivative kernels and ``SpatialDerivativeBundle`` both support
+real-space batching. A SIMD multipole
+bundle shares radial derivatives, coordinate powers and source conversion across
+orders, then contracts and writes one order at a time. Scalar tails also share
+preparation. The bundle preserves its usual canonical derivative layout.
+
+Custom kernels opt into joint derivative batching through
+``BatchedRealSpaceDerivativesKernel<Kernel, MaxOrder>``:
+
+.. code-block:: cpp
+
+   template <std::size_t MaxOrder, class Output>
+   void evaluate_real_space_derivatives_batch(
+       CoordinateConstFieldView displacements,
+       SourceConstFieldView sources,
+       Output output) const;
+
+The kernel also supplies ``preferred_real_space_batch_size()``. For each native
+result component of each order from zero through ``MaxOrder``, it obtains a
+writable ``std::span<Real>`` with
+``output.template operator()<Order>(component)``. A nonempty span covers all
+input pairs. An empty span omits a redundant Cartesian permutation. The kernel
+overwrites each requested component and must not retain the callback or spans.
+This capability is independent of Highway, the multipole representation, and
+the kernel's choice of shared preparation. The bundle exposes the ordinary
+batch interface only when its base kernel provides this joint capability.
+
+The multipole constructors accept ``(alpha, batch_size = 32, options = {})``.
+
+The screened radial law uses a direct vector approximation of ``erfc`` for
+nonnegative arguments, based on Cody's rational Chebyshev coefficients and
+Highway's vector exponential. It does not compute ``1 - erf`` in the tail.
+It is not a correctly rounded replacement for scalar libm; numerical error is
+measured separately from speed. Partial final vectors use scalar pair evaluation
+and never read inactive pairs.
 
 The capability is independent of multipoles and does not require SIMD internally.
 Custom kernels can implement the same batch method with scalar loops or another
-vector library. Multipole and derivative-bundle SIMD implementations are not part
-of this initial prototype.
+vector library. The batch API exposes only scalar component views.
 
 Scalar and batched traversal share the same periodic-image selection. Cell
 coordinate transforms use direct fixed-index 3x3 matrix-vector products.
-Cutoff filtering normally compares squared distances; a narrow rounding band
-around the boundary and extreme cutoff magnitudes use the original robust norm.
-These geometry optimizations also apply to the scalar CUDA traversal.
+Cutoff filtering compares squared distance directly against squared cutoff.
+
+
+Optional host reciprocal batches
+-------------------------------
+
+Prepared reciprocal maps can opt into ``BatchedReciprocalOperator`` from
+``core/reciprocal_batch.hpp``. This capability belongs to the prepared map:
+the kernel selects it by returning that map from ``prepare_reciprocal_space``.
+It does not require the kernel to describe its formula to the evaluator.
+
+.. code-block:: cpp
+
+   using source_type = /* source tensor */;
+   using result_type = /* field tensor */;
+
+   static Batch prepare_batch(std::span<const PreparedMap> maps,
+                              std::span<const Real> scales);
+
+   // On the returned Batch, with input/output spanning the complete mode set:
+   void apply(std::size_t first, std::size_t count,
+              TensorFieldView<const Real, 2, source_type::size> input,
+              TensorFieldView<Real, 2, result_type::size> output) const;
+
+The tensor axes select the complex part (real zero, imaginary one) and flattened
+source/result component; the field axis selects the Fourier mode. Views may be
+strided, including FFT grids with interleaved complex values. The immutable
+batch owns its coefficients, supports arbitrary ranges and tails, and overwrites
+each requested output. A zero scale disables a mode: its output must be exactly
+zero regardless of its input, including NaNs. Inputs and outputs must not alias.
+Preparation may allocate; application must not allocate or retain borrowed views.
+
+Custom separable kernels can reuse the Highway backend directly, without
+implementing real-space SIMD:
+
+.. code-block:: cpp
+
+   #include <libewald/kernels/simd/reciprocal.hpp>
+
+   // In prepare_reciprocal_space(k), after computing the scalar factors:
+   return libewald::SimdSeparableReciprocalOperator<source_type, result_type>(
+       {source_weights, {field_real, field_imaginary}});
+
+The Highway Coulomb and multipole kernels return maps with this capability.
+Their batch stores source and field factors separately in component-major scalar
+arrays and vectorizes across modes. Multipole derivative bundles expand the
+field factors once at preparation, preserving a single source projection per
+mode. The optional ``with_field`` method on this separable map preserves its
+backend when replacing field factors; a custom map need only provide batching,
+not separability, to satisfy ``BatchedReciprocalOperator``.
+
+Host ``PreparedPlan`` selects these batches for both direct reciprocal maps and
+PME Fourier-space multiplication. PME consumes FFT storage directly. Direct
+plans reuse workspace buffers to transpose structure factors and fields into
+and out of the same layout. Preparing a plan or updating its cell rebuilds the
+cached coefficients; repeated evaluation reuses them.
+
+This optimization covers application of reciprocal maps. Direct structure-factor
+reductions and particle projection, mesh scatter/gather, self and zero-mode terms,
+and strain wrappers keep their existing implementations. FFT computation remains
+owned by the FFT backend; Highway does not replace FFTW or CUDA FFTs.

@@ -39,43 +39,6 @@ LIBEWALD_HOST_DEVICE inline bool is_zero_vector(const Tensor<Real, 3>& vector) n
     return vector(0) == Real{0} && vector(1) == Real{0} && vector(2) == Real{0};
 }
 
-// Most candidates need only a squared-distance comparison. Near the boundary,
-// retain the original robust norm and its rounding behavior. Extremely large
-// or small cutoffs also use that path, avoiding overflow/underflow ambiguity.
-template <std::floating_point Real>
-class SphericalCutoff
-{
-    Real radius_, lower_squared_, upper_squared_;
-    bool use_squared_;
-
-   public:
-    LIBEWALD_HOST_DEVICE explicit SphericalCutoff(Real radius) noexcept : radius_(radius)
-    {
-        const Real margin  = Real{16} * std::numeric_limits<Real>::epsilon();
-        const Real minimum = std::sqrt(std::numeric_limits<Real>::min());
-        const Real maximum = std::sqrt(std::numeric_limits<Real>::max() / (Real{1} + margin));
-        use_squared_       = radius >= minimum && radius < maximum;
-        lower_squared_ = upper_squared_ = Real{0};
-        if (use_squared_)
-        {
-            const Real squared = radius * radius;
-            lower_squared_     = squared * (Real{1} - margin);
-            upper_squared_     = squared * (Real{1} + margin);
-        }
-    }
-
-    [[nodiscard]] LIBEWALD_HOST_DEVICE bool contains(const Tensor<Real, 3>& image) const noexcept
-    {
-        if (use_squared_)
-        {
-            const Real squared = image(0) * image(0) + image(1) * image(1) + image(2) * image(2);
-            if (squared < lower_squared_) return true;
-            if (squared > upper_squared_) return false;
-        }
-        return vector_norm(image) <= radius_;
-    }
-};
-
 /// @brief Default observer, optimized away when pair observables are not requested.
 struct IgnoreRealSpacePairs
 {
@@ -102,7 +65,7 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
     static_assert(RealSpaceNeighborList<Neighbors>);
     assert(neighbors.translation_scalar_size() == sizeof(Real));
     const auto* image_translations = static_cast<const Tensor<Real, 3>*>(neighbors.translations());
-    const SphericalCutoff<Real> sphere(cutoff);
+    const Real  cutoff_squared     = cutoff * cutoff;
     for (const auto& entry : neighbors.neighbors(target))
     {
         const std::size_t source = entry.source;
@@ -115,7 +78,9 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
         auto       image    = centered;
         for (std::size_t axis = 0; axis < 3; ++axis)
             image(axis) += image_translations[entry.translation](axis);
-        if (sphere.contains(image) && (target != source || !is_zero_vector(image)))
+        const Real distance_squared =
+            image(0) * image(0) + image(1) * image(1) + image(2) * image(2);
+        if (distance_squared <= cutoff_squared && (target != source || !is_zero_vector(image)))
         {
             visit(source, image);
         }

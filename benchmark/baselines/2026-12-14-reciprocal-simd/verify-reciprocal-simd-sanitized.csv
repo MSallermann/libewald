@@ -1,0 +1,14 @@
+cartesian,float,1.08742e-07
+symmetric,float,9.9444e-08
+tesseral,float,1.36847e-07
+cartesian_bundle,float,1.93884e-07
+symmetric_bundle,float,9.64873e-08
+tesseral_bundle,float,1.71929e-07
+coulomb,float,9.94633e-08
+cartesian,double,2.38081e-16
+symmetric,double,2.05792e-16
+tesseral,double,2.54787e-16
+cartesian_bundle,double,2.77648e-16
+symmetric_bundle,double,1.9702e-16
+tesseral_bundle,double,1.70169e-16
+coulomb,double,7.3832e-17

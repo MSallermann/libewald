@@ -1,0 +1,35 @@
+{
+  "branch": "perf/optional-kernel-simd",
+  "base_commit": "a5775c2006c8a196b1acc48be5658f80309cb8b1",
+  "state": "uncommitted working tree; exact source hashes below",
+  "highway_version": "1.3.0",
+  "highway_commit": "ac0d5d297b13ab1b89f48484fc7911082d76a93f",
+  "compiler": "g++-13 (Ubuntu 13.1.0-8ubuntu1~20.04.2) 13.1.0",
+  "flags": "-O3 -DNDEBUG -march=native -ffp-contract=off -fopenmp",
+  "dispatch": "Highway static target AVX2",
+  "cpu": "Intel Core i7-10750H",
+  "environment": {
+    "OMP_PROC_BIND": "true",
+    "OMP_PLACES": "cores"
+  },
+  "source_sha256": {
+    "CMakeLists.txt": "2b54497ae0a95b85a32e0efe8e8795b9aa4e7d8948e2daf95de0dd562a369081",
+    "cmake/libewaldConfig.cmake.in": "0170f41b5a5317b0bab26cafe0eaf99023701b3ca86c6ec2dc17026cc5104609",
+    "include/libewald/ewald/summation/real_space.hpp": "d409bfaa5c86cee0afe41f24b2bbdbbce4e9ddd44cd32097a6f3c29689a3d92d",
+    "include/libewald/core/periodic_cell.hpp": "491eaf7caeb91ba809c6cb7dd96a4436d4aeb51b8e545b9dcb027b74fb624781",
+    "include/libewald/kernels/simd/coulomb_potential.hpp": "fcd7638177374701b45e48cf547dc4bcde9d9fe2e0b03d537e850e12aaee1038",
+    "include/libewald/kernels/simd/multipole.hpp": "f8ebb66e8bd3b66334ac99ff028a69a63b9b9591e939d36310804ac3a9d0135b",
+    "include/libewald/detail/simd/erfc.hpp": "a132c89c8334f6e43154531dc639ea0b1268f90b1e43869fca7cebe452329542",
+    "include/libewald/detail/simd/batch.hpp": "63662235e083c6655ff4719bc756cfc6ff9dda041700535d7ae12a13ee34f758",
+    "benchmark/benchmark_real_space_simd.cpp": "5b629e647a7fc69f85d4df6f8d4c3c62e870f8c1e8501465673e60a51ecb9d44",
+    "benchmark/benchmark_real_space_multipoles_simd.cpp": "d735ec72886fd64f58c59f6d32d98bb1515165f2e15218a8c5e2ab2ffd0a5da1",
+    "benchmark/real_space_simd/multipoles.hpp": "84d7ff2ff20babbb12fb365d6a9b3838e6feaeb706729d58161079922ec2ef2f",
+    "benchmark/real_space_simd/multipoles_rank.cpp": "48a747e52859cc2245216ae069f9681ca5bbe1973b3c29778df7ab92ee54ea56"
+  },
+  "binary_sha256": {
+    "/tmp/benchmark-before-vector-erfc": "552f191b444bb9f625559776e76123927009875a903b1808548dacff706d8461",
+    "build/highway-experiment/benchmark_real_space_simd": "abbcf89beb9340d8f97758bde9888f55e7b062d9f6be1e0f424805b76109de6a",
+    "build/highway-experiment/benchmark_real_space_multipoles_simd": "c434028a662149c2ee6ad4abbdd58dde621c427cf6bd1424c064c6ff11522c27"
+  },
+  "post_measurement_verification": "Added exact-type prepared-path opt-ins; rebuilt multipole benchmark is byte-identical to measured executable."
+}

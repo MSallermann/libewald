@@ -5,6 +5,7 @@
  */
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <span>
 
 namespace libewald
 {
@@ -38,5 +39,37 @@ concept BatchedRealSpaceKernel =
              detail::field_view_for_tensor_t<typename Kernel::result_type>           results) {
         { kernel.preferred_real_space_batch_size() } noexcept -> std::same_as<std::size_t>;
         { kernel.evaluate_real_space_batch(displacements, sources, results) } -> std::same_as<void>;
+    };
+namespace detail
+{
+template <class Real>
+struct DerivativeBatchOutput
+{
+    template <std::size_t Order>
+    std::span<Real> operator()(std::size_t component) const;
+};
+}  // namespace detail
+
+/** Optional joint evaluation of orders 0 through MaxOrder across particle pairs.
+ * output.template operator()<Order>(component) returns a writable scalar span
+ * for a component in that derivative kernel's native result layout. A nonempty
+ * span has the input pair count; an empty span requests omission of a redundant
+ * component. Every requested component must be overwritten. Spans obey the
+ * same count, stride, non-aliasing and lifetime rules as BatchedRealSpaceKernel.
+ * Any pair count, including zero and partial batches, must be supported. The callback
+ * and its spans must not be retained. No SIMD type crosses this interface.
+ */
+template <class Kernel, std::size_t MaxOrder>
+concept BatchedRealSpaceDerivativesKernel =
+    EwaldKernel<Kernel> &&
+    requires(const Kernel&                                                           kernel,
+             detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type> displacements,
+             detail::const_field_view_for_tensor_t<typename Kernel::source_type>     sources,
+             detail::DerivativeBatchOutput<typename Kernel::coordinate_type::value_type> output) {
+        { kernel.preferred_real_space_batch_size() } noexcept -> std::same_as<std::size_t>;
+        {
+            kernel.template evaluate_real_space_derivatives_batch<MaxOrder>(
+                displacements, sources, output)
+        } -> std::same_as<void>;
     };
 }  // namespace libewald

@@ -1,0 +1,26 @@
+{
+  "created_utc": "2026-12-14T18:36:08.259055+00:00",
+  "branch": "perf/optional-kernel-simd",
+  "base_commit": "a5775c2006c8a196b1acc48be5658f80309cb8b1",
+  "uncommitted": true,
+  "compiler": "GCC 13",
+  "flags": "-march=native -ffp-contract=off -O3 -DNDEBUG -std=gnu++20 -fopenmp",
+  "highway_version": "1.3.0",
+  "timing": "7 rotated samples; repetitions calibrated to >=5ms; compiler fence after each evaluation; checksum consumes results after timing",
+  "scope": "cached reciprocal maps only; one thread; all compilers and other verification stopped during measurements",
+  "source_sha256": {
+    "CMakeLists.txt": "f8c3857319bf77f4e56b01d40eebb2d9d67373819f639a9e7c1989c719186bac",
+    "benchmark/benchmark_reciprocal_simd.cpp": "4533c0da4a8fb95e91656444aed8f8e10dda58e5b1f70863fe1a3df463752d7f",
+    "include/libewald/core/reciprocal_batch.hpp": "5f542041a3335c195bfe174a0480741ed7080f48f751e420c87e48c13e38db20",
+    "include/libewald/detail/simd/reciprocal.hpp": "4ee51e55cf8bcd86d26cea64c4e97504e36e67bb8162813a7ae6059d66d8e2a9",
+    "include/libewald/kernels/simd/reciprocal.hpp": "f2935dd5a78a0656fa766472bfe839ebb20107955828d215ad0fb87d0f88ca69",
+    "include/libewald/kernels/simd/multipole.hpp": "962d1daea7366031cfc8a8cb81077eb2cc003423a4d8b3de2d4d45d8d5754f99",
+    "include/libewald/kernels/simd/coulomb_potential.hpp": "ab636db95ca30d710fe11f633fa4c41c92890e882d7d4ca39944bd386e11611d",
+    "include/libewald/ewald/spatial_derivatives.hpp": "35e36b1c12800cecbb6f5b8f31c151eeb2915c6e6438b7f5870517aa154584bb",
+    "include/libewald/ewald/summation/reciprocal_space.hpp": "b3fc9ea6105546d46484f9ad8bcd76f42c439b3dff993e9b9132cc1fa0a39f98",
+    "include/libewald/detail/evaluation/dispatch.hpp": "88b188660da67df416627ba5c50c441c01f29aa38dfa61e7be01c7141e671789"
+  },
+  "binary_sha256": "f509601791d2548aaf778c0b7387b57fd2e6060b59341a6b6ea315262bad6ba4",
+  "csv_sha256": "6a51e644c99686d0e456e5956e9fb88f366f90619003412cf354dbf59bb9255c",
+  "cpu_model": "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz"
+}

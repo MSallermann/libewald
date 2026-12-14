@@ -33,6 +33,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/kernel_batch.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
@@ -445,35 +446,21 @@ template <class Kernel, std::size_t... Orders>
 auto self_map_pack_type(std::index_sequence<Orders...>)
     -> ValuePack<detail::prepared_self_operator_t<derivative_kernel_t<Kernel, Orders>>...>;
 
-/** @brief Write one order's field values into their bundle result positions.
- * @tparam Result Destination tensor type for the complete bundle.
- * @tparam MaxOrder Highest additional derivative order in that bundle.
- * @tparam Order Additional derivative order supplied by value.
- * @tparam BaseRank Positive base field rank for fully symmetric packing;
- *         zero selects a separate derivative-slot axis.
- * @param packed Destination result. Only entries for Order are written.
- * @param value Result of the corresponding derivative kernel's contraction,
- *        or its zero-mode result, in that kernel's native tensor layout.
- * @pre Order is at most MaxOrder. Both tensors have the matching contiguous
- *      layouts selected and checked for the bundle.
- *
- * Fully symmetric input is already packed and is copied into its rank block.
- * Ordinary input has full trailing Cartesian derivative axes; select one
- * representative of each equal permutation, e.g. xy rather than both xy and
- * yx. No averaging or multiplicity factors are applied. Other orders in the
- * destination are left untouched so successive calls can assemble the result.
+/** Visit (bundle component, native derivative component) for one order.
+ * Fully symmetric results occupy consecutive rank blocks. Other results keep
+ * the base field axes and select canonical trailing derivative permutations.
+ * Scalar packing and batched output use this same mapping.
  */
 template <class Result,
           std::size_t MaxOrder,
           std::size_t Order,
           std::size_t BaseRank = std::numeric_limits<std::size_t>::max()>
-LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noexcept
+LIBEWALD_HOST_DEVICE constexpr void derivative_components(const auto& visit) noexcept
 {
     if constexpr (BaseRank != std::numeric_limits<std::size_t>::max())
     {
         constexpr auto offset = symmetric_offset<BaseRank, Order>();
-        for (std::size_t i = 0; i < component_count<BaseRank + Order>; ++i)
-            packed.data()[offset + i] = value.data()[i];
+        for (std::size_t i = 0; i < component_count<BaseRank + Order>; ++i) visit(offset + i, i);
     }
     else
     {
@@ -486,11 +473,21 @@ LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noe
                 const auto indices = component_index(Order, local);
                 const auto source_component =
                     component * power_of_three<Order>() + ordered_component_index(indices);
-                packed.data()[component * channels + offset + local] =
-                    value.data()[source_component];
+                visit(component * channels + offset + local, source_component);
             }
         }
     }
+}
+
+template <class Result,
+          std::size_t MaxOrder,
+          std::size_t Order,
+          std::size_t BaseRank = std::numeric_limits<std::size_t>::max()>
+LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noexcept
+{
+    derivative_components<Result, MaxOrder, Order, BaseRank>(
+        [&](std::size_t destination, std::size_t source)
+        { packed.data()[destination] = value.data()[source]; });
 }
 
 }  // namespace detail::spatial_derivative
@@ -865,6 +862,53 @@ class SpatialDerivativeBundle
     /// Return the stored base kernel by reference, for inspecting its parameters.
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
 
+    [[nodiscard]] std::size_t preferred_real_space_batch_size() const noexcept
+        requires BatchedRealSpaceDerivativesKernel<Kernel, MaxDerivativeOrder>
+    {
+        return kernel_.preferred_real_space_batch_size();
+    }
+
+    /// Joint pair batching preserves the bundle layout and kernel-shared preparation.
+    void evaluate_real_space_batch(
+        detail::const_field_view_for_tensor_t<coordinate_type> displacements,
+        detail::const_field_view_for_tensor_t<source_type>     sources,
+        detail::field_view_for_tensor_t<result_type>           results) const
+        requires BatchedRealSpaceDerivativesKernel<Kernel, MaxDerivativeOrder>
+    {
+        assert(displacements.size() == sources.size() && sources.size() == results.size());
+        // Map native derivative components to the bundle's canonical components.
+        // Redundant Cartesian permutations are omitted, never written twice.
+        const auto output = [&]<std::size_t Order>(std::size_t component) -> std::span<scalar_type>
+        {
+            using Derivative = spatial_derivative_detail::derivative_kernel_t<Kernel, Order>;
+            static constexpr auto mapping = []
+            {
+                std::array<std::size_t, Derivative::result_type::size> map{};
+                map.fill(result_type::size);
+                constexpr auto rank = spatial_derivative_detail::symmetric_rank<Kernel>;
+                spatial_derivative_detail::
+                    derivative_components<result_type, MaxDerivativeOrder, Order, rank>(
+                        [&](std::size_t destination, std::size_t source)
+                        { map[source] = destination; });
+                return map;
+            }();
+            auto linear = mapping[component];
+            if (linear == result_type::size) return {};
+            std::array<std::size_t, result_type::rank> indices{};
+            for (std::size_t axis = result_type::rank; axis-- > 0;)
+            {
+                indices[axis] = linear % result_type::extents[axis];
+                linear /= result_type::extents[axis];
+            }
+            return [&]<std::size_t... Axis>(std::index_sequence<Axis...>)
+            {
+                return results.component(indices[Axis]...);
+            }(std::make_index_sequence<result_type::rank>{});
+        };
+        kernel_.template evaluate_real_space_derivatives_batch<MaxDerivativeOrder>(
+            displacements, sources, output);
+    }
+
     /** @brief Evaluate and contract a pair without keeping an operator pack alive.
      * Built-in multipoles additionally avoid individual operators and reuse a
      * weighted source across orders. Other kernels evaluate each derivative
@@ -941,11 +985,9 @@ class SpatialDerivativeBundle
         std::array<scalar_type, channel_count> real_factors{};
         std::array<scalar_type, channel_count> imaginary_factors{};
 
-        template <class Source>
-        [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<result_type> apply(
-            const Source& sr, const Source& si) const
+        [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<result_type> expand(
+            const SplitComplexOperator<base_result_type>& value) const
         {
-            const auto value     = base.apply(sr, si);
             auto       real      = expand_reciprocal_field(value.real, real_factors);
             auto       imaginary = expand_reciprocal_field(value.imaginary, real_factors);
             const auto ii        = expand_reciprocal_field(value.imaginary, imaginary_factors);
@@ -957,10 +999,15 @@ class SpatialDerivativeBundle
             }
             return {real, imaginary};
         }
+        template <class Source>
+        [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<result_type> apply(
+            const Source& sr, const Source& si) const
+        {
+            return expand(base.apply(sr, si));
+        }
     };
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE PreparedReciprocal
-    prepare_reciprocal_space(const coordinate_type& k) const
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
     {
         PreparedReciprocal result{kernel_.prepare_reciprocal_space(k)};
         for (std::size_t channel = 0; channel < channel_count; ++channel)
@@ -979,7 +1026,12 @@ class SpatialDerivativeBundle
             else
                 result.imaginary_factors[channel] = sign * factor;
         }
-        return result;
+        // A separable backend can absorb derivative monomials into its field
+        // factors once, preserving its batching implementation and shared source.
+        if constexpr (requires { result.base.with_field(result.expand(result.base.field)); })
+            return result.base.with_field(result.expand(result.base.field));
+        else
+            return result;
     }
 
     struct PreparedSelf

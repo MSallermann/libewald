@@ -91,6 +91,20 @@ your application or assemble compiler flags manually.
 The native C++ install and the Python package are separate installation paths.
 The Python wheel does not install the C++ headers and CMake package.
 
+Optional CPU SIMD kernels
+-------------------------
+
+Install Highway 1.3 or newer with its contrib math headers (when building Highway
+from source, enable ``HWY_ENABLE_CONTRIB``). Configure libewald with
+``-DLIBEWALD_ENABLE_HIGHWAY=ON`` and point ``CMAKE_PREFIX_PATH`` at that installation.
+Link applications using the SIMD kernels to ``libewald::simd``. The ordinary
+``libewald::ewald`` target does not link Highway.
+
+The current kernels use Highway's static compilation target. Select CPU compiler
+flags appropriate for your deployment; ``-march=native`` is useful for local
+experiments but targets the build machine. Runtime CPU dispatch is not enabled.
+See :doc:`kernels` for the batch interface and available SIMD kernels.
+
 C: enable the compiled interface
 --------------------------------
 

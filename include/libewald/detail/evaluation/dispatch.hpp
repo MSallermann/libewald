@@ -162,12 +162,16 @@ class KernelModel final
     static_assert(std::same_as<typename Source::value_type, Real> &&
                   std::same_as<typename Result::value_type, Real>);
     using Operator = libewald::detail::prepared_reciprocal_operator_t<Kernel>;
-    Kernel                                     kernel_;
-    typename Memory::template Buffer<Operator> operators_;
+    static constexpr bool batch_reciprocal =
+        HostExecutionPolicy<Executor> && BatchedReciprocalOperator<Operator>;
+    libewald::detail::ReciprocalBatchStorage<Operator, batch_reciprocal> reciprocal_;
+    Kernel                                                               kernel_;
+    typename Memory::template Buffer<Operator>                           operators_;
     struct Work final : Scratch<Executor>
     {
         typename Memory::template Buffer<SplitComplexOperator<Source>> factors;
         typename Memory::template Buffer<SplitComplexOperator<Result>> modes;
+        libewald::detail::ReciprocalBatchWorkspace<Source, Result>     reciprocal;
         void validate(const Executor& e) const override
         {
             Memory::validate(factors, e);
@@ -195,25 +199,41 @@ class KernelModel final
     void prepare_storage(const G& geometry, bool mesh, const Executor& executor)
     {
         const auto count = geometry.host_wavevectors.size();
-        if (mesh)
+        if (mesh || batch_reciprocal)
         {
-            // Inactive modes are never applied. Fill their storage with a valid
-            // map from an active mode, without requiring a default constructor.
-            // With no active modes, no operator storage is needed.
             std::vector<Operator> operators;
+            const auto            active = [&](std::size_t i)
+            { return !mesh || geometry.host_corrections[i] != Real{0}; };
+            // Inactive modes are never used; preserve support for prepared maps
+            // without default constructors, including a completely inactive grid.
             for (std::size_t i = 0; i < count; ++i)
-                if (geometry.host_corrections[i] != Real{0})
+                if (active(i))
                 {
                     operators.assign(
                         count, kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]));
                     break;
                 }
             for (std::size_t i = 0; i < count; ++i)
-                if (geometry.host_corrections[i] != Real{0})
+                if (active(i))
                     operators[i] = kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]);
-            operators_ = Memory::upload(std::move(operators), executor);
+            if constexpr (batch_reciprocal)
+            {
+                if (!operators.empty())
+                {
+                    std::vector<Real> scales(count, Real{1});
+                    if (mesh)
+                        for (std::size_t i = 0; i < count; ++i)
+                            scales[i] = geometry.host_corrections[i] / geometry.cell.volume();
+                    reciprocal_.batch.emplace(Operator::prepare_batch(operators, scales));
+                }
+            }
+            else
+            {
+                operators_ = Memory::upload(std::move(operators), executor);
+            }
         }
     }
+
     std::unique_ptr<Scratch<Executor>> make_scratch(const G&        g,
                                                     bool            mesh,
                                                     bool            first,
@@ -222,6 +242,7 @@ class KernelModel final
         auto work = std::make_unique<Work>();
         if (!mesh)
         {
+            if constexpr (batch_reciprocal) work->reciprocal.resize(g.wavevectors.size());
             if (first)
                 work->factors = Memory::template allocate<SplitComplexOperator<Source>>(
                     g.wavevectors.size(), e);
@@ -264,10 +285,24 @@ class KernelModel final
         auto&      work = static_cast<Work&>(scratch);
         const auto p    = RuntimeField<Tensor<Real, 3>>::view(positions);
         const auto r    = RuntimeField<Result>::view(output);
-        executor.for_each(geometry.wavevectors.size(),
-                          libewald::detail::ApplyStructureFactor<Kernel, Executor>{
-                              static_cast<const SplitComplexOperator<Source>*>(factors),
-                              {kernel_, geometry.wavevectors.data(), work.modes.data()}});
+        if constexpr (batch_reciprocal)
+        {
+            if (reciprocal_.batch)
+                libewald::detail::apply_reciprocal_batch(
+                    *reciprocal_.batch,
+                    static_cast<const SplitComplexOperator<Source>*>(factors),
+                    work.modes.data(),
+                    geometry.wavevectors.size(),
+                    work.reciprocal,
+                    executor);
+        }
+        else
+        {
+            executor.for_each(geometry.wavevectors.size(),
+                              libewald::detail::ApplyStructureFactor<Kernel, Executor>{
+                                  static_cast<const SplitComplexOperator<Source>*>(factors),
+                                  {kernel_, geometry.wavevectors.data(), work.modes.data()}});
+        }
         const auto project = [&]<bool Add>()
         {
             executor.reduce_sum(
@@ -306,6 +341,25 @@ class KernelModel final
                ComplexView<Real> output,
                const Executor&   e) const override
     {
+        if constexpr (batch_reciprocal)
+        {
+            if (reciprocal_.batch)
+            {
+                const auto count = g.grid.point_count();
+                const auto pitch = static_cast<std::ptrdiff_t>(2 * count);
+                TensorFieldView<const Real, 2, Source::size> in(input.data(), count, {2, 1, pitch});
+                TensorFieldView<Real, 2, Result::size> out(output.data(), count, {2, 1, pitch});
+                constexpr std::size_t                  chunk = 128;
+                e.for_each(count / chunk + (count % chunk != 0),
+                           [&](std::size_t block)
+                           {
+                               const auto first = block * chunk;
+                               reciprocal_.batch->apply(
+                                   first, std::min(chunk, count - first), in, out);
+                           });
+                return;
+            }
+        }
         using Channels =
             libewald::detail::ModeChannels<Kernel, Executor, libewald::detail::EndModeChannels>;
         e.for_each(g.grid.point_count(),

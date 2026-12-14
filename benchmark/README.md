@@ -368,26 +368,80 @@ It checks numerical agreement and rotates measurement order across 15 samples.
 Packed-pair measurements are always single-threaded; `traversal_threads` applies
 only to traversal. This is a Coulomb real-space experiment, not an end-to-end PME benchmark.
 
-With GCC 13 and libstdc++'s Parallelism TS support:
+With GCC 13 and Highway installed (including contrib math headers):
 
 ```sh
 g++-13 -std=c++20 -O3 -DNDEBUG -march=native -ffp-contract=off -fopenmp \
-  -Iinclude benchmark/benchmark_real_space_simd.cpp -o /tmp/benchmark-real-space-simd
+  -Iinclude -I/path/to/highway/include \
+  benchmark/benchmark_real_space_simd.cpp -o /tmp/benchmark-real-space-simd
 /tmp/benchmark-real-space-simd 1 > benchmark/results/real_space_simd_1thread.csv
 /tmp/benchmark-real-space-simd 4 > benchmark/results/real_space_simd_4threads.csv
 ```
 
-Alternatively enable `LIBEWALD_BUILD_SIMD_BENCHMARK` and build only the
-`benchmark_real_space_simd` target. Target CPU flags are the caller's choice;
+Alternatively enable `LIBEWALD_ENABLE_HIGHWAY` and `LIBEWALD_BUILD_SIMD_BENCHMARK`,
+set `CMAKE_PREFIX_PATH` to the Highway installation, and build
+`benchmark_real_space_simd`. Target CPU flags are the caller's choice;
 the library does not enable `-march=native` or fast-math automatically. Use
 identical flags for all variants. The command above disables FMA contraction
 and does not enable fast-math. Native vector widths on the initial AVX2 host
-are four doubles and eight floats. Vector transcendental performance depends
-on the standard-library implementation; a vector API alone does not guarantee
-that every transcendental operation uses vector instructions.
+are four doubles and eight floats. The Highway implementation uses explicit
+vector arithmetic for `erfc` and `exp`.
+Highway may use explicit fused multiply-add instructions in its math routines
+even with implicit FMA contraction disabled. Dispatch currently follows the
+static compilation target.
 
 The follow-up geometry experiment is archived in
-`baselines/2026-12-14-real-space-geometry`. It uses the same benchmark with direct
-3x3 coordinate transforms and a squared-distance cutoff check that retains the
-robust norm near the boundary and for extreme cutoffs. The transform-only build
-keeps the previous cutoff implementation to separate the two changes.
+`baselines/2026-12-14-real-space-geometry`. That archived version used direct
+3x3 transforms and a squared-distance cutoff with a robust-norm boundary band.
+The current implementation uses the squared cutoff directly; the historical
+measurements remain unchanged. The archived transform-only build isolates
+the coordinate-transform change.
+
+`benchmark_real_space_multipoles_simd` compares scalar, scalar-batch control, and
+Highway evaluation for ranks 0–5, Cartesian/symmetric/tesseral sources, and
+float/double. Its x-axis is source count (256, 1024, 4096); batch size is 32 and
+potential derivative order is zero. It reports packed pairs and full traversal,
+using seven rotated samples of three evaluations per variant. Packed-pair timing
+includes copying the component-major result into the output field. Moments are
+random in each representation; use timings to compare methods within a
+representation, not to compare the cost of the same physical moments across bases.
+
+```sh
+cmake -S . -B build/highway-experiment -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="-march=native -ffp-contract=off" \
+  -DCMAKE_PREFIX_PATH=/path/to/highway/install \
+  -DBUILD_TESTING=OFF -DLIBEWALD_ENABLE_FFTW=OFF \
+  -DLIBEWALD_ENABLE_HIGHWAY=ON -DLIBEWALD_BUILD_SIMD_BENCHMARK=ON
+cmake --build build/highway-experiment --target benchmark_real_space_multipoles_simd -j 3
+OMP_PROC_BIND=true OMP_PLACES=cores build/highway-experiment/benchmark_real_space_multipoles_simd 1 > multipoles.csv
+```
+
+The first argument selects traversal threads; an optional second argument selects
+one of the source counts. Packed-pair work is always serial. Accuracy is measured
+against the corresponding same-precision scalar kernel. More detailed accuracy
+checks and the before/after Coulomb experiment are archived in
+`baselines/2026-12-14-vector-erfc`.
+
+
+### Reciprocal SIMD maps
+
+With the optional Highway build enabled, build `benchmark_reciprocal_simd`.
+It compares cached scalar and SIMD Fourier maps for rank-5 Cartesian, symmetric
+and tesseral multipoles, with and without potential/gradient/Hessian bundles,
+in float and double. It uses component-major interleaved complex storage as in
+PME and checks numerical agreement before timing. Synthetic dense grids have
+six of every seven modes active; sparse grids have 16 active modes per block of
+64, exercising wholly inactive vector blocks.
+
+```sh
+cmake --build build/highway-experiment --target benchmark_reciprocal_simd
+build/highway-experiment/benchmark_reciprocal_simd > reciprocal.csv
+```
+
+An optional argument selects 256, 4096 or 32768 modes. Reported times are medians
+of seven rotated samples on one thread, with repetition counts calibrated to
+at least 5 ms and compiler barriers between evaluations. Setup,
+map preparation, FFTs, interpolation, direct structure factors and particle
+projection are excluded. This isolates map application; its speedup is not an
+end-to-end PME or direct-Ewald speedup. See the saved reciprocal SIMD baseline
+for verification and measurements.

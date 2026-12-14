@@ -1,0 +1,16 @@
+Existing CPU test suite and public API example: passed.
+Multipole checks: ranks 0–5, derivatives 0–2, float/double, three representations.
+All 108 configurations passed; active sizes 0–37, signs, unaligned/padded spans,
+inactive sentinel storage, nonsymmetric Cartesian sources and cross-representation conversion.
+Long-double reference and maximum per-pair errors: see verify_rank*.csv.
+ASan/UBSan rank 3 (all representations, precisions and derivatives): passed.
+Highway forced-scalar rank 2: passed.
+AVX2 and SSE2 vector-erfc sweeps: see erfc_accuracy*.txt.
+Standalone AVX2 erfc disassembly: no call instructions and no unresolved symbols;
+packed multiply/divide/FMA instructions present.
+Installed CMake libewald::simd consumer: built successfully.
+SpatialDerivativeProvider concept and batching of derivative kernels: passed.
+Rank-5 scalar derivative-bundle shared preparation: matches scalar base for all representations.
+Symmetric/tesseral reciprocal-strain exact-type opt-ins: preserved.
+Post-audit benchmark executable is byte-identical to the measured executable.
+No regression tests added; no GPU implementation changes in this experiment.

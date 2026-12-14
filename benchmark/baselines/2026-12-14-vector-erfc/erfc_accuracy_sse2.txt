@@ -1,0 +1,12 @@
+float lanes=4 max_abs=1.32138020096e-07 max_rel_normal=4.0009044205e-06 at=8.9093952179 max_rel_[0,2.1]=5.00709411485e-07
+special 0 -> 1
+special 0.46875 -> 0.507386505604
+special 4 -> 1.54172568045e-08
+special inf -> 0
+special nan -> nan
+double lanes=2 max_abs=2.27682456222e-16 max_rel_normal=5.70154808998e-14 at=25.5563 max_rel_[0,2.1]=8.70105007787e-16
+special 0 -> 1
+special 0.46875 -> 0.507386526782
+special 4 -> 1.54172579003e-08
+special inf -> 0
+special nan -> nan

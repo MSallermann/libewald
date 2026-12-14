@@ -11,6 +11,7 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/core/reciprocal_batch.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
 #include <libewald/execution/concepts.hpp>
@@ -126,6 +127,59 @@ struct ApplyStructureFactor
         finish(mode, factors[mode].real, factors[mode].imaginary);
     }
 };
+
+// Direct sums store one complex tensor per mode. Reusable scalar buffers
+// transpose these to the same component-major layout used naturally by FFTs.
+template <class Source, class Result>
+struct ReciprocalBatchWorkspace
+{
+    using Real = typename Source::value_type;
+    std::vector<Real> input, output;
+    void              resize(std::size_t count)
+    {
+        input.resize(2 * Source::size * count);
+        output.resize(2 * Result::size * count);
+    }
+};
+
+template <class Batch, class Source, class Result, class Executor>
+void apply_reciprocal_batch(const Batch&                              batch,
+                            const SplitComplexOperator<Source>*       factors,
+                            SplitComplexOperator<Result>*             modes,
+                            std::size_t                               count,
+                            ReciprocalBatchWorkspace<Source, Result>& work,
+                            const Executor&                           executor)
+{
+    using Real                                   = typename Source::value_type;
+    const auto                             pitch = static_cast<std::ptrdiff_t>(2 * count);
+    TensorFieldView<Real, 2, Source::size> input(work.input.data(), count, {2, 1, pitch});
+    TensorFieldView<Real, 2, Result::size> output(work.output.data(), count, {2, 1, pitch});
+    executor.for_each(count,
+                      [&](std::size_t mode)
+                      {
+                          for (std::size_t c = 0; c < Source::size; ++c)
+                          {
+                              input(mode, 0, c) = factors[mode].real.data()[c];
+                              input(mode, 1, c) = factors[mode].imaginary.data()[c];
+                          }
+                      });
+    constexpr std::size_t chunk = 128;
+    executor.for_each(count / chunk + (count % chunk != 0),
+                      [&](std::size_t block)
+                      {
+                          const auto first = block * chunk;
+                          batch.apply(first, std::min(chunk, count - first), input, output);
+                      });
+    executor.for_each(count,
+                      [&](std::size_t mode)
+                      {
+                          for (std::size_t c = 0; c < Result::size; ++c)
+                          {
+                              modes[mode].real.data()[c]      = output(mode, 0, c);
+                              modes[mode].imaginary.data()[c] = output(mode, 1, c);
+                          }
+                      });
+}
 
 template <class Result>
 LIBEWALD_HOST_DEVICE void add_reciprocal_mode(const SplitComplexOperator<Result>& mode,

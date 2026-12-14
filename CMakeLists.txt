@@ -16,7 +16,8 @@ option(LIBEWALD_BUILD_C_API_TESSERAL "Build tesseral multipole C API extension" 
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
 option(LIBEWALD_BUILD_SIMD_BENCHMARK
-    "Build the experimental host real-space SIMD benchmark (requires <experimental/simd>)" OFF)
+    "Build the optional Highway real-space and reciprocal SIMD benchmarks" OFF)
+option(LIBEWALD_ENABLE_HIGHWAY "Enable optional Highway SIMD kernels" OFF)
 option(LIBEWALD_BUILD_EXAMPLES "Build C++ usage examples" OFF)
 option(LIBEWALD_BUILD_HIGH_RANK_TESTS
     "Build the opt-in rank-3 and rank-4 multipole representation tests" OFF)
@@ -59,6 +60,14 @@ target_include_directories(ewald PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LIBEWALD_ENABLE_HIGHWAY)
+    find_package(hwy 1.3 CONFIG REQUIRED)
+    add_library(ewald_simd INTERFACE)
+    add_library(libewald::simd ALIAS ewald_simd)
+    set_target_properties(ewald_simd PROPERTIES EXPORT_NAME simd)
+    target_link_libraries(ewald_simd INTERFACE libewald::ewald hwy::hwy)
+endif()
 
 if(LIBEWALD_ENABLE_CUDA)
     enable_language(CUDA)
@@ -278,8 +287,21 @@ if(LIBEWALD_BUILD_PYTHON)
 endif()
 
 if(LIBEWALD_BUILD_SIMD_BENCHMARK)
+    if(NOT LIBEWALD_ENABLE_HIGHWAY)
+        message(FATAL_ERROR "SIMD benchmarks require LIBEWALD_ENABLE_HIGHWAY=ON")
+    endif()
+    add_executable(benchmark_reciprocal_simd benchmark/benchmark_reciprocal_simd.cpp)
+    target_link_libraries(benchmark_reciprocal_simd PRIVATE libewald::simd)
     add_executable(benchmark_real_space_simd benchmark/benchmark_real_space_simd.cpp)
-    target_link_libraries(benchmark_real_space_simd PRIVATE libewald::ewald)
+    target_link_libraries(benchmark_real_space_simd PRIVATE libewald::simd)
+    add_executable(benchmark_real_space_multipoles_simd benchmark/benchmark_real_space_multipoles_simd.cpp)
+    target_link_libraries(benchmark_real_space_multipoles_simd PRIVATE libewald::simd)
+    foreach(SIMD_RANK RANGE 0 5)
+        add_library(benchmark_simd_rank_${SIMD_RANK} OBJECT benchmark/real_space_simd/multipoles_rank.cpp)
+        target_compile_definitions(benchmark_simd_rank_${SIMD_RANK} PRIVATE LIBEWALD_SIMD_RANK=${SIMD_RANK})
+        target_link_libraries(benchmark_simd_rank_${SIMD_RANK} PRIVATE libewald::simd)
+        target_sources(benchmark_real_space_multipoles_simd PRIVATE $<TARGET_OBJECTS:benchmark_simd_rank_${SIMD_RANK}>)
+    endforeach()
 endif()
 
 if(LIBEWALD_BUILD_BENCHMARKS)
@@ -391,6 +413,9 @@ endif()
 if(NOT SKBUILD)
     if(LIBEWALD_ENABLE_CUDA)
         install(TARGETS ewald_cuda EXPORT libewaldTargets)
+    endif()
+    if(LIBEWALD_ENABLE_HIGHWAY)
+        install(TARGETS ewald_simd EXPORT libewaldTargets)
     endif()
     install(TARGETS ewald EXPORT libewaldTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
