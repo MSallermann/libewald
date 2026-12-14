@@ -387,30 +387,13 @@ class KernelModel final
             }
             else if (stage == EwaldStage::self)
             {
-                typename Kernel::self_operator_type op;
-                kernel_.self(libewald::detail::kernel_output(op));
+                const auto   op = kernel_.prepare_self();
                 const Result zero{};
-                if constexpr (libewald::detail::TensorArgument<typename Kernel::self_operator_type>)
-                {
-                    const auto layout = libewald::detail::optional_contraction_layout(op, s[0]);
-                    using Layout      = std::remove_cvref_t<decltype(layout)>;
-                    e.for_each(s.size(),
-                               libewald::detail::SelfAndZeroCorrection<Kernel,
-                                                                       decltype(s),
-                                                                       decltype(r),
-                                                                       Executor,
-                                                                       Add,
-                                                                       Layout>{
-                                   kernel_, op, zero, s, r, layout});
-                }
-                else
-                {
-                    e.for_each(
-                        s.size(),
-                        libewald::detail::
-                            SelfAndZeroCorrection<Kernel, decltype(s), decltype(r), Executor, Add>{
-                                kernel_, op, zero, s, r, {}});
-                }
+                e.for_each(
+                    s.size(),
+                    libewald::detail::
+                        SelfAndZeroCorrection<Kernel, decltype(s), decltype(r), Executor, Add>{
+                            op, zero, s, r});
             }
             else if (stage == EwaldStage::zero_mode)
             {

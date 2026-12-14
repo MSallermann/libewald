@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/linear_operator.hpp>
+#include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/core/tensor_contraction.hpp>
@@ -184,21 +186,6 @@ short_range_cartesian_component(Real                                 alpha,
         displacement, short_range_radial_derivatives<Rank>(alpha, radius_squared), indices);
 }
 
-template <std::size_t Rank, std::size_t MaximumRank, std::floating_point Real>
-[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
-    const ShortRangePreparation<MaximumRank, Real>& prepared, Real scale = Real{1}) noexcept
-{
-    static_assert(Rank <= MaximumRank);
-    CartesianTensor<Rank, Real> result;
-    [&]<std::size_t... Component>(std::index_sequence<Component...>)
-    {
-        ((result.data()[Component] =
-              scale * evaluate_cartesian_radial_polynomial<Rank, Component>(prepared)),
-         ...);
-    }(std::make_index_sequence<CartesianTensor<Rank, Real>::size>{});
-    return result;
-}
-
 // Only unique Cartesian derivatives are needed when an operator is immediately
 // contracted. Sources below contain sums over all permutations, not averages.
 template <std::size_t Rank>
@@ -257,15 +244,6 @@ LIBEWALD_HOST_DEVICE auto contract_short_range_unique(
         for (std::size_t s = 0; s < source_count; ++s)
             result[f] += (sign * derivatives[indices[f * source_count + s]]) * source[s];
     return result;
-}
-
-/** @brief Prepare one displacement and build its Cartesian short-range derivative tensor. */
-template <std::size_t Rank, std::floating_point Real>
-[[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
-    Real alpha, const Tensor<Real, 3>& displacement, Real scale = Real{1}) noexcept
-{
-    return short_range_cartesian_derivative<Rank>(prepare_short_range<Rank>(alpha, displacement),
-                                                  scale);
 }
 
 /**
@@ -404,15 +382,6 @@ class CartesianMultipoleKernel
     using source_type = detail::CartesianTensor<MultipoleOrder, Real>;
     /// Potential derivative tensor with rank ``DerivativeOrder``.
     using result_type = detail::CartesianTensor<DerivativeOrder, Real>;
-    /// Short-range operator with source and result axes.
-    using real_space_operator_type = operator_tensor_type;
-    /// Real operator for even rank; split-complex operator for odd rank.
-    using reciprocal_space_operator_type =
-        std::conditional_t<operator_rank % 2 == 0,
-                           operator_tensor_type,
-                           SplitComplexOperator<operator_tensor_type, false, true>>;
-    /// Smooth long-range derivative at zero displacement.
-    using self_operator_type = operator_tensor_type;
     /// Boundary data for the uniform field zero mode.
     using zero_mode_context_type = MultipoleZeroModeContext<Real>;
 
@@ -557,21 +526,6 @@ class CartesianMultipoleKernel
         return detail::prepare_short_range<operator_rank + AdditionalOrder>(alpha_, displacement);
     }
 
-    /**
-     * @brief Build this Cartesian derivative order into caller-owned storage.
-     * @param prepared Pair-local radial data shared by the derivative bundle.
-     * @param output Destination for the operator.
-     */
-    template <std::size_t MaximumRank>
-    LIBEWALD_HOST_DEVICE void real_space_prepared(
-        const detail::ShortRangePreparation<MaximumRank, Real>&     prepared,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        static_assert(MaximumRank >= operator_rank);
-        libewald::detail::write_kernel_output(
-            output, detail::short_range_cartesian_derivative<operator_rank>(prepared, prefactor_));
-    }
-
     /// @brief Return the Gaussian splitting parameter.
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
@@ -582,80 +536,31 @@ class CartesianMultipoleKernel
     }
 
     /**
-     * @brief Evaluate the requested derivative of ``erfc(alpha*r) / r``.
-     * @param displacement Nonzero real-space displacement vector.
-     * @param output Destination for rank-``MultipoleOrder + DerivativeOrder`` short-range operator.
-     */
-    LIBEWALD_HOST_DEVICE void real_space(
-        const coordinate_type&                                      displacement,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        const auto prepared = prepare_real_space<0>(displacement);
-        real_space_prepared(prepared, output);
-    }
-
-    /**
      * @brief Short-range field operator derivative under r' = (I + epsilon) r.
      *
      * The additional Cartesian derivative is contracted with r_column.
      * Source components and alpha stay fixed; no energy contraction is involved.
      */
-    LIBEWALD_HOST_DEVICE void real_space_strain(
-        const coordinate_type&                                      displacement,
-        std::size_t                                                 row,
-        std::size_t                                                 column,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    template <class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space_strain(const coordinate_type& r,
+                               const Source&          source,
+                               std::size_t            row,
+                               std::size_t            column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const auto prepared = prepare_real_space<1>(displacement);
-        typename spatial_derivative_kernel<1>::real_space_operator_type gradient;
-        spatial_derivative<1>().real_space_prepared(prepared, detail::kernel_output(gradient));
-        real_space_operator_type result;
-        for (std::size_t component = 0; component < result.size; ++component)
-            result.data()[component] = gradient.data()[component * 3 + row] * displacement(column);
-        libewald::detail::write_kernel_output(output, result);
-    }
-
-    /**
-     * @brief Evaluate the Fourier-transformed long-range derivative operator.
-     * @param wavevector Nonzero reciprocal-space vector.
-     * @param output Destination for real or split-complex reciprocal operator without the volume
-     * factor.
-     */
-    LIBEWALD_HOST_DEVICE void reciprocal_space(
-        const coordinate_type&                                            wavevector,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
-    {
-        Real wavevector_squared = Real{0};
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            wavevector_squared += wavevector(axis) * wavevector(axis);
-        }
-        assert(wavevector_squared > Real{0});
-
-        const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
-                                      std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
-                                      wavevector_squared;
-        constexpr std::size_t phase = operator_rank % 4;
-        const Real            source_sign = prefactor_;
-        if constexpr (operator_rank % 2 == 0)
-        {
-            reciprocal_space_operator_type result;
-            constexpr Real                 derivative_sign = phase == 0 ? Real{1} : -Real{1};
-            detail::fill_reciprocal_derivative<operator_rank>(
-                result, wavevector, source_sign * derivative_sign * magnitude);
-            libewald::detail::write_kernel_output(output, result);
-            return;
-        }
-        else
-        {
-            reciprocal_space_operator_type result;
-            constexpr Real                 derivative_sign = phase == 1 ? Real{1} : -Real{1};
-            detail::fill_reciprocal_derivative<operator_rank>(
-                result.imaginary, wavevector, source_sign * derivative_sign * magnitude);
-            libewald::detail::write_kernel_output(output, result);
-            return;
-        }
+        const auto geometry       = prepare_real_space<1>(r);
+        const auto source_factors = prepare_real_space_source(source);
+        const auto gradient =
+            detail::contract_short_range_unique<DerivativeOrder + 1, MultipoleOrder>(
+                geometry, source_factors, prefactor_);
+        result_type result;
+        for (std::size_t c = 0; c < result_type::size; ++c)
+            result.data()[c] =
+                gradient[SymmetricCartesianLayout<DerivativeOrder + 1>::from_cartesian(c * 3 +
+                                                                                       row)] *
+                r(column);
+        return result;
     }
 
     /**
@@ -668,13 +573,10 @@ class CartesianMultipoleKernel
      * @param wavevector Nonzero reciprocal-space vector.
      * @param row Row of the cell-strain component.
      * @param column Column of the cell-strain component.
-     * @param output Writable reciprocal operator with the kernel's Cartesian shape.
+     * @return Prepared map for this reciprocal strain component.
      */
-    LIBEWALD_HOST_DEVICE void reciprocal_space_strain(
-        const coordinate_type&                                            wavevector,
-        std::size_t                                                       row,
-        std::size_t                                                       column,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space_strain(
+        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3);
         assert(column < 3);
@@ -695,107 +597,66 @@ class CartesianMultipoleKernel
         const Real            radial_log_derivative =
             -Real{1} / (Real{2} * alpha_ * alpha_) - Real{2} / wavevector_squared;
 
-        if constexpr (operator_rank % 2 == 0)
+        DenseReciprocalOperator<result_type, operator_tensor_type> result;
+        auto& coefficients = operator_rank % 2 == 0 ? result.real : result.imaginary;
+        for (std::size_t component = 0; component < coefficients.size; ++component)
         {
-            reciprocal_space_operator_type result;
-            for (std::size_t component = 0; component < result.size; ++component)
+            const auto indices = detail::cartesian_indices<operator_rank>(component);
+            Real       product = Real{1};
+            for (const std::size_t axis : indices)
             {
-                const auto indices = detail::cartesian_indices<operator_rank>(component);
-                Real       product = Real{1};
-                for (const std::size_t axis : indices)
-                {
-                    product *= wavevector(axis);
-                }
-
-                Real derivative_product = Real{0};
-                for (std::size_t differentiated = 0; differentiated < operator_rank;
-                     ++differentiated)
-                {
-                    if (indices[differentiated] != column)
-                    {
-                        continue;
-                    }
-                    Real term = Real{1};
-                    for (std::size_t factor = 0; factor < operator_rank; ++factor)
-                    {
-                        if (factor != differentiated)
-                        {
-                            term *= wavevector(indices[factor]);
-                        }
-                    }
-                    derivative_product += term;
-                }
-
-                const Real base = coefficient * product;
-                result.data()[component] =
-                    -(row == column ? base : Real{0}) -
-                    wavevector(row) * (base * radial_log_derivative * wavevector(column) +
-                                       coefficient * derivative_product);
+                product *= wavevector(axis);
             }
-            libewald::detail::write_kernel_output(output, result);
-            return;
-        }
-        else
-        {
-            reciprocal_space_operator_type result;
-            for (std::size_t component = 0; component < result.imaginary.size; ++component)
+
+            Real derivative_product = Real{0};
+            for (std::size_t differentiated = 0; differentiated < operator_rank; ++differentiated)
             {
-                const auto indices = detail::cartesian_indices<operator_rank>(component);
-                Real       product = Real{1};
-                for (const std::size_t axis : indices)
+                if (indices[differentiated] != column)
                 {
-                    product *= wavevector(axis);
+                    continue;
                 }
-
-                Real derivative_product = Real{0};
-                for (std::size_t differentiated = 0; differentiated < operator_rank;
-                     ++differentiated)
+                Real term = Real{1};
+                for (std::size_t factor = 0; factor < operator_rank; ++factor)
                 {
-                    if (indices[differentiated] != column)
+                    if (factor != differentiated)
                     {
-                        continue;
+                        term *= wavevector(indices[factor]);
                     }
-                    Real term = Real{1};
-                    for (std::size_t factor = 0; factor < operator_rank; ++factor)
-                    {
-                        if (factor != differentiated)
-                        {
-                            term *= wavevector(indices[factor]);
-                        }
-                    }
-                    derivative_product += term;
                 }
-
-                const Real base = coefficient * product;
-                result.imaginary.data()[component] =
-                    -(row == column ? base : Real{0}) -
-                    wavevector(row) * (base * radial_log_derivative * wavevector(column) +
-                                       coefficient * derivative_product);
+                derivative_product += term;
             }
-            libewald::detail::write_kernel_output(output, result);
-            return;
+
+            const Real base = coefficient * product;
+            coefficients.data()[component] =
+                -(row == column ? base : Real{0}) -
+                wavevector(row) * (base * radial_log_derivative * wavevector(column) +
+                                   coefficient * derivative_product);
         }
+        return result;
     }
 
     /**
      * @brief Evaluate the smooth long-range derivative at zero displacement.
-     * @param output Destination for self operator; identically zero for odd total derivative rank.
+     * @return Prepared self map; identically zero for odd total derivative rank.
      */
-    LIBEWALD_HOST_DEVICE void self(
-        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_self() const noexcept
     {
-        libewald::detail::write_kernel_output(
-            output, detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_));
+        if constexpr (operator_rank % 2 != 0)
+            return ZeroOperator<result_type>{};
+        else
+        {
+            auto coefficients =
+                detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_);
+            return DenseOperator<result_type, operator_tensor_type>{coefficients};
+        }
     }
 
     /// @brief Self operator is cell-independent at fixed Cartesian sources and alpha.
-    LIBEWALD_HOST_DEVICE void self_strain(
-        std::size_t                                           row,
-        std::size_t                                           column,
-        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_self_strain(std::size_t row,
+                                                                std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        libewald::detail::write_kernel_output(output, self_operator_type{});
+        return ZeroOperator<result_type>{};
     }
 
     /** @brief Spherical-boundary potential or its Cartesian derivatives.
@@ -886,10 +747,6 @@ class CartesianMultipoleKernel
         return result_type::extents;
     }
     /// Full real-space operator extents, with result axes followed by source axes.
-    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto operator_shape() const noexcept
-    {
-        return real_space_operator_type::extents;
-    }
 
    private:
     Real             alpha_;

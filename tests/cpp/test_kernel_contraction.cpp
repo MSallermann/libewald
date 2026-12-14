@@ -9,7 +9,6 @@
 #include <numbers>
 
 #include "../common/kernel_value.hpp"
-#include "../common/prepared_kernel.hpp"
 #include "../common/real_space_reference.hpp"
 #include "../common/reciprocal_reference.hpp"
 
@@ -24,13 +23,7 @@ libewald::PeriodicCell<> cubic_cell(double side_length)
     return libewald::PeriodicCell<>(lattice);
 }
 
-/**
- * @brief Example kernel with a custom operator application.
- *
- * The analytical operators remain ordinary scalar tensors, but the kernel
- * deliberately scales their application so the test can distinguish the
- * customization from the generic tensor fallback.
- */
+// A custom linear law owns its scaling in the direct pair method and maps.
 struct ScaledCoulombKernel
 {
     using coordinate_type = libewald::CoulombPotentialKernel<>::coordinate_type;
@@ -41,44 +34,29 @@ struct ScaledCoulombKernel
     constexpr auto source_shape() const noexcept { return source_type::extents; }
     constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-    using real_space_operator_type = libewald::CoulombPotentialKernel<>::real_space_operator_type;
-    using reciprocal_space_operator_type =
-        libewald::CoulombPotentialKernel<>::reciprocal_space_operator_type;
-    using self_operator_type     = libewald::CoulombPotentialKernel<>::self_operator_type;
     using zero_mode_context_type = libewald::CoulombPotentialKernel<>::zero_mode_context_type;
 
     explicit ScaledCoulombKernel(double alpha) noexcept : base(alpha) {}
 
     template <class Source>
-    LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
-                                                         const Source&          source) const
+    result_type evaluate_real_space(const coordinate_type& r, const Source& source) const
     {
-        real_space_operator_type op;
-        real_space(r, libewald::detail::kernel_output(op));
-        return libewald::detail::contract_with_kernel(*this, op, source);
+        auto result = base.evaluate_real_space(r, source);
+        result() *= 2;
+        return result;
     }
-    LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    auto prepare_reciprocal_space(const coordinate_type& k) const
     {
-        return kernel_test::prepare_operator_reference(*this, k);
-    }
-    void real_space(
-        const coordinate_type&                                      displacement,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, kernel_test::real_space(base, displacement));
+        auto result = base.prepare_reciprocal_space(k);
+        result.real() *= 2;
+        return result;
     }
 
-    void reciprocal_space(
-        const coordinate_type&                                            wavevector,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+    auto prepare_self() const noexcept
     {
-        libewald::detail::write_kernel_output(output,
-                                              kernel_test::reciprocal_space(base, wavevector));
-    }
-
-    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, kernel_test::self(base));
+        auto result = base.prepare_self();
+        result.coefficients() *= 2;
+        return result;
     }
 
     void zero_mode(const zero_mode_context_type&                  context,
@@ -86,15 +64,6 @@ struct ScaledCoulombKernel
                    libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         libewald::detail::write_kernel_output(output, kernel_test::zero_mode(base, context));
-    }
-
-    template <class Operator, class Source>
-    [[nodiscard]] result_type contract(const Operator& operator_value,
-                                       const Source&   source) const noexcept
-    {
-        result_type result;
-        result() = 2.0 * operator_value() * source();
-        return result;
     }
 
    private:
@@ -108,7 +77,7 @@ static_assert(libewald::detail::RealSpaceSummationKernel<ScaledCoulombKernel>);
 static_assert(libewald::detail::ReciprocalSpaceSummationKernel<ScaledCoulombKernel>);
 static_assert(libewald::detail::SelfCorrectionKernel<ScaledCoulombKernel>);
 
-TEST_CASE("Ewald sums use a kernel's custom operator contraction", "[kernel][contraction]")
+TEST_CASE("Ewald sums use direct pair evaluation", "[kernel][contraction]")
 {
     const auto                       cell = cubic_cell(10.0);
     const ScaledCoulombKernel        kernel(0.7);
@@ -125,7 +94,7 @@ TEST_CASE("Ewald sums use a kernel's custom operator contraction", "[kernel][con
     REQUIRE(result(1) == Catch::Approx(4.0 * screened_inverse_distance));
 }
 
-TEST_CASE("Custom contractions cover reciprocal and self operators", "[kernel][contraction]")
+TEST_CASE("Prepared maps own reciprocal and self application", "[kernel][contraction]")
 {
     const auto                               cell = cubic_cell(2.0 * std::numbers::pi);
     const libewald::CoulombPotentialKernel<> reference_kernel(0.7);

@@ -40,10 +40,8 @@ struct SplitComplexOperator
 
 namespace detail
 {
-/** @brief Writable evaluation handle for caller-owned operator storage.
- * Tensor owners lend views; custom structured operators lend references. Split
- * operators preserve their compile-time active parts while borrowing each part.
- * This also works for DynamicTensor without requiring its definition here.
+/** @brief Writable field storage for zero-mode evaluation.
+ * Tensor owners lend views; custom field values lend references.
  */
 template <class T, class = void>
 struct KernelOutput
@@ -54,11 +52,6 @@ template <class T>
 struct KernelOutput<T, std::void_t<decltype(std::declval<T&>().view())>>
 {
     using type = decltype(std::declval<T&>().view());
-};
-template <class T, bool R, bool I>
-struct KernelOutput<SplitComplexOperator<T, R, I>>
-{
-    using type = SplitComplexOperator<typename KernelOutput<T>::type, R, I>;
 };
 template <class T>
 using kernel_output_t = typename KernelOutput<T>::type;
@@ -72,13 +65,6 @@ LIBEWALD_HOST_DEVICE constexpr kernel_output_t<T> kernel_output(T& value) noexce
     else
         return value;
 }
-template <class T, bool R, bool I>
-LIBEWALD_HOST_DEVICE constexpr kernel_output_t<SplitComplexOperator<T, R, I>> kernel_output(
-    SplitComplexOperator<T, R, I>& value) noexcept
-{
-    return {kernel_output(value.real), kernel_output(value.imaginary)};
-}
-
 /// Copy a computed static value into a writable view, honoring output strides.
 template <class T, std::size_t... E, class Value>
 LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(TensorView<T, E...> output,
@@ -97,22 +83,12 @@ LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(TensorView<T, E...> outp
         output.data()[offset] = value.data()[i];
     }
 }
-/// Custom operator structures retain their existing assignment semantics.
+/// Custom field structures retain their assignment semantics.
 template <class Output, class Value>
 LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(Output& output, const Value& value) noexcept
 {
     output = value;
 }
-/// Copy only the active reciprocal parts; unused parts are never consumed.
-template <class Output, class Value, bool R, bool I>
-LIBEWALD_HOST_DEVICE constexpr void write_kernel_output(
-    SplitComplexOperator<Output, R, I>&      output,
-    const SplitComplexOperator<Value, R, I>& value) noexcept
-{
-    if constexpr (R) write_kernel_output(output.real, value.real);
-    if constexpr (I) write_kernel_output(output.imaginary, value.imaginary);
-}
-
 /// Shape queries expose contiguous extent sequences, static arrays or runtime spans.
 template <class Shape>
 concept KernelShape =
@@ -128,6 +104,15 @@ template <class Kernel>
 using prepared_reciprocal_operator_t =
     decltype(std::declval<const Kernel&>().prepare_reciprocal_space(
         std::declval<const typename Kernel::coordinate_type&>()));
+
+/// A prepared real map applies without access to the originating kernel.
+template <class Operator, class Source, class Result>
+concept PreparedOperator = requires(const Operator& op, const Source& source) {
+    { op.apply(source) } -> std::same_as<Result>;
+};
+
+template <class Kernel>
+using prepared_self_operator_t = decltype(std::declval<const Kernel&>().prepare_self());
 
 /// The stored map must apply through a const reference, including after upload.
 template <class Operator, class Source, class Result>
@@ -151,18 +136,6 @@ struct IsSplitComplexOperator<SplitComplexOperator<Operator, HasRealPart, HasIma
 template <class T>
 concept SplitComplexOperatorType = IsSplitComplexOperator<std::remove_cvref_t<T>>::value;
 
-template <class T>
-struct SplitComplexOperatorComponent;
-
-template <class Operator, bool HasRealPart, bool HasImaginaryPart>
-struct SplitComplexOperatorComponent<SplitComplexOperator<Operator, HasRealPart, HasImaginaryPart>>
-{
-    using type = Operator;
-};
-
-template <class T>
-using split_complex_operator_component_t =
-    typename SplitComplexOperatorComponent<std::remove_cvref_t<T>>::type;
 }  // namespace detail
 
 /**
@@ -174,7 +147,7 @@ using split_complex_operator_component_t =
  * by the kernel: dense, separable, or another application-specific form.
  * Neither operation requires a materialized real-space or reciprocal tensor.
  *
- * self(output) supplies the position-independent self operator; zero_mode
+ * prepare_self() supplies a position-independent map with apply(source); zero_mode
  * writes the evaluated field. Shapes and uniformity are instance queries.
  * Host pair evaluation may throw; device operations must not throw. Per-pair
  * evaluation and prepared-map application must be allocation-free on CUDA.
@@ -186,14 +159,12 @@ concept EwaldKernel =
         typename Kernel::coordinate_type;
         typename Kernel::source_type;
         typename Kernel::result_type;
-        typename Kernel::self_operator_type;
         typename Kernel::zero_mode_context_type;
-    } && requires(const Kernel&                                                kernel,
-                  const typename Kernel::coordinate_type&                      coordinate,
-                  const typename Kernel::zero_mode_context_type&               context,
-                  const typename Kernel::source_type&                          source,
-                  detail::kernel_output_t<typename Kernel::self_operator_type> self,
-                  detail::kernel_output_t<typename Kernel::result_type>        result) {
+    } && requires(const Kernel&                                         kernel,
+                  const typename Kernel::coordinate_type&               coordinate,
+                  const typename Kernel::zero_mode_context_type&        context,
+                  const typename Kernel::source_type&                   source,
+                  detail::kernel_output_t<typename Kernel::result_type> result) {
         { kernel.source_shape() } noexcept -> detail::KernelShape;
         { kernel.result_shape() } noexcept -> detail::KernelShape;
         {
@@ -202,7 +173,10 @@ concept EwaldKernel =
         requires detail::PreparedReciprocalOperator<detail::prepared_reciprocal_operator_t<Kernel>,
                                                     typename Kernel::source_type,
                                                     typename Kernel::result_type>;
-        { kernel.self(self) } noexcept -> std::same_as<void>;
+        { kernel.prepare_self() } noexcept;
+        requires detail::PreparedOperator<detail::prepared_self_operator_t<Kernel>,
+                                          typename Kernel::source_type,
+                                          typename Kernel::result_type>;
         { kernel.zero_mode_is_uniform() } noexcept -> std::same_as<bool>;
         { kernel.zero_mode(context, coordinate, result) } noexcept -> std::same_as<void>;
     };

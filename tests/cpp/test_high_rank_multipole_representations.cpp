@@ -39,7 +39,8 @@ TEST_CASE("rank-3 packed symmetric multipoles contract without Cartesian expansi
     const Packed    packed(0.8);
     const auto      expected =
         libewald::contract(kernel_test::real_space(cartesian, displacement), expanded);
-    const auto actual = packed.contract(kernel_test::real_space(packed, displacement), source);
+    const auto actual =
+        kernel_test::contract(packed, kernel_test::real_space(packed, displacement), source);
     require_close(actual, expected);
 }
 
@@ -64,7 +65,8 @@ TEST_CASE("rank-4 tesseral multipoles support arbitrary compile-time rank", "[mu
     const Tesseral  tesseral(0.8);
     const auto      expected =
         libewald::contract(kernel_test::real_space(cartesian, displacement), expanded);
-    const auto actual = tesseral.contract(kernel_test::real_space(tesseral, displacement), source);
+    const auto actual =
+        kernel_test::contract(tesseral, kernel_test::real_space(tesseral, displacement), source);
     require_close(actual, expected);
 }
 

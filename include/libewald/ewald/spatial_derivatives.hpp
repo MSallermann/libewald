@@ -35,7 +35,6 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
-#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
 #include <type_traits>
 #include <utility>
@@ -443,8 +442,8 @@ consteval bool valid_derivative_sequence(std::index_sequence<Orders...>) noexcep
  * or constructing operators. The pack preserves the supplied order sequence.
  */
 template <class Kernel, std::size_t... Orders>
-auto self_operator_pack_type(std::index_sequence<Orders...>)
-    -> ValuePack<typename derivative_kernel_t<Kernel, Orders>::self_operator_type...>;
+auto self_map_pack_type(std::index_sequence<Orders...>)
+    -> ValuePack<detail::prepared_self_operator_t<derivative_kernel_t<Kernel, Orders>>...>;
 
 /** @brief Write one order's field values into their bundle result positions.
  * @tparam Result Destination tensor type for the complete bundle.
@@ -735,8 +734,8 @@ class SpatialDerivativeBundle
     // Compile-time list 0, 1, ..., MaxDerivativeOrder. Helpers unpack this list
     // to call kernels whose derivative order is a template argument.
     using orders = std::make_index_sequence<MaxDerivativeOrder + 1>;
-    using self_operator_pack_type =
-        decltype(spatial_derivative_detail::self_operator_pack_type<Kernel>(orders{}));
+    using self_map_pack_type =
+        decltype(spatial_derivative_detail::self_map_pack_type<Kernel>(orders{}));
 
     template <std::size_t Order>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto derivative_kernel() const noexcept
@@ -750,22 +749,17 @@ class SpatialDerivativeBundle
 
     template <std::size_t... Order>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto self_impl(std::index_sequence<Order...>) const noexcept
-        -> self_operator_pack_type
+        -> self_map_pack_type
     {
-        self_operator_pack_type result;
-        (derivative_kernel<Order>().self(
-             detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
-         ...);
-        return result;
+        return self_map_pack_type{derivative_kernel<Order>().prepare_self()...};
     }
 
     template <std::size_t Order, class OperatorPack, class Source>
-    LIBEWALD_HOST_DEVICE void contract_one(result_type&        result,
-                                           const OperatorPack& operators,
-                                           const Source&       source) const noexcept
+    LIBEWALD_HOST_DEVICE static void apply_self_one(result_type&        result,
+                                                    const OperatorPack& operators,
+                                                    const Source&       source)
     {
-        const auto value = detail::contract_with_kernel(
-            derivative_kernel<Order>(), spatial_derivative_detail::get<Order>(operators), source);
+        const auto value = spatial_derivative_detail::get<Order>(operators).apply(source);
         spatial_derivative_detail::pack_derivative<
             result_type,
             MaxDerivativeOrder,
@@ -774,12 +768,12 @@ class SpatialDerivativeBundle
     }
 
     template <std::size_t... Order, class OperatorPack, class Source>
-    LIBEWALD_HOST_DEVICE void contract_pack(result_type&        result,
-                                            const OperatorPack& operators,
-                                            const Source&       source,
-                                            std::index_sequence<Order...>) const noexcept
+    LIBEWALD_HOST_DEVICE static void apply_self_pack(result_type&        result,
+                                                     const OperatorPack& operators,
+                                                     const Source&       source,
+                                                     std::index_sequence<Order...>)
     {
-        (contract_one<Order>(result, operators, source), ...);
+        (apply_self_one<Order>(result, operators, source), ...);
     }
 
     template <std::size_t... Order>
@@ -858,8 +852,6 @@ class SpatialDerivativeBundle
     Kernel kernel_;
 
    public:
-    using self_operator_type = self_operator_pack_type;
-
     static constexpr std::size_t derivative_order = MaxDerivativeOrder;
 
     /** @brief Store a base kernel, including its numerical parameters.
@@ -990,10 +982,20 @@ class SpatialDerivativeBundle
         return result;
     }
 
-    LIBEWALD_HOST_DEVICE void self(
-        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    struct PreparedSelf
     {
-        libewald::detail::write_kernel_output(output, self_impl(orders{}));
+        self_map_pack_type maps;
+        template <class Source>
+        [[nodiscard]] LIBEWALD_HOST_DEVICE result_type apply(const Source& source) const
+        {
+            result_type result;
+            apply_self_pack(result, maps, source, orders{});
+            return result;
+        }
+    };
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_self() const noexcept
+    {
+        return PreparedSelf{self_impl(orders{})};
     }
 
     /** @brief Boundary response for every spatial derivative in the bundle.
@@ -1012,22 +1014,6 @@ class SpatialDerivativeBundle
     {
         libewald::detail::write_kernel_output(output, zero_mode_impl(context, orders{}, position));
         return;
-    }
-
-    /** @brief Apply a bundle operator to one source and pack the field values.
-     * @param op Self-operator pack. Pair and Fourier evaluations return fields directly.
-     * @param source Source tensor or compatible tensor view in the base kernel's
-     *        representation, with the same component meaning and shape.
-     * @return Field and derivatives in result_layout, without a target-moment
-     *         contraction or a sum over other sources.
-     */
-    template <detail::TensorArgument Source>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract(const self_operator_type& op,
-                                                            const Source& source) const noexcept
-    {
-        result_type result{};
-        contract_pack(result, op, source, orders{});
-        return result;
     }
 };
 

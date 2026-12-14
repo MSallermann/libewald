@@ -404,8 +404,8 @@ then the returned map's ``apply`` method. The map can be dense, separable, or
 custom. Global strain has a separate optional exact-type marker,
 ``reciprocal_strain_preparation_kernel``, paired with
 ``prepare_reciprocal_strain(k)``. An inherited marker does not enable a derived
-kernel's specialized strain contraction. The local analytical strain hooks
-continue to supply explicit operator derivatives. Spatial derivative bundles
+kernel's specialized strain contraction. The local real-space strain hook returns a contracted field; reciprocal and
+self strain hooks prepare maps with their own ``apply`` methods. Spatial derivative bundles
 apply the base Fourier map once and multiply by the derivative monomials.
 
 CPU B-spline gathers reuse a compact per-particle axis stencil and factor the

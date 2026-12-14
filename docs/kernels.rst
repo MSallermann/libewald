@@ -19,12 +19,12 @@ The base interface does not imply support for energy, forces, or a cell virial.
    * - Information supplied
      - Enables
      - Required by
-   * - Coordinate/source/result types and ``evaluate_real_space``, ``prepare_reciprocal_space``, ``self``, ``zero_mode``
+   * - Coordinate/source/result types and ``evaluate_real_space``, ``prepare_reciprocal_space``, ``prepare_self``, ``zero_mode``
      - Complete direct and PME field evaluation
      - Every complete evaluation
-   * - ``contract(operator, source)``
-     - Custom self and analytical strain operator application
-     - Optional; ordinary tensor contraction is the default
+   * - A prepared self map with ``apply(source)``
+     - Position-independent self corrections
+     - Every complete evaluation
    * - A prepared reciprocal map with ``apply(real_source, imaginary_source)``
      - Operators with imaginary Fourier factors, including odd spatial derivatives
      - Every complete evaluation
@@ -67,7 +67,6 @@ There is no automatic operator-building fallback.
        using coordinate_type = libewald::Tensor<double, 3>;
        using source_type = libewald::Tensor<double, 2>;
        using result_type = libewald::Tensor<double, 2>;
-       using self_operator_type = libewald::Tensor<double, 2, 2>;
        struct zero_mode_context_type { source_type total_source; };
 
        constexpr auto source_shape() const noexcept { return source_type::extents; }
@@ -82,7 +81,8 @@ There is no automatic operator-building fallback.
            result_type, libewald::Tensor<double, 2, 2>>;
        reciprocal_map prepare_reciprocal_space(const coordinate_type& k) const;
 
-       void self(libewald::TensorView<double, 2, 2> output) const noexcept;
+       using self_map = libewald::DenseOperator<result_type, libewald::Tensor<double, 2, 2>>;
+       self_map prepare_self() const noexcept;
        bool zero_mode_is_uniform() const noexcept;
        void zero_mode(const zero_mode_context_type& context,
                       const coordinate_type& position,
@@ -137,11 +137,19 @@ the execution backend's transfer requirements. ``EwaldKernel`` checks the
 owned source type; compile actual evaluation calls to check supported views
 and execution spaces too.
 
-``self(output)`` still writes the position-independent long-range self
-operator. Generic tensor contraction applies it unless the kernel supplies
-``contract(self_operator, source)``. ``zero_mode(context, position, output)``
-writes the already evaluated zero-mode field. These output methods return
-``void``, overwrite their destinations, and are ``noexcept``.
+``prepare_self()`` returns a position-independent map whose const ``apply(source)``
+returns ``result_type``. Preparation runs once per self-correction stage on the
+host; the executor captures the map and applies it to each particle. The map
+represents the positive long-range self contribution; the evaluator subtracts
+it. ``DenseOperator<Result, Operator>`` and ``ZeroOperator<Result>`` in
+``libewald/core/linear_operator.hpp`` are explicit storage choices. Custom maps
+can use any representation with the same application signature. They need no
+default constructor and must own their captured data. Preparation is ``noexcept``.
+
+There is no kernel-level ``contract`` customization or tensor-application fallback.
+Representation weights belong in each prepared map or direct evaluation.
+``zero_mode(context, position, output)`` writes the evaluated zero-mode field,
+returns ``void``, overwrites its destination, and is ``noexcept``.
 
 ``zero_mode_is_uniform()`` promises position independence for every valid
 context, including the zero-mode strain response when supported. A true result
@@ -188,21 +196,21 @@ fractional positions, Cartesian source components, and kernel parameters stay
 fixed. The result appends two axes to the base field. This operation needs no
 energy coupling or multipole metadata.
 
-The ``StrainKernel`` concept requires these const, ``noexcept`` methods:
+The ``StrainKernel`` concept requires these const methods:
 
 .. code-block:: cpp
 
-   void real_space_strain(r, a, b, output) const noexcept;
-   void reciprocal_space_strain(k, a, b, output) const noexcept;
-   void self_strain(a, b, output) const noexcept;
+   result_type evaluate_real_space_strain(r, source, a, b) const;
+   auto prepare_reciprocal_space_strain(k, a, b) const;
+   auto prepare_self_strain(a, b) const noexcept;
    void zero_mode_strain(context, position, a, b, output) const noexcept;
 
-Each writes one deformation component in the corresponding **base kernel**
-operator or result type. The adapter assembles the nine components and invokes
-the base kernel's ``contract`` customization, if supplied. Packed operators and
-split-complex Fourier operators are supported. Operator application is linear
-in the sources and its rule stays fixed during deformation; any additional
-cell response must be represented by the supplied derivative operators.
+Each returns one deformation component in the **base kernel** field shape.
+The reciprocal and self methods prepare maps with the same ``apply`` signatures
+as their ordinary counterparts. The adapter assembles nine field components;
+it does not build real-space operators or invoke a kernel contraction hook.
+All contributions must be linear in the sources. The maps include any
+source-representation weights and explicit cell dependence.
 
 For a kernel depending on the cell only through displacement and wavevector:
 
@@ -216,7 +224,7 @@ For a kernel depending on the cell only through displacement and wavevector:
 The reciprocal hook includes the volume derivative, with the sign shown.
 The ordinary evaluator still supplies the outer :math:`1/V`. Fourier phases
 remain fixed because both particle positions and reciprocal vectors deform.
-``self_strain`` differentiates the self operator before subtraction; do not
+``prepare_self_strain`` differentiates the self operator before subtraction; do not
 negate it or introduce an energy factor of one half.
 
 ``zero_mode_strain`` writes the derivative of the complete **field** zero
@@ -229,14 +237,14 @@ when changing the cell. For built-in charge fields, the position-carried moment
 
 Coulomb potential, Yukawa, and all ``CartesianMultipoleKernel`` specializations provide
 these hooks. A custom real-space interaction must supply its own matching
-``real_space_strain``; the adapter never substitutes a built-in gradient.
+``evaluate_real_space_strain``; the adapter never substitutes a built-in gradient.
 ``update_cell`` updates plan geometry, not parameters stored in a custom
 kernel. If those parameters explicitly depend on the cell, prepare an updated
 kernel and plan when the cell changes.
 
 See :doc:`strain` for call sites, output shapes, and energy postprocessing.
 ``examples/coupled_yukawa.hpp`` provides a non-multipole example with two source
-components, packed operators, and a custom contraction.
+components, direct pair evaluation, and dense prepared maps.
 
 Error estimates and Python
 --------------------------

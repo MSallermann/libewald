@@ -19,11 +19,6 @@ struct CoupledYukawa
     constexpr auto source_shape() const noexcept { return source_type::extents; }
     constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-    struct Operator
-    {
-        Real radial;
-    };
-    using self_operator_type = Operator;
     struct zero_mode_context_type
     {
         source_type total;
@@ -37,7 +32,7 @@ struct CoupledYukawa
     {
         libewald::Tensor<Real> unit;
         unit() = Real{1};
-        return contract(Operator{radial.evaluate_real_space(r, unit)()}, source);
+        return apply_coupling(radial.evaluate_real_space(r, unit)(), source);
     }
 
     // This two-channel Fourier map has rank two, so no rank-one factorization
@@ -63,23 +58,31 @@ struct CoupledYukawa
     {
         return PreparedReciprocal(radial.prepare_reciprocal_space(k).real(), Real{0.3} * k(0));
     }
-    void self(Operator& output) const noexcept { output = {kernel_test::self(radial)()}; }
+    auto prepare_self() const noexcept
+    {
+        libewald::DenseOperator<result_type, libewald::Tensor<Real, 2, 2>> result;
+        const auto factor         = radial.prepare_self().coefficients();
+        result.coefficients(0, 0) = Real{2} * factor;
+        result.coefficients(0, 1) = result.coefficients(1, 0) = Real{0.4} * factor;
+        result.coefficients(1, 1)                             = factor;
+        return result;
+    }
     LIBEWALD_HOST_DEVICE void zero_mode(
         const zero_mode_context_type&                  c,
         const coordinate_type&                         position,
         libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         libewald::detail::write_kernel_output(
-            output,
-            contract(Operator{kernel_test::zero_mode(radial, {Real{1}, c.volume})()}, c.total));
+            output, apply_coupling(kernel_test::zero_mode(radial, {Real{1}, c.volume})(), c.total));
     }
 
     template <class Source>
-    LIBEWALD_HOST_DEVICE result_type contract(Operator op, const Source& source) const noexcept
+    LIBEWALD_HOST_DEVICE result_type apply_coupling(Real          factor,
+                                                    const Source& source) const noexcept
     {
         result_type result;
-        result(0) = op.radial * (Real{2} * source(0) + Real{0.4} * source(1));
-        result(1) = op.radial * (Real{0.4} * source(0) + source(1));
+        result(0) = factor * (Real{2} * source(0) + Real{0.4} * source(1));
+        result(1) = factor * (Real{0.4} * source(0) + source(1));
         return result;
     }
 };

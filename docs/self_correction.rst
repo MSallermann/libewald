@@ -9,8 +9,8 @@ term that removes this interaction:
 
    y_i^{\mathrm{self}} = -T_\mathrm{lr}(0):s_i.
 
-The kernel's ``self()`` method returns the analytical operator
-``T_lr(0)``. The subtraction is performed by ``self_correction_into``.
+The kernel's ``prepare_self()`` method returns a map representing
+``T_lr(0)``, with ``apply(source)`` returning the self field. The subtraction is performed by ``self_correction_into``.
 
 .. code-block:: cpp
 
@@ -28,8 +28,8 @@ The kernel's ``self()`` method returns the analytical operator
 
 Sources may be owning ``TensorField`` objects or strided ``TensorFieldView``
 objects; output is a caller-owned view. With ``CudaExecutor``, both views must
-address device-accessible memory. ``kernel.self()`` runs once on the host; its
-operator is captured by the device task, which contracts against each source.
+address device-accessible memory. ``kernel.prepare_self()`` runs once on the host; the returned map is captured
+by the device task, which calls ``apply`` for each source.
 Evaluation overwrites the output and queues CUDA work without waiting.
 
 The complete ``PreparedPlan`` applies this correction automatically, fused with

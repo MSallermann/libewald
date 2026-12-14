@@ -28,8 +28,8 @@ auto operator_reference(const libewald::SpatialDerivativeBundle<Kernel, MaxOrder
                 else
                     return bundle.kernel().template spatial_derivative<D>();
             }();
-            const auto value = libewald::detail::contract_with_kernel(
-                derivative, kernel_test::real_space(derivative, r), source);
+            const auto value =
+                kernel_test::contract(derivative, kernel_test::real_space(derivative, r), source);
             libewald::detail::spatial_derivative::pack_derivative<
                 decltype(result),
                 MaxOrder,
@@ -109,7 +109,6 @@ struct ExponentialKernel
     using coordinate_type               = libewald::Tensor<double, 3>;
     using source_type                   = libewald::Tensor<double>;
     using result_type                   = libewald::detail::CartesianTensor<Order, double>;
-    using self_operator_type            = result_type;
     using zero_mode_context_type        = EmptyContext;
     using real_space_preparation_kernel = std::conditional_t<Shared, ExponentialKernel, void>;
     using real_space_contraction_kernel = std::conditional_t<Fused, ExponentialKernel, void>;
@@ -157,10 +156,7 @@ struct ExponentialKernel
     {
         return libewald::DenseReciprocalOperator<result_type, result_type>{};
     }
-    void self(libewald::detail::kernel_output_t<result_type> out) const noexcept
-    {
-        libewald::detail::write_kernel_output(out, result_type{});
-    }
+    auto prepare_self() const noexcept { return libewald::ZeroOperator<result_type>{}; }
     void zero_mode(const zero_mode_context_type&,
                    const coordinate_type&,
                    libewald::detail::kernel_output_t<result_type> out) const noexcept
@@ -232,8 +228,8 @@ TEST_CASE("Derived kernels explicitly implement their pair law", "[real_space][f
             return result;
         }
     };
-    static_assert(libewald::detail::DirectRealSpaceKernel<Direct, Base::source_type>);
-    static_assert(libewald::detail::DirectRealSpaceKernel<Modified, Base::source_type>);
+    static_assert(libewald::EwaldKernel<Direct>);
+    static_assert(libewald::EwaldKernel<Modified>);
     Calls    calls;
     Modified modified;
     modified.calls = &calls;

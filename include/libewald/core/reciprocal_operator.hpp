@@ -4,7 +4,7 @@
  * @brief Explicit dense Fourier-space linear maps.
  */
 #include <libewald/core/kernel.hpp>
-#include <libewald/core/tensor_contraction.hpp>
+#include <libewald/core/linear_operator.hpp>
 
 namespace libewald
 {
@@ -22,10 +22,10 @@ struct DenseReciprocalOperator
     [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<Result> apply(
         const Source& sr, const Source& si) const noexcept
     {
-        auto       rr = contract(real, sr);
-        auto       ri = contract(real, si);
-        const auto ii = contract(imaginary, si);
-        const auto ir = contract(imaginary, sr);
+        auto       rr = DenseOperator<Result, Operator>{real}.apply(sr);
+        auto       ri = DenseOperator<Result, Operator>{real}.apply(si);
+        const auto ii = DenseOperator<Result, Operator>{imaginary}.apply(si);
+        const auto ir = DenseOperator<Result, Operator>{imaginary}.apply(sr);
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             rr.data()[c] -= ii.data()[c];

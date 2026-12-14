@@ -13,7 +13,6 @@
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/execution/concepts.hpp>
 #include <libewald/execution/memory.hpp>
 #include <limits>
@@ -38,51 +37,6 @@ concept ReciprocalSpaceSummationKernel =
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
     std::default_initializable<typename Kernel::source_type>;
-
-/** @brief Apply a purely real reciprocal operator to a complex structure factor. */
-template <class Kernel, class Operator, TensorArgument Source>
-[[nodiscard]] LIBEWALD_HOST_DEVICE auto apply_reciprocal_operator(const Kernel&   kernel,
-                                                                  const Operator& tensor_operator,
-                                                                  const Source&   structure_real,
-                                                                  const Source& structure_imaginary)
-{
-    using result_type = typename Kernel::result_type;
-    return SplitComplexOperator<result_type>{
-        .real      = contract_with_kernel(kernel, tensor_operator, structure_real),
-        .imaginary = contract_with_kernel(kernel, tensor_operator, structure_imaginary),
-    };
-}
-
-/** @brief Apply a split-complex reciprocal operator to a complex structure factor. */
-template <class Kernel, SplitComplexOperatorType Operator, TensorArgument Source>
-[[nodiscard]] LIBEWALD_HOST_DEVICE auto apply_reciprocal_operator(const Kernel&   kernel,
-                                                                  const Operator& tensor_operator,
-                                                                  const Source&   structure_real,
-                                                                  const Source& structure_imaginary)
-{
-    using operator_type = std::remove_cvref_t<Operator>;
-    using result_type   = typename Kernel::result_type;
-    SplitComplexOperator<result_type> result;
-
-    if constexpr (operator_type::has_real_part)
-    {
-        result.real      = contract_with_kernel(kernel, tensor_operator.real, structure_real);
-        result.imaginary = contract_with_kernel(kernel, tensor_operator.real, structure_imaginary);
-    }
-    if constexpr (operator_type::has_imaginary_part)
-    {
-        const auto imaginary_imaginary =
-            contract_with_kernel(kernel, tensor_operator.imaginary, structure_imaginary);
-        const auto imaginary_real =
-            contract_with_kernel(kernel, tensor_operator.imaginary, structure_real);
-        for (std::size_t component = 0; component < result_type::size; ++component)
-        {
-            result.real.data()[component] -= imaginary_imaginary.data()[component];
-            result.imaginary.data()[component] += imaginary_real.data()[component];
-        }
-    }
-    return result;
-}
 
 /// @brief Cartesian dot product used to form reciprocal-space phases.
 template <std::floating_point Real, TensorArgument Position>

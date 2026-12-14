@@ -9,7 +9,6 @@
 #include <stdexcept>
 
 #include "../common/kernel_value.hpp"
-#include "../common/prepared_kernel.hpp"
 #include "../common/reciprocal_reference.hpp"
 
 namespace
@@ -34,11 +33,6 @@ struct ImaginaryDerivativeKernel
     constexpr auto source_shape() const noexcept { return source_type::extents; }
     constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-    using real_space_operator_type = libewald::Tensor<double>;
-    using reciprocal_space_operator_type =
-        libewald::SplitComplexOperator<libewald::Tensor<double>, false, true>;
-    using self_operator_type = libewald::Tensor<double>;
-
     struct zero_mode_context_type
     {
     };
@@ -47,34 +41,18 @@ struct ImaginaryDerivativeKernel
     LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
                                                          const Source&          source) const
     {
-        real_space_operator_type op;
-        real_space(r, libewald::detail::kernel_output(op));
-        return libewald::detail::contract_with_kernel(*this, op, source);
+        result_type result;
+
+        return result;
     }
     LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
     {
-        return kernel_test::prepare_operator_reference(*this, k);
-    }
-    void real_space(
-        const coordinate_type&,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, real_space_operator_type{});
+        libewald::DenseReciprocalOperator<result_type, result_type> result;
+        result.imaginary() = k(0);
+        return result;
     }
 
-    void reciprocal_space(
-        const coordinate_type&                                            wavevector,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
-    {
-        reciprocal_space_operator_type result;
-        result.imaginary() = wavevector(0);
-        libewald::detail::write_kernel_output(output, result);
-    }
-
-    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, self_operator_type{});
-    }
+    auto prepare_self() const noexcept { return libewald::ZeroOperator<result_type>{}; }
 
     void zero_mode(const zero_mode_context_type&,
                    const coordinate_type&                         position,
@@ -162,8 +140,8 @@ TEST_CASE("Split-complex reciprocal operators apply both components", "[reciproc
     structure_imaginary() = 7.0;
     const ImaginaryDerivativeKernel kernel;
 
-    const auto result = libewald::detail::apply_reciprocal_operator(
-        kernel, tensor_operator, structure_real, structure_imaginary);
+    const auto result =
+        kernel_test::apply_reference(kernel, tensor_operator, structure_real, structure_imaginary);
 
     REQUIRE(result.real() == -11.0);
     REQUIRE(result.imaginary() == 29.0);

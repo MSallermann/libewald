@@ -65,9 +65,8 @@ template <detail::ReciprocalSpaceSummationKernel Kernel,
             }
         }
 
-        const auto tensor_operator = kernel_test::reciprocal_space(kernel, wavevector);
-        const auto mode            = detail::apply_reciprocal_operator(
-            kernel, tensor_operator, structure_real, structure_imag);
+        const auto mode =
+            kernel.prepare_reciprocal_space(wavevector).apply(structure_real, structure_imag);
         for (std::size_t target = 0; target < positions.size(); ++target)
         {
             auto target_result = results[target];

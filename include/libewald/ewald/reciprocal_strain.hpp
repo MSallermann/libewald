@@ -38,15 +38,13 @@ concept PreparedReciprocalStrainKernel = requires {
 template <class Kernel, bool = PreparedReciprocalStrainKernel<Kernel>>
 struct ReciprocalStrainPreparation
 {
-    using type = typename StrainDerivativeKernel<Kernel>::reciprocal_space_operator_type;
+    using type = prepared_reciprocal_operator_t<StrainDerivativeKernel<Kernel>>;
 
     /** Build the generic nine-component reciprocal strain operator at `k`. */
     static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
                         const typename Kernel::coordinate_type& k)
     {
-        type result;
-        derivative.reciprocal_space(k, kernel_output(result));
-        return result;
+        return derivative.prepare_reciprocal_space(k);
     }
 };
 template <class Kernel>
@@ -112,10 +110,7 @@ struct ReciprocalStrainReduction
             real.data()[c]      = source.real(c * grid_points + point);
             imaginary.data()[c] = source.imaginary(c * grid_points + point);
         }
-        if constexpr (PreparedReciprocalStrainKernel<Kernel> || requires {
-                          requires std::same_as<Kernel,
-                                                typename Kernel::reciprocal_bilinear_kernel>;
-                      })
+        if constexpr (PreparedReciprocalStrainKernel<Kernel>)
         {
             Target tr{}, ti{};
             for (std::size_t c = 0; c < Target::size; ++c)
@@ -125,14 +120,7 @@ struct ReciprocalStrainReduction
                 ti.data()[c] =
                     scales[mode] * weights.data()[c] * target.imaginary(c * grid_points + point);
             }
-            const auto response = [&]
-            {
-                if constexpr (PreparedReciprocalStrainKernel<Kernel>)
-                    return operators[mode].contract(real, imaginary, tr, ti);
-                else
-                    return derivative.kernel().contract_reciprocal_strain_bilinear(
-                        operators[mode], real, imaginary, tr, ti);
-            }();
+            const auto response = operators[mode].contract(real, imaginary, tr, ti);
             for (std::size_t ab = 0; ab < 9; ++ab) value.data()[ab] += response.data()[ab];
             return;
         }
@@ -144,8 +132,7 @@ struct ReciprocalStrainReduction
                           "operator");
             // Split-complex application retains imaginary odd-rank interactions.
             // This temporary is per mode, never a strain-result mesh.
-            const auto response =
-                apply_reciprocal_operator(derivative, operators[mode], real, imaginary);
+            const auto response = operators[mode].apply(real, imaginary);
             for (std::size_t c = 0; c < Target::size; ++c)
             {
                 const auto tr = target.real(c * grid_points + point);

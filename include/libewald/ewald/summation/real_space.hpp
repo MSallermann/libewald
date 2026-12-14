@@ -13,7 +13,6 @@
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
 #include <stdexcept>
 #include <type_traits>
@@ -30,8 +29,7 @@ concept RealSpaceSummationKernel =
     std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::source_type::value_type> &&
     std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
     std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
-    TensorArgument<typename Kernel::result_type> &&
-    DirectRealSpaceKernel<Kernel, typename Kernel::source_type>;
+    TensorArgument<typename Kernel::result_type>;
 
 /// @brief Return whether a Cartesian vector is exactly the origin.
 template <std::floating_point Real>

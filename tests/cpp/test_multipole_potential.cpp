@@ -28,21 +28,23 @@ void check_potential()
     r(1)                = -.4;
     r(2)                = .6;
     const auto expected = contract(kernel_test::real_space(cartesian, r), full);
-    REQUIRE(symmetric.contract(kernel_test::real_space(symmetric, r), packed)() ==
+    REQUIRE(kernel_test::contract(symmetric, kernel_test::real_space(symmetric, r), packed)() ==
             Catch::Approx(expected()).margin(1e-12));
-    REQUIRE(tesseral.contract(kernel_test::real_space(tesseral, r), source)() ==
+    REQUIRE(kernel_test::contract(tesseral, kernel_test::real_space(tesseral, r), source)() ==
             Catch::Approx(expected()).margin(1e-12));
-    const auto       derivative = tesseral.template spatial_derivative<1>();
-    const auto       gradient = derivative.contract(kernel_test::real_space(derivative, r), source);
-    constexpr double h        = 1e-5;
+    const auto derivative = tesseral.template spatial_derivative<1>();
+    const auto gradient =
+        kernel_test::contract(derivative, kernel_test::real_space(derivative, r), source);
+    constexpr double h = 1e-5;
     for (std::size_t a = 0; a < 3; ++a)
     {
         auto plus = r, minus = r;
         plus(a) += h;
         minus(a) -= h;
-        const double fd = (tesseral.contract(kernel_test::real_space(tesseral, plus), source)() -
-                           tesseral.contract(kernel_test::real_space(tesseral, minus), source)()) /
-                          (2 * h);
+        const double fd =
+            (kernel_test::contract(tesseral, kernel_test::real_space(tesseral, plus), source)() -
+             kernel_test::contract(tesseral, kernel_test::real_space(tesseral, minus), source)()) /
+            (2 * h);
         REQUIRE(gradient(a) == Catch::Approx(fd).epsilon(2e-7).margin(2e-8));
     }
     const SpatialDerivativeBundle<SymmetricMultipoleKernel<Rank>, 2> bundle(symmetric);
@@ -50,8 +52,8 @@ void check_potential()
     const auto values = bundle.evaluate_real_space(r, packed);
     REQUIRE(values(0) == Catch::Approx(expected()).margin(1e-12));
     const auto symmetric_gradient = symmetric.template spatial_derivative<1>();
-    const auto grad =
-        symmetric_gradient.contract(kernel_test::real_space(symmetric_gradient, r), packed);
+    const auto grad               = kernel_test::contract(
+        symmetric_gradient, kernel_test::real_space(symmetric_gradient, r), packed);
     for (std::size_t a = 0; a < 3; ++a)
         REQUIRE(values(1 + a) == Catch::Approx(grad(a)).margin(1e-12));
 }

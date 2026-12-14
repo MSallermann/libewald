@@ -10,7 +10,6 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
-#include <libewald/detail/kernel_contraction.hpp>
 #include <libewald/execution/memory.hpp>
 #include <stdexcept>
 
@@ -19,42 +18,25 @@ namespace libewald
 
 namespace detail
 {
-/// @brief Kernel whose self operator can be applied by tensor contraction.
+/// @brief Kernel supplying a prepared self map.
 template <class Kernel>
-concept SelfCorrectionKernel =
-    EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type> &&
-    KernelOperatorContractible<Kernel,
-                               typename Kernel::self_operator_type,
-                               typename Kernel::source_type>;
+concept SelfCorrectionKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type>;
 
 // Uniform operators are evaluated once on the host. CUDA captures their values;
 // synchronous host execution can borrow them. Particle tensors stay in place.
-template <class Kernel,
-          class Sources,
-          class Results,
-          class Executor,
-          bool Add,
-          class Layout = NoPreparedContractionLayout>
+template <class Kernel, class Sources, class Results, class Executor, bool Add>
 struct SelfAndZeroCorrection
 {
     using Memory = ExecutionMemory<Executor>;
-    typename Memory::template Capture<Kernel>                              kernel;
-    typename Memory::template Capture<typename Kernel::self_operator_type> self_operator;
-    typename Memory::template Capture<typename Kernel::result_type>        zero_value;
-    Sources                                                                sources;
-    Results                                                                results;
-    Layout                                                                 layout;
+    typename Memory::template Capture<prepared_self_operator_t<Kernel>> self_operator;
+    typename Memory::template Capture<typename Kernel::result_type>     zero_value;
+    Sources                                                             sources;
+    Results                                                             results;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
-        using Result          = typename Kernel::result_type;
-        const auto self_value = [&]
-        {
-            if constexpr (std::same_as<Layout, NoPreparedContractionLayout>)
-                return contract_with_kernel(kernel, self_operator, sources[particle]);
-            else
-                return contract_with_kernel(kernel, self_operator, sources[particle], layout);
-        }();
+        using Result            = typename Kernel::result_type;
+        const auto self_value   = self_operator.apply(sources[particle]);
         auto       result       = results[particle];
         const auto offsets      = logical_offsets<0, Result::rank>(result);
         const auto zero_offsets = logical_offsets<0, Result::rank>(zero_value);
@@ -81,14 +63,14 @@ struct SelfAndZeroCorrection
  * @param executor Loop executor used for the particle-wise correction.
  *
  * The reciprocal-space sum includes the interaction of every source with its
- * own smooth long-range field. If ``kernel.self(output)`` represents that long-range
+ * own smooth long-range field. If ``kernel.prepare_self()`` represents that long-range
  * operator at zero displacement, the correction to add to the Ewald result is
  *
  * @f[
  *   y_i^{\mathrm{self}} = -T_\mathrm{lr}(0) : s_i.
  * @f]
  *
- * The minus sign is part of this function rather than ``kernel.self(output)``. This
+ * The minus sign is part of this function rather than ``kernel.prepare_self()``. This
  * keeps the kernel method equal to the analytical zero-displacement operator.
  * Evaluation overwrites results. The self operator is evaluated once on the
  * host; CUDA copies it into the queued task. Keep source/output storage alive
@@ -113,34 +95,16 @@ void self_correction_into(const Kernel&                                         
         return;
     }
 
-    typename Kernel::self_operator_type self_operator;
-    kernel.self(detail::kernel_output(self_operator));
+    const auto        self_operator = kernel.prepare_self();
     const result_type zero{};
     const auto        source_view = detail::borrow_field(sources);
-    if constexpr (detail::TensorArgument<typename Kernel::self_operator_type>)
-    {
-        using Layout =
-            TensorContractionLayout<typename Kernel::self_operator_type, decltype(source_view[0])>;
-        const auto layout = make_contraction_layout(self_operator, source_view[0]);
-        executor.for_each(sources.size(),
-                          detail::SelfAndZeroCorrection<Kernel,
-                                                        decltype(source_view),
-                                                        decltype(results),
-                                                        Executor,
-                                                        false,
-                                                        Layout>{
-                              kernel, self_operator, zero, source_view, results, layout});
-    }
-    else
-    {
-        executor.for_each(sources.size(),
-                          detail::SelfAndZeroCorrection<Kernel,
-                                                        decltype(source_view),
-                                                        decltype(results),
-                                                        Executor,
-                                                        false>{
-                              kernel, self_operator, zero, source_view, results, {}});
-    }
+    executor.for_each(
+        sources.size(),
+        detail::SelfAndZeroCorrection<Kernel,
+                                      decltype(source_view),
+                                      decltype(results),
+                                      Executor,
+                                      false>{self_operator, zero, source_view, results});
 }
 
 }  // namespace libewald

@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/tensor.hpp>
 #include <limits>
@@ -59,12 +60,6 @@ class YukawaChargeKernel
     using source_type = Tensor<Real>;
     /// Scalar screened electrostatic potential.
     using result_type = Tensor<Real>;
-    /// Scalar short-range interaction operator.
-    using real_space_operator_type = Tensor<Real>;
-    /// Scalar reciprocal-space interaction operator.
-    using reciprocal_space_operator_type = Tensor<Real>;
-    /// Scalar self-interaction operator.
-    using self_operator_type = Tensor<Real>;
 
     /** @brief Global information needed for the finite reciprocal zero mode. */
     struct zero_mode_context_type
@@ -117,19 +112,25 @@ class YukawaChargeKernel
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
-        const coordinate_type& k) const noexcept
+        const coordinate_type& wavevector) const noexcept
     {
-        DenseReciprocalOperator<result_type, reciprocal_space_operator_type> result{};
-        reciprocal_space(k, result.real.view());
+        const Real wavevector_squared = squared_norm(wavevector);
+        assert(wavevector_squared > Real{0});
+
+        DenseReciprocalOperator<result_type, result_type> result;
+        const Real denominator = wavevector_squared + kappa_ * kappa_;
+        result.real()          = Real{4} * std::numbers::pi_v<Real> *
+                                 std::exp(-denominator / (Real{4} * alpha_ * alpha_)) / denominator;
         return result;
     }
 
     /** @brief Short-range field operator derivative r_b dK/dr_a. */
-    LIBEWALD_HOST_DEVICE void real_space_strain(
-        const coordinate_type&                                      displacement,
-        std::size_t                                                 row,
-        std::size_t                                                 column,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    template <class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space_strain(const coordinate_type& displacement,
+                               const Source&          source,
+                               std::size_t            row,
+                               std::size_t            column) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real radius_squared = squared_norm(displacement);
@@ -144,38 +145,16 @@ class YukawaChargeKernel
             kappa_ * (first - second) / (Real{2} * radius_squared) +
             Real{2} * alpha_ * std::numbers::inv_sqrtpi_v<Real> * gaussian / radius_squared;
 
-        real_space_operator_type result;
+        result_type result;
         result() = -radial_force * displacement(row) * displacement(column);
-        libewald::detail::write_kernel_output(output, result);
-    }
-
-    /**
-     * @brief Evaluate the Fourier-transformed long-range Yukawa operator.
-     * @param wavevector Nonzero reciprocal-space vector.
-     * @param output Destination for scalar reciprocal operator without the cell-volume factor.
-     * @pre The wavevector norm is nonzero; use ``zero_mode`` for ``k = 0``.
-     */
-    LIBEWALD_HOST_DEVICE void reciprocal_space(
-        const coordinate_type&                                            wavevector,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
-    {
-        const Real wavevector_squared = squared_norm(wavevector);
-        assert(wavevector_squared > Real{0});
-
-        reciprocal_space_operator_type result;
-        const Real                     denominator = wavevector_squared + kappa_ * kappa_;
-        result() = Real{4} * std::numbers::pi_v<Real> *
-                   std::exp(-denominator / (Real{4} * alpha_ * alpha_)) / denominator;
-        libewald::detail::write_kernel_output(output, result);
+        result() *= source();
+        return result;
     }
 
     /** @brief Reciprocal field derivative -delta_ab K - k_a dK/dk_b; outer 1/V is supplied by the
      * plan. */
-    LIBEWALD_HOST_DEVICE void reciprocal_space_strain(
-        const coordinate_type&                                            wavevector,
-        std::size_t                                                       row,
-        std::size_t                                                       column,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space_strain(
+        const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
         const Real wavevector_squared = squared_norm(wavevector);
@@ -187,15 +166,16 @@ class YukawaChargeKernel
         const Real radial_log_derivative =
             -Real{1} / (Real{2} * alpha_ * alpha_) - Real{2} / denominator;
 
-        reciprocal_space_operator_type result;
-        result() = -(row == column ? operator_value : Real{0}) -
-                   operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
-        libewald::detail::write_kernel_output(output, result);
+        DenseReciprocalOperator<result_type, result_type> result;
+        result.real() =
+            -(row == column ? operator_value : Real{0}) -
+            operator_value * radial_log_derivative * wavevector(row) * wavevector(column);
+        return result;
     }
 
     /**
      * @brief Evaluate the smooth long-range kernel at zero displacement.
-     * @param output Destination for value subtracted to remove each charge's self interaction.
+     * @return Prepared map for the long-range self contribution.
      *
      * The returned value is
      *
@@ -205,19 +185,17 @@ class YukawaChargeKernel
      *   - \kappa\operatorname{erfc}\!\left(\frac{\kappa}{2\alpha}\right).
      * @f]
      */
-    LIBEWALD_HOST_DEVICE void self(
-        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_self() const noexcept
     {
-        const Real         shift = kappa_ / (Real{2} * alpha_);
-        self_operator_type result;
+        const Real  shift = kappa_ / (Real{2} * alpha_);
+        result_type result;
 
         if (shift < Real{12})
         {
             result() =
                 Real{2} * alpha_ * std::numbers::inv_sqrtpi_v<Real> * std::exp(-shift * shift) -
                 kappa_ * std::erfc(shift);
-            libewald::detail::write_kernel_output(output, result);
-            return;
+            return DenseOperator<result_type, result_type>{result};
         }
 
         // This asymptotic form avoids cancellation between the two terms when
@@ -231,17 +209,15 @@ class YukawaChargeKernel
                 inverse_shift_squared;
         result() = alpha_ * std::numbers::inv_sqrtpi_v<Real> * std::exp(-shift * shift) *
                    inverse_shift_squared * series;
-        libewald::detail::write_kernel_output(output, result);
+        return DenseOperator<result_type, result_type>{result};
     }
 
     /// @brief Self operator is independent of the cell at fixed alpha.
-    LIBEWALD_HOST_DEVICE void self_strain(
-        std::size_t                                           row,
-        std::size_t                                           column,
-        libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_self_strain(std::size_t row,
+                                                                std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        libewald::detail::write_kernel_output(output, self_operator_type{});
+        return ZeroOperator<result_type>{};
     }
 
     /**

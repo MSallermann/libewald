@@ -356,28 +356,17 @@ struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order + 1>
         for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
         return value;
     }
-    void real_space(const typename Base::coordinate_type& r,
-                    libewald::detail::kernel_output_t<typename Base::real_space_operator_type>
-                        output) const noexcept
+
+    template <class Source>
+    auto evaluate_real_space_strain(const typename Base::coordinate_type& r,
+                                    const Source&                         source,
+                                    std::size_t                           a,
+                                    std::size_t                           b) const noexcept
     {
-        typename Base::real_space_operator_type value;
-        Base::real_space(r, detail::kernel_output(value));
-        const auto correction = kernel_test::real_space(Base(0.9), r);
+        auto       value      = Base::evaluate_real_space_strain(r, source, a, b);
+        const auto correction = Base(0.9).evaluate_real_space_strain(r, source, a, b);
         for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
-        detail::write_kernel_output(output, value);
-    }
-    void real_space_strain(
-        const typename Base::coordinate_type&                                      r,
-        std::size_t                                                                a,
-        std::size_t                                                                b,
-        libewald::detail::kernel_output_t<typename Base::real_space_operator_type> output)
-        const noexcept
-    {
-        typename Base::real_space_operator_type value;
-        Base::real_space_strain(r, a, b, detail::kernel_output(value));
-        const auto correction = kernel_test::real_space_strain(Base(0.9), r, a, b);
-        for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
-        detail::write_kernel_output(output, value);
+        return value;
     }
 };
 
@@ -722,8 +711,7 @@ auto reciprocal_operator_reference(const Kernel&                           kerne
                                    const typename Kernel::source_type&     sr,
                                    const typename Kernel::source_type&     si)
 {
-    return detail::apply_reciprocal_operator(
-        kernel, kernel_test::reciprocal_space(kernel, k), sr, si);
+    return kernel_test::apply_reference(kernel, kernel_test::reciprocal_space(kernel, k), sr, si);
 }
 template <class Kernel, std::size_t MaxOrder>
 auto reciprocal_operator_reference(const SpatialDerivativeBundle<Kernel, MaxOrder>& bundle,
@@ -796,9 +784,8 @@ void check_separable_reciprocal(const Kernel& kernel)
         if constexpr (StrainKernel<Kernel>)
         {
             const StrainDerivativeKernel derivative(kernel);
-            const auto                   response = detail::apply_reciprocal_operator(
-                derivative, kernel_test::reciprocal_space(derivative, k), sr, si);
-            const auto strain = kernel.prepare_reciprocal_strain(k).contract(sr, si, tr, ti);
+            const auto response = derivative.prepare_reciprocal_space(k).apply(sr, si);
+            const auto strain   = kernel.prepare_reciprocal_strain(k).contract(sr, si, tr, ti);
             for (std::size_t ab = 0; ab < 9; ++ab)
             {
                 double expected{};
