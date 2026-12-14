@@ -470,6 +470,7 @@ if(BUILD_TESTING)
         tests/cpp/test_execution.cpp
         tests/cpp/test_field_convergence.cpp
         tests/cpp/test_fft.cpp
+        tests/cpp/test_fused_real_space.cpp
         tests/cpp/test_kernel.cpp
         tests/cpp/test_kernel_contraction.cpp
         tests/cpp/test_lattice_vectors.cpp

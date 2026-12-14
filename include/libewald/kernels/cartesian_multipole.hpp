@@ -10,7 +10,9 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
+#include <libewald/core/tensor_contraction.hpp>
 #include <libewald/detail/multipole_helpers.hpp>
 #include <limits>
 #include <numbers>
@@ -193,6 +195,66 @@ template <std::size_t Rank, std::size_t MaximumRank, std::floating_point Real>
               scale * evaluate_cartesian_radial_polynomial<Rank, Component>(prepared)),
          ...);
     }(std::make_index_sequence<CartesianTensor<Rank, Real>::size>{});
+    return result;
+}
+
+// Only unique Cartesian derivatives are needed when an operator is immediately
+// contracted. Sources below contain sums over all permutations, not averages.
+template <std::size_t Rank>
+LIBEWALD_HOST_DEVICE constexpr auto symmetric_counts(std::size_t component) noexcept
+{
+    std::size_t remainder = 0;
+    while ((remainder + 1) * (remainder + 2) / 2 <= component) ++remainder;
+    const auto z = component - remainder * (remainder + 1) / 2;
+    return std::array<std::size_t, 3>{Rank - remainder, remainder - z, z};
+}
+
+template <std::size_t Rank, std::size_t Component>
+LIBEWALD_HOST_DEVICE constexpr std::size_t canonical_cartesian_component() noexcept
+{
+    constexpr auto counts = symmetric_counts<Rank>(Component);
+    std::size_t    linear = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        for (std::size_t i = 0; i < counts[axis]; ++i) linear = linear * 3 + axis;
+    return linear;
+}
+
+/// Contract a unique derivative table directly; never form a field/source matrix.
+template <std::size_t FieldRank, std::size_t SourceRank, std::size_t MaximumRank, class Real>
+LIBEWALD_HOST_DEVICE auto contract_short_range_unique(
+    const ShortRangePreparation<MaximumRank, Real>&                                prepared,
+    const std::array<Real, SymmetricCartesianLayout<SourceRank>::component_count>& source,
+    Real                                                                           sign) noexcept
+{
+    constexpr auto field_count  = SymmetricCartesianLayout<FieldRank>::component_count;
+    constexpr auto source_count = SymmetricCartesianLayout<SourceRank>::component_count;
+    constexpr auto total_count  = SymmetricCartesianLayout<FieldRank + SourceRank>::component_count;
+    const auto     derivatives  = [&]<std::size_t... I>(std::index_sequence<I...>)
+    {
+        return std::array<Real, total_count>{evaluate_cartesian_radial_polynomial<
+            FieldRank + SourceRank,
+            canonical_cartesian_component<FieldRank + SourceRank, I>()>(prepared)...};
+    }(std::make_index_sequence<total_count>{});
+    constexpr auto indices = []
+    {
+        constexpr auto field_count  = SymmetricCartesianLayout<FieldRank>::component_count;
+        constexpr auto source_count = SymmetricCartesianLayout<SourceRank>::component_count;
+        std::array<std::size_t, field_count * source_count> result{};
+        for (std::size_t f = 0; f < field_count; ++f)
+            for (std::size_t s = 0; s < source_count; ++s)
+            {
+                const auto a = symmetric_counts<FieldRank>(f);
+                const auto b = symmetric_counts<SourceRank>(s);
+                result[f * source_count + s] =
+                    SymmetricCartesianLayout<FieldRank + SourceRank>::component_for(
+                        a[0] + b[0], a[1] + b[1], a[2] + b[2]);
+            }
+        return result;
+    }();
+    std::array<Real, field_count> result{};
+    for (std::size_t f = 0; f < field_count; ++f)
+        for (std::size_t s = 0; s < source_count; ++s)
+            result[f] += (sign * derivatives[indices[f * source_count + s]]) * source[s];
     return result;
 }
 
@@ -398,6 +460,36 @@ class CartesianMultipoleKernel
 
     /** @brief Opt into shared Cartesian real-space preparation for derivative bundles. */
     using real_space_preparation_kernel = CartesianMultipoleKernel;
+
+    /// Exact-type opt-in: derived kernels must explicitly preserve this pair law.
+    using real_space_contraction_kernel = CartesianMultipoleKernel;
+
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(
+        const Source& source) const noexcept
+    {
+        std::array<Real, SymmetricCartesianLayout<MultipoleOrder>::component_count> packed{};
+        const auto offsets = detail::logical_offsets<0, Source::rank>(source);
+        // Sum permutations rather than selecting representatives: nonsymmetric
+        // Cartesian source tensors are valid and must retain their contraction.
+        for (std::size_t i = 0; i < source_type::size; ++i)
+            packed[SymmetricCartesianLayout<MultipoleOrder>::from_cartesian(i)] +=
+                source.data()[offsets[i]];
+        return packed;
+    }
+
+    template <std::size_t MaximumRank, class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    contract_real_space_prepared(const detail::ShortRangePreparation<MaximumRank, Real>& prepared,
+                                 const Source& source) const noexcept
+    {
+        const auto packed = detail::contract_short_range_unique<DerivativeOrder, MultipoleOrder>(
+            prepared, source, prefactor_);
+        result_type result;
+        for (std::size_t i = 0; i < result_type::size; ++i)
+            result.data()[i] = packed[SymmetricCartesianLayout<DerivativeOrder>::from_cartesian(i)];
+        return result;
+    }
 
     /**
      * @brief Prepare radial data shared by all requested Cartesian derivative orders.

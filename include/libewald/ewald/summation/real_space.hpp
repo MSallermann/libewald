@@ -21,7 +21,6 @@
 
 namespace libewald
 {
-
 namespace detail
 {
 /// @brief Kernel whose real-space operator can be applied by tensor contraction.
@@ -43,18 +42,6 @@ LIBEWALD_HOST_DEVICE inline bool is_zero_vector(const Tensor<Real, 3>& vector) n
     return vector(0) == Real{0} && vector(1) == Real{0} && vector(2) == Real{0};
 }
 
-template <class Kernel, class Operator, class Source, class Layout>
-LIBEWALD_HOST_DEVICE auto contract_real_space_value(const Kernel&   kernel,
-                                                    const Operator& tensor_operator,
-                                                    const Source&   source,
-                                                    const Layout&   layout) ->
-    typename Kernel::result_type
-{
-    if constexpr (std::same_as<Layout, NoPreparedContractionLayout>)
-        return contract_with_kernel(kernel, tensor_operator, source);
-    else
-        return contract_with_kernel(kernel, tensor_operator, source, layout);
-}
 /// @brief Default observer, optimized away when pair observables are not requested.
 struct IgnoreRealSpacePairs
 {
@@ -95,9 +82,7 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     const auto offsets   = logical_offsets<0, result_type::rank>(result);
     const auto add_image = [&](std::size_t source, const auto& image)
     {
-        typename Kernel::real_space_operator_type op;
-        kernel.real_space(image, kernel_output(op));
-        const auto value = contract_real_space_value(kernel, op, sources[source], layout);
+        const auto value = evaluate_real_space_with_kernel(kernel, image, sources[source], layout);
         observe_pair(target, source, image, value);
         for (std::size_t component = 0; component < result_type::size; ++component)
             result.data()[offsets[component]] += value.data()[component];

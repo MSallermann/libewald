@@ -1082,6 +1082,76 @@ class SpatialDerivativeBundle
         libewald::detail::write_kernel_output(output, real_space_impl(displacement, orders{}));
     }
 
+    /// Exact-type opt-in for the summation's direct pair-evaluation path.
+    using real_space_evaluation_kernel = SpatialDerivativeBundle;
+
+    /** @brief Evaluate and contract a pair without keeping an operator pack alive.
+     * Built-in multipoles additionally avoid individual operators and reuse a
+     * weighted source across orders. Other kernels retain their own real-space
+     * law and contraction, with only one derivative operator alive at a time.
+     */
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space(const coordinate_type& displacement, const Source& source) const
+    {
+        result_type result{};
+        const auto  pack = [&]<std::size_t Order>(const auto& value)
+        {
+            spatial_derivative_detail::pack_derivative<
+                result_type,
+                MaxDerivativeOrder,
+                Order,
+                spatial_derivative_detail::symmetric_rank<Kernel>>(result, value);
+        };
+        if constexpr (requires {
+                          requires std::same_as<Kernel,
+                                                typename Kernel::real_space_preparation_kernel>;
+                      })
+        {
+            const auto prepared =
+                kernel_.template prepare_real_space<MaxDerivativeOrder>(displacement);
+            if constexpr (requires {
+                              requires std::same_as<Kernel,
+                                                    typename Kernel::real_space_contraction_kernel>;
+                          })
+            {
+                const auto prepared_source = kernel_.prepare_real_space_source(source);
+                [&]<std::size_t... Order>(std::index_sequence<Order...>)
+                {
+                    (pack.template operator()<Order>(
+                         derivative_kernel<Order>().contract_real_space_prepared(prepared,
+                                                                                 prepared_source)),
+                     ...);
+                }(orders{});
+            }
+            else
+            {
+                const auto one = [&]<std::size_t Order>()
+                {
+                    const auto derivative = derivative_kernel<Order>();
+                    typename decltype(derivative)::real_space_operator_type op;
+                    derivative.real_space_prepared(prepared, detail::kernel_output(op));
+                    pack.template operator()<Order>(
+                        detail::contract_with_kernel(derivative, op, source));
+                };
+                [&]<std::size_t... Order>(std::index_sequence<Order...>)
+                { (one.template operator()<Order>(), ...); }(orders{});
+            }
+        }
+        else
+        {
+            const auto one = [&]<std::size_t Order>()
+            {
+                const auto    derivative = derivative_kernel<Order>();
+                pack.template operator()<Order>(
+                    detail::evaluate_real_space_with_kernel(derivative, displacement, source));
+            };
+            [&]<std::size_t... Order>(std::index_sequence<Order...>)
+            { (one.template operator()<Order>(), ...); }(orders{});
+        }
+        return result;
+    }
+
     /// @brief Preserve explicit opt-in of the base kernel for prepared Fourier factors.
     using reciprocal_preparation_kernel =
         std::conditional_t<detail::PreparedReciprocalKernel<Kernel>, SpatialDerivativeBundle, void>;

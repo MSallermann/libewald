@@ -15,6 +15,8 @@
     "pme_scaling.csv": "12c7206392b5c04c48dd707ee53b78cab443ef255eeab5222fb23f23569802ea",
     "pme_scaling.csv.accuracy.csv": "ed8e9190361dbceeac7c512d5440861fed3bd1f2d2f5ae1d87d0ee991a0f30b2",
     "pme_scaling.log": "9d7721ca8a4216f8ea1491deeb7e4d7d876244beea9ec72665e80870d57206e7",
-    "pme_speedup.png": "5eace53bf3e666c298994998e1b3449a89d27c6d5caba684d5f88336b5640a88"
-  }
+    "pme_speedup.png": "5eace53bf3e666c298994998e1b3449a89d27c6d5caba684d5f88336b5640a88",
+    "cuda_bundle_resources.csv": "d644c010257e84b531c72c539957c6dac96700ed4a110d59481002b13e66edf7"
+  },
+  "cuda_resources": "cuobjdump --dump-resource-usage; sm_75 RealSpaceTarget, ExternalNeighborList, add=true, float32 bundle orders 0\u20132; static per-thread registers and stack bytes"
 }

@@ -146,6 +146,40 @@ class TesseralMultipoleKernel
      */
     using real_space_preparation_kernel = TesseralMultipoleKernel;
 
+    /// Exact-type opt-in for contraction without an intermediate operator.
+    using real_space_contraction_kernel = TesseralMultipoleKernel;
+
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(
+        const Source& source) const noexcept
+    {
+        std::array<Real, SymmetricCartesianLayout<MultipoleOrder>::component_count> packed{};
+        const auto     offsets = detail::logical_offsets<0, Source::rank>(source);
+        constexpr auto weights =
+            multipole::detail::packed_source_multiplicities<MultipoleOrder, Real>();
+        constexpr auto basis =
+            multipole::detail::tesseral_basis_coefficients<MultipoleOrder, Real>();
+        for (std::size_t i = 0; i < packed.size(); ++i)
+        {
+            for (std::size_t j = 0; j < source_type::size; ++j)
+                packed[i] += basis[i * source_type::size + j] * source.data()[offsets[j]];
+            packed[i] *= weights[i];
+        }
+        return packed;
+    }
+
+    template <std::size_t MaximumRank, class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    contract_real_space_prepared(const detail::ShortRangePreparation<MaximumRank, Real>& prepared,
+                                 const Source& source) const noexcept
+    {
+        const auto packed = detail::contract_short_range_unique<field_rank, MultipoleOrder>(
+            prepared, source, prefactor_);
+        result_type result;
+        for (std::size_t i = 0; i < result_type::size; ++i) result.data()[i] = packed[i];
+        return result;
+    }
+
     /** @brief Prepare radial derivatives and coordinate powers for all bundle orders. */
     template <std::size_t AdditionalOrder>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space(

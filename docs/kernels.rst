@@ -507,3 +507,59 @@ The absolute convergence also gives a direct validation route: sum
 and compare the converged value with the complete Ewald result. The C++ test
 suite performs this comparison with a non-neutral cell, which makes omission
 of the finite zero mode readily visible.
+
+Optional fused real-space evaluation
+-----------------------------------
+
+A kernel can avoid materializing its real-space operator without changing the
+ordinary Ewald operator interface. Declare an exact-type opt-in and supply a
+pair evaluator::
+
+   using real_space_evaluation_kernel = MyKernel;
+
+   template<class Source>
+   LIBEWALD_HOST_DEVICE result_type evaluate_real_space(
+       const coordinate_type& displacement, const Source& source) const noexcept;
+
+The result must equal ``contract(real_space(displacement), source)``, including
+all signs and source conventions. The source can be a strided tensor view.
+Real-space summation uses this hook on CPU and CUDA, including pair observers;
+self and reciprocal-space evaluation are unchanged. Without the opt-in it
+constructs the operator and uses the existing contraction customization and
+prepared layout. A derived kernel must opt in again explicitly, so an inherited
+hook cannot silently bypass a modified pair law.
+
+``SpatialDerivativeBundle`` provides this pair evaluator generically. It
+computes and contracts each derivative order in sequence, then packs the
+results. It does not keep a tuple of all derivative operators alive. There are
+two further, independent levels of sharing available to derivative providers:
+
+* Existing shared preparation: declare
+  ``using real_space_preparation_kernel = MyKernel`` and implement
+  ``prepare_real_space<MaxAdditionalOrder>(displacement)``. Each derivative
+  kernel implements ``real_space_prepared(preparation, output)``. The
+  preparation's type and contents are kernel-defined; they need not be radial
+  functions or multipole data.
+* Direct prepared contraction: additionally declare
+  ``using real_space_contraction_kernel = MyKernel`` and implement
+  ``prepare_real_space_source(source)``. Each derivative kernel implements
+  ``contract_real_space_prepared(preparation, prepared_source)`` returning its
+  ``result_type``. The bundle prepares geometry and source once per pair and
+  contracts each order directly, without constructing its operator. The
+  source preparation may simply return the source unchanged. Its result must
+  remain valid for the duration of this pair evaluation.
+
+All these hooks must be callable in the executor's execution space. They must
+not throw on CUDA; on CPU, exceptions from custom contractions propagate to
+the caller. A provider opting into prepared contraction promises compatible prepared
+geometry and source types across all requested derivative orders. The exact-type
+markers protect inherited implementations; opting in is a semantic promise,
+not an automatic inference from the presence of similarly named members.
+Kernels need not implement any of these optimizations to remain supported.
+
+The built-in multipoles use prepared contraction to evaluate only unique
+Cartesian derivative coefficients and contract them directly with weighted
+source components. Cartesian sources are summed over permutations, preserving
+nonsymmetric inputs as well. Tesseral source conversion is shared across
+orders. These representation-specific choices live in the multipole kernels;
+the bundle and summation dispatch do not inspect kernel families or ranks.

@@ -246,3 +246,29 @@ a CUDA-specific problem. Large absolute errors alone would overstate the
 problem for these high-magnitude derivatives. This does not establish safety
 for near-cancelling fields, close contacts, other units, or different Ewald
 parameters. Raw diagnostic data are in `results/pme_accuracy.csv.accuracy.csv`.
+
+### Preserved baseline and optimization comparisons
+
+The original pre-fusion measurements are versioned in
+`baselines/2026-12-14-before-fusion/`, including the CSVs, plots, logs, hardware,
+commands, and SHA-256 checksums in `manifest.json`. Commit `7080f87` preserves
+that benchmark implementation before the library optimization.
+
+To compare a later run, use the same source counts, ranks, backends, thread
+count, warmups, and repeats, then run:
+
+```sh
+python benchmark/compare_pme_scaling.py \
+  benchmark/baselines/2026-12-14-before-fusion/pme_scaling.csv \
+  benchmark/results/pme_scaling_after.csv \
+  --output-dir benchmark/results/fusion_comparison
+```
+
+The script rejects mismatched cases or numerical/timing settings. It writes
+`comparison.csv` and `pme_fusion_comparison.png`. Ratios above one mean the
+new evaluation is faster. Solid lines show bundles; dashed lines show the
+independent evaluations, which serve as controls because this optimization
+changes only the bundle's real-space pair path. Differences in those controls
+help identify run-to-run variability. The complete operator interface remains
+available as a fallback and numerical reference; optimized kernels opt into
+fused evaluation through the mechanism described in `docs/kernels.rst`.
