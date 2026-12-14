@@ -19,15 +19,15 @@ The base interface does not imply support for energy, forces, or a cell virial.
    * - Information supplied
      - Enables
      - Required by
-   * - Coordinate/source/result/operator types and ``real_space``, ``reciprocal_space``, ``self``, ``zero_mode``
+   * - Coordinate/source/result types and ``evaluate_real_space``, ``prepare_reciprocal_space``, ``self``, ``zero_mode``
      - Complete direct and PME field evaluation
      - Every complete evaluation
    * - ``contract(operator, source)``
-     - Custom packed/sparse operators or specialized operator application
+     - Custom self and analytical strain operator application
      - Optional; ordinary tensor contraction is the default
-   * - ``SplitComplexOperator`` as the reciprocal operator type
+   * - A prepared reciprocal map with ``apply(real_source, imaginary_source)``
      - Operators with imaginary Fourier factors, including odd spatial derivatives
-     - Kernels whose reciprocal operator is not real
+     - Every complete evaluation
    * - A second kernel returning spatial field derivatives
      - Derivative fields and subsequent translational-force contraction
      - Force calculations that need those derivatives
@@ -57,114 +57,106 @@ source views as well as checking the concept.
 Base interface
 --------------
 
-A kernel declares the coordinate, source, result, and operator types used by the
-summation. It then provides four const evaluations:
+A kernel supplies a directly evaluated pair field and a prepared Fourier-space
+linear map. Real-space and reciprocal operator tensor types are **not** required.
+There is no automatic operator-building fallback.
 
 .. code-block:: cpp
 
-   struct ScalarKernel {
+   struct MyKernel {
        using coordinate_type = libewald::Tensor<double, 3>;
-       using source_type = libewald::Tensor<double>;
-       using result_type = libewald::Tensor<double>;
-       using real_space_operator_type = libewald::Tensor<double>;
-       using reciprocal_space_operator_type =
-           libewald::SplitComplexOperator<libewald::Tensor<double>>;
-       using self_operator_type = libewald::Tensor<double>;
-
-       struct zero_mode_context_type {
-           source_type total_source;
-       };
+       using source_type = libewald::Tensor<double, 2>;
+       using result_type = libewald::Tensor<double, 2>;
+       using self_operator_type = libewald::Tensor<double, 2, 2>;
+       struct zero_mode_context_type { source_type total_source; };
 
        constexpr auto source_shape() const noexcept { return source_type::extents; }
        constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-       void real_space(const coordinate_type& displacement,
-                       libewald::TensorView<double> output) const noexcept;
-       void reciprocal_space(const coordinate_type& wavevector,
-           libewald::SplitComplexOperator<libewald::TensorView<double>> output) const noexcept;
-       void self(libewald::TensorView<double> output) const noexcept;
+       template<class Source>
+       result_type evaluate_real_space(const coordinate_type& r,
+                                       const Source& source) const;
+
+       // A dense map is one explicit choice, not a required representation.
+       using reciprocal_map = libewald::DenseReciprocalOperator<
+           result_type, libewald::Tensor<double, 2, 2>>;
+       reciprocal_map prepare_reciprocal_space(const coordinate_type& k) const;
+
+       void self(libewald::TensorView<double, 2, 2> output) const noexcept;
        bool zero_mode_is_uniform() const noexcept;
        void zero_mode(const zero_mode_context_type& context,
                       const coordinate_type& position,
-                      libewald::TensorView<double> output) const noexcept;
+                      libewald::TensorView<double, 2> output) const noexcept;
    };
 
-   static_assert(libewald::EwaldKernel<ScalarKernel>);
+   static_assert(libewald::EwaldKernel<MyKernel>);
 
-``real_space`` evaluates the short-range real-space operator.
-``reciprocal_space`` evaluates the Fourier-transformed long-range operator.
-``self`` writes the zero-displacement long-range operator used to remove each
-source's self interaction. ``zero_mode`` evaluates the reciprocal
-:math:`\mathbf k=0` contribution from a kernel-defined context containing the
-required global data and the target position.
+``evaluate_real_space(r, source)`` returns the short-range pair contribution,
+including source contraction. The source may be a strided tensor view. Its
+result must be linear in the source. A kernel can calculate this field directly
+or explicitly construct an intermediate internally; the executor does not
+select between implementations.
 
-Every kernel implements ``zero_mode_is_uniform()``. Returning true guarantees
-that its zero-mode result and, when supported, its zero-mode strain response
-are independent of target position for every valid context. Libewald then
-evaluates the result once at the origin and broadcasts it. Returning false
-selects evaluation at each target; it is always a valid conservative choice.
-The query belongs to the kernel instance, so runtime kernels can select this
-behavior without extra template instantiations.
-
-All evaluation methods overwrite their destinations and return ``void``. There
-are no owning-result convenience overloads. The caller allocates storage before
-evaluation and supplies writable views; custom structured operators receive a
-reference to their storage. Outputs must not alias inputs. Shapes and execution
-memory spaces must match the kernel. Static kernels expose their compile-time
-extent arrays through ``source_shape()`` and ``result_shape()``; runtime kernels
-can expose runtime spans through the same methods.
-
-For example, a scalar kernel can be evaluated without any allocation:
-
-.. code-block:: cpp
-
-   libewald::Tensor<double> op;
-   kernel.real_space(displacement, op.view());
-
-Static evaluators retain fixed-size local storage, compile-time component counts
-and reciprocal parity specialization. Device evaluation uses device-accessible
-output handles.
-
-The operator types map ``source_type`` to ``result_type``. By default, the
-summation applies them with ``libewald::contract``. A kernel can customize this
-step by adding a const member with the following shape:
-
-.. code-block:: cpp
-
-   result_type contract(const real_space_operator_type& op,
-                        const source_type& source) const noexcept;
-
-The same member is used for reciprocal and self operators. This permits packed
-or sparse operator representations and lets a kernel fuse or specialize the
-contraction without changing the Ewald algorithms. The customization must
-return ``result_type`` for every operator type it accepts. Since field inputs
-are passed as ``TensorView`` objects, a templated member or overloads for the
-relevant view types are usually the most convenient form. The zero mode writes
-``result_type`` values directly because even an ordinary finite zero mode depends on a
-global source sum. Singular or conditionally convergent zero modes may also
-depend on boundary conditions.
-
-A purely real reciprocal operator writes a tensor view. A complex
-operator writes ``SplitComplexOperator<TensorViewType>``, whose ``real`` and
-``imaginary`` members represent
-:math:`\widetilde T=A+iB`. The reciprocal summation combines these members
-with the separately stored real and imaginary structure factors. No
-``std::complex`` values are stored in the particle or reciprocal-vector loops.
-Its optional Boolean template parameters declare a component identically zero,
-allowing a purely imaginary operator to skip the two contractions involving
-the real part.
-
-The nonzero reciprocal-vector loop never calls ``reciprocal_space`` at the
-origin. For an integrable long-range kernel, ``zero_mode`` should include the
-finite term
+``prepare_reciprocal_space(k)`` returns a kernel-defined value with a const
+``apply(source_real, source_imaginary)`` method. Application returns
+``SplitComplexOperator<result_type>`` containing the real and imaginary field
+coefficients. In mathematical terms, it computes
 
 .. math::
 
-   \frac{1}{V}\widetilde T_\mathrm{lr}(0):\sum_j s_j.
+   \widehat F(k)=\widetilde K(k)\widehat s(k).
 
-For a kernel with a vanishing Fourier transform at the origin it writes zero.
-Separating this term from the nonzero-vector loop does not mean that every
-kernel excludes it from the complete Ewald sum.
+The returned object owns its mode-dependent coefficients and must not borrow
+short-lived preparation data. It need not have a default constructor. PME
+prepares and stores these maps for the current cell and mesh, then reuses them
+across evaluations. Direct reciprocal summation prepares a map inside its mode
+evaluation, so preparation must also be device-callable for CUDA direct sums.
+Mesh assignment and the outer cell-volume factor belong to the evaluator.
+The zero wavevector is handled separately by ``zero_mode``.
+
+The prepared representation need not be separable. The explicit
+``DenseReciprocalOperator<Result, Operator>`` helper, in
+``libewald/core/reciprocal_operator.hpp``, stores real and imaginary tensor
+coefficients and applies their complex matrix product. Operator axes are result
+axes followed by source axes. A custom type may instead use sparse storage,
+several separable terms, or a specialized application formula. Rank-one
+factorization is an optimization available only for suitable kernels, such as
+the built-in multipoles; it is not part of the generic kernel contract.
+
+.. code-block:: cpp
+
+   auto field = kernel.evaluate_real_space(displacement, source);
+   const auto fourier_map = kernel.prepare_reciprocal_space(wavevector);
+   auto fourier_field = fourier_map.apply(source_real, source_imaginary);
+
+For fixed-size tensors these returned values require no heap allocation.
+Kernel calls must be safe to run concurrently. CUDA pair evaluation and map
+application must be device-callable, allocation-free, and must not throw;
+CPU pair exceptions propagate. Prepared maps stored on the GPU must satisfy
+the execution backend's transfer requirements. ``EwaldKernel`` checks the
+owned source type; compile actual evaluation calls to check supported views
+and execution spaces too.
+
+``self(output)`` still writes the position-independent long-range self
+operator. Generic tensor contraction applies it unless the kernel supplies
+``contract(self_operator, source)``. ``zero_mode(context, position, output)``
+writes the already evaluated zero-mode field. These output methods return
+``void``, overwrite their destinations, and are ``noexcept``.
+
+``zero_mode_is_uniform()`` promises position independence for every valid
+context, including the zero-mode strain response when supported. A true result
+allows evaluation once and broadcasting; false requests per-target evaluation.
+Shapes and uniformity are instance queries, not global assumptions.
+
+For an integrable long-range kernel, the zero mode includes
+
+.. math::
+
+   \frac{1}{V}\widetilde K_\mathrm{lr}(0):\sum_j s_j.
+
+Conditionally convergent interactions may require a boundary convention instead.
+A kernel's real, reciprocal, self, and zero terms must describe the same split
+interaction; signature checking alone cannot establish that consistency.
 
 Spatial derivatives and source coupling
 ---------------------------------------
@@ -181,7 +173,7 @@ A ``PreparedPlan`` accepts these kernels as an ordered list and
 shares the source transform. Custom damping in real space must be supplied in
 the derivative kernel too; libewald does not substitute a built-in derivative.
 
-Kernel operator application ``contract`` is distinct from an energy coupling
+Kernel field evaluation is distinct from an energy coupling
 :math:`U(s,F)`. It maps a source to a field; it does not define the derivative
 of energy with respect to the source. There are no ``kernel_energy``,
 ``kernel_force``, or ``kernel_torque`` hooks. Apply the coupling derivatives
@@ -457,10 +449,10 @@ coordinate powers across all requested orders. A custom kernel can opt into
 this preparation protocol by declaring ``real_space_preparation_kernel`` equal
 to its **exact own type**, providing
 ``prepare_real_space<MaxAdditionalOrder>(displacement)``, and providing
-``real_space_prepared(preparation, output)`` on every derivative kernel. Preparation
+``evaluate_real_space_prepared(preparation, source)`` on every derivative kernel. Preparation
 must retain the complete radial law and parameters of that kernel. Without
 this explicit opt-in, bundles continue to call each derivative kernel's
-``real_space`` method. In particular, deriving a damped kernel from a built-in
+``evaluate_real_space`` method. In particular, deriving a damped kernel from a built-in
 kernel does not silently inherit its Coulomb preparation path. Custom kernels
 still benefit from the optimized packed builders they call individually.
 
@@ -508,58 +500,68 @@ and compare the converged value with the complete Ewald result. The C++ test
 suite performs this comparison with a non-neutral cell, which makes omission
 of the finite zero mode readily visible.
 
-Optional fused real-space evaluation
------------------------------------
+Shared real-space preparation
+-----------------------------
 
-A kernel can avoid materializing its real-space operator without changing the
-ordinary Ewald operator interface. Declare an exact-type opt-in and supply a
-pair evaluator::
+Direct pair evaluation is mandatory; sharing across a derivative bundle is
+optional. ``SpatialDerivativeBundle`` evaluates and packs one derivative result
+at a time, without constructing a tuple of real-space operators.
 
-   using real_space_evaluation_kernel = MyKernel;
+A derivative provider can share geometry by declaring an exact-type marker::
+
+   using real_space_preparation_kernel = MyKernel;
+
+   template<std::size_t MaxAdditionalOrder>
+   auto prepare_real_space(const coordinate_type& r) const;
+
+Each derivative kernel then provides::
+
+   template<class Preparation, class Source>
+   result_type evaluate_real_space_prepared(
+       const Preparation& geometry, const Source& source) const;
+
+The bundle calls ``prepare_real_space<MaxAdditionalOrder>(r)`` once per pair.
+The preparation type is kernel-defined: radial coefficients, coordinate powers,
+or other common data. Nothing in the generic interface assumes multipoles.
+A standalone pair evaluator may use the same path internally::
+
+   return evaluate_real_space_prepared(prepare_real_space<0>(r), source);
+
+To additionally share source transformations, the base kernel declares::
+
+   using real_space_contraction_kernel = MyKernel;
 
    template<class Source>
-   LIBEWALD_HOST_DEVICE result_type evaluate_real_space(
-       const coordinate_type& displacement, const Source& source) const noexcept;
+   auto prepare_real_space_source(const Source& source) const;
 
-The result must equal ``contract(real_space(displacement), source)``, including
-all signs and source conventions. The source can be a strided tensor view.
-Real-space summation uses this hook on CPU and CUDA, including pair observers;
-self and reciprocal-space evaluation are unchanged. Without the opt-in it
-constructs the operator and uses the existing contraction customization and
-prepared layout. A derived kernel must opt in again explicitly, so an inherited
-hook cannot silently bypass a modified pair law.
+and each derivative kernel supplies::
 
-``SpatialDerivativeBundle`` provides this pair evaluator generically. It
-computes and contracts each derivative order in sequence, then packs the
-results. It does not keep a tuple of all derivative operators alive. There are
-two further, independent levels of sharing available to derivative providers:
+   template<class Preparation, class PreparedSource>
+   result_type contract_real_space_prepared(
+       const Preparation& geometry, const PreparedSource& source) const;
 
-* Existing shared preparation: declare
-  ``using real_space_preparation_kernel = MyKernel`` and implement
-  ``prepare_real_space<MaxAdditionalOrder>(displacement)``. Each derivative
-  kernel implements ``real_space_prepared(preparation, output)``. The
-  preparation's type and contents are kernel-defined; they need not be radial
-  functions or multipole data.
-* Direct prepared contraction: additionally declare
-  ``using real_space_contraction_kernel = MyKernel`` and implement
-  ``prepare_real_space_source(source)``. Each derivative kernel implements
-  ``contract_real_space_prepared(preparation, prepared_source)`` returning its
-  ``result_type``. The bundle prepares geometry and source once per pair and
-  contracts each order directly, without constructing its operator. The
-  source preparation may simply return the source unchanged. Its result must
-  remain valid for the duration of this pair evaluation.
+This second capability requires geometry preparation. The bundle prepares both
+geometry and source once per pair, then contracts each derivative directly.
+Source preparation may simply retain the source view; its result must remain
+valid through that pair evaluation. Geometry and source types must be compatible
+across all requested derivative orders.
 
-All these hooks must be callable in the executor's execution space. They must
-not throw on CUDA; on CPU, exceptions from custom contractions propagate to
-the caller. A provider opting into prepared contraction promises compatible prepared
-geometry and source types across all requested derivative orders. The exact-type
-markers protect inherited implementations; opting in is a semantic promise,
-not an automatic inference from the presence of similarly named members.
-Kernels need not implement any of these optimizations to remain supported.
+The markers must name the exact kernel type. This prevents a derived kernel's
+modified pair law from being bypassed by inherited optional preparation. The
+required ``evaluate_real_space`` and ``prepare_reciprocal_space`` methods have
+ordinary C++ inheritance rules: a derived kernel changing either mathematical
+law must override the corresponding required method.
 
-The built-in multipoles use prepared contraction to evaluate only unique
-Cartesian derivative coefficients and contract them directly with weighted
-source components. Cartesian sources are summed over permutations, preserving
-nonsymmetric inputs as well. Tesseral source conversion is shared across
-orders. These representation-specific choices live in the multipole kernels;
-the bundle and summation dispatch do not inspect kernel families or ranks.
+Real-space preparation is normally pair-local because its displacement changes
+as particles move. Reciprocal preparation can be retained while cell and mesh
+stay fixed. Neither API implies caching source-dependent data across evaluations.
+
+Built-in multipoles contract unique Cartesian derivative coefficients with
+weighted source components. Cartesian sources sum permutations, preserving
+nonsymmetric inputs. Tesseral source conversion is shared across orders. These
+representation-specific decisions live in the kernels.
+
+In reciprocal space, a derivative bundle applies the base map once and
+multiplies the result by the monomials :math:`(ik)^\alpha` for all requested
+derivatives. This works for dense and separable base maps alike and avoids
+constructing a separate Fourier operator for each derivative.

@@ -47,7 +47,7 @@ void check_potential()
     }
     const SpatialDerivativeBundle<SymmetricMultipoleKernel<Rank>, 2> bundle(symmetric);
     static_assert(decltype(bundle)::result_type::size == 10);
-    const auto values = bundle.contract(kernel_test::real_space(bundle, r), packed);
+    const auto values = bundle.evaluate_real_space(r, packed);
     REQUIRE(values(0) == Catch::Approx(expected()).margin(1e-12));
     const auto symmetric_gradient = symmetric.template spatial_derivative<1>();
     const auto grad =
@@ -205,8 +205,8 @@ void check_runtime_conventions()
             check_scaled(
                 kernel_test::self(derivative), kernel_test::self(reference_derivative), scale);
             const SpatialDerivativeBundle<Kernel, 2> bundle(kernel), reference(physical);
-            check_scaled(bundle.contract(kernel_test::real_space(bundle, r), source),
-                         reference.contract(kernel_test::real_space(reference, r), source),
+            check_scaled(bundle.evaluate_real_space(r, source),
+                         reference.evaluate_real_space(r, source),
                          scale);
             check_scaled(kernel_test::zero_mode(bundle, context, r),
                          kernel_test::zero_mode(reference, context, r),

@@ -13,6 +13,7 @@
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/core/tensor_contraction.hpp>
+#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/detail/multipole_helpers.hpp>
 #include <limits>
 #include <numbers>
@@ -463,6 +464,58 @@ class CartesianMultipoleKernel
 
     /// Exact-type opt-in: derived kernels must explicitly preserve this pair law.
     using real_space_contraction_kernel = CartesianMultipoleKernel;
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
+        const coordinate_type& k) const noexcept
+    {
+        detail::SeparableReciprocalOperator<source_type, result_type> result{};
+        Real                                                          k2{};
+        for (std::size_t a = 0; a < 3; ++a) k2 += k(a) * k(a);
+        assert(k2 > Real{0});
+        constexpr auto phase       = operator_rank % 4;
+        const Real     coefficient = prefactor_ * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *
+                                     std::numbers::pi_v<Real> *
+                                     std::exp(-k2 / (Real{4} * alpha_ * alpha_)) / k2;
+        for (std::size_t c = 0; c < source_type::size; ++c)
+        {
+            Real value{1};
+            auto index = c;
+            for (std::size_t a = 0; a < MultipoleOrder; ++a)
+            {
+                value *= k(index % 3);
+                index /= 3;
+            }
+            result.source.data()[c] = value;
+        }
+        auto& field = phase % 2 == 0 ? result.field.real : result.field.imaginary;
+        for (std::size_t c = 0; c < result_type::size; ++c)
+        {
+            Real value = coefficient;
+            auto index = c;
+            for (std::size_t a = 0; a < DerivativeOrder; ++a)
+            {
+                value *= k(index % 3);
+                index /= 3;
+            }
+            field.data()[c] = value;
+        }
+        return result;
+    }
+
+    template <class Preparation, detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space_prepared(const Preparation& geometry, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(geometry, prepare_real_space_source(source));
+    }
+
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(prepare_real_space<0>(r),
+                                            prepare_real_space_source(source));
+    }
 
     template <detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(

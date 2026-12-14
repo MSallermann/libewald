@@ -29,9 +29,9 @@ namespace libewald
  * @brief Portable pinned host storage for asynchronous CUDA transfers.
  * @tparam T Trivially copyable and trivially destructible element type.
  *
- * Elements are value-initialized. Keep this storage alive and do not read a
- * download destination or change an upload source until its executor completes.
- * External cudaHostAlloc/cudaHostRegister storage can also be passed as spans.
+ * Elements are value-initialized or copied from a supplied span. Keep this storage alive and do not
+ * read a download destination or change an upload source until its executor completes. External
+ * cudaHostAlloc/cudaHostRegister storage can also be passed as spans.
  */
 template <class T>
 class CudaHostBuffer
@@ -55,6 +55,25 @@ class CudaHostBuffer
         try
         {
             std::uninitialized_value_construct_n(data_, count);
+        }
+        catch (...)
+        {
+            cudaFreeHost(data_);
+            throw;
+        }
+    }
+    /// @brief Copy existing values into pinned storage, without default construction.
+    explicit CudaHostBuffer(std::span<const T> values) : size_(values.size())
+    {
+        if (size_ > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            throw std::length_error("CUDA host buffer byte count exceeds size_t");
+        if (size_ == 0) return;
+        void* allocation = nullptr;
+        detail::check_cuda(cudaHostAlloc(&allocation, size_ * sizeof(T), cudaHostAllocPortable));
+        data_ = static_cast<T*>(allocation);
+        try
+        {
+            std::uninitialized_copy(values.begin(), values.end(), data_);
         }
         catch (...)
         {
@@ -109,7 +128,8 @@ struct InitializeDeviceElements
 
 /**
  * @brief Move-only, value-initialized allocation on an explicitly selected device.
- * @tparam T Trivially copyable/destructible type with a device-callable T{}.
+ * @tparam T Trivially copyable/destructible type. Count-based construction additionally
+ * requires a device-callable T{}; construction from prepared values does not.
  *
  * Allocation is a synchronous preparation step; all elements have their T{}
  * value when construction returns, matching CPU buffers. Transfers enqueue
@@ -143,6 +163,30 @@ class CudaBuffer
         try
         {
             executor.for_each(count, detail::InitializeDeviceElements<T>{data_});
+            executor.synchronize();
+        }
+        catch (...)
+        {
+            detail::free_cuda_allocation(data_, device_);
+            throw;
+        }
+    }
+    /// @brief Allocate and copy prepared values, completing the upload before returning.
+    /// No default or device constructor is required; T must be trivially copyable.
+    CudaBuffer(std::span<const T> values, const CudaExecutor& executor)
+        : size_(values.size()), device_(executor.device())
+    {
+        if (size_ > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            throw std::length_error("CUDA buffer byte count exceeds size_t");
+        if (size_ == 0) return;
+        const detail::CudaDeviceScope scope(device_);
+        CudaHostBuffer<T>             staging(values);
+        void*                         allocation = nullptr;
+        detail::check_cuda(cudaMalloc(&allocation, size_ * sizeof(T)));
+        data_ = static_cast<T*>(allocation);
+        try
+        {
+            upload_async({staging.data(), staging.size()}, executor);
             executor.synchronize();
         }
         catch (...)
@@ -254,12 +298,7 @@ struct ExecutionMemory<CudaExecutor>
     template <class T>
     static Buffer<T> upload(const std::vector<T>& values, const CudaExecutor& executor)
     {
-        Buffer<T>         result(values.size(), executor);
-        CudaHostBuffer<T> staging(values.size());
-        std::copy(values.begin(), values.end(), staging.data());
-        result.upload_async({staging.data(), staging.size()}, executor);
-        executor.synchronize();
-        return result;
+        return Buffer<T>(std::span<const T>(values), executor);
     }
 };
 

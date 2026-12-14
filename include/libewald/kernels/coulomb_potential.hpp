@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
+#include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/tensor.hpp>
 #include <numbers>
 
@@ -87,6 +88,24 @@ class CoulombPotentialKernel
      * @param output Destination for scalar short-range Coulomb operator.
      * @pre The displacement norm is nonzero; checked in debug builds.
      */
+    template <class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
+    {
+        result_type value;
+        real_space(r, value.view());
+        value() *= source();
+        return value;
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
+        const coordinate_type& k) const noexcept
+    {
+        DenseReciprocalOperator<result_type, reciprocal_space_operator_type> result{};
+        reciprocal_space(k, result.real.view());
+        return result;
+    }
+
     LIBEWALD_HOST_DEVICE void real_space(
         const coordinate_type&                                      displacement,
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept

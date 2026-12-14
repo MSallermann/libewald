@@ -69,7 +69,7 @@ struct ModeChannels
 {
     using Real = kernel_scalar_t<Kernel>;
     typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
-    const typename ReciprocalPreparation<Kernel>::type*          operators;
+    const prepared_reciprocal_operator_t<Kernel>*                operators;
     std::size_t                                                  offset;
     Tail                                                         tail;
     template <class Source, class Mesh>
@@ -82,8 +82,7 @@ struct ModeChannels
     {
         using Result = typename Kernel::result_type;
         SplitComplexOperator<Result> mode{};
-        if (scale != Real{0})
-            mode = ReciprocalPreparation<Kernel>::apply(kernel, operators[point], real, imaginary);
+        if (scale != Real{0}) mode = operators[point].apply(real, imaginary);
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             output.real((offset + c) * points + point)      = scale * mode.real.data()[c];

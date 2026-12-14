@@ -109,17 +109,19 @@ class TesseralMultipoleKernel
         return options_;
     }
 
-    /// @brief Exact-type opt-in for separable prepared Fourier operators.
-    using reciprocal_preparation_kernel = TesseralMultipoleKernel;
+    /// @brief Exact-type opt-in for the separable global reciprocal strain contraction.
+    using reciprocal_strain_preparation_kernel = TesseralMultipoleKernel;
 
     /// @brief Prepare source/field factors without a dense Cartesian product.
-    [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
+        const coordinate_type& k) const noexcept
     {
         return prepare_reciprocal_strain(k).value;
     }
 
     /// @brief Prepare factors and their k-gradients for the global strain reduction.
-    [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_strain(
+        const coordinate_type& k) const noexcept
     {
         return multipole::detail::prepare_reciprocal_multipole<MultipoleOrder, field_rank, true>(
             k, alpha_, prefactor_);
@@ -148,6 +150,21 @@ class TesseralMultipoleKernel
 
     /// Exact-type opt-in for contraction without an intermediate operator.
     using real_space_contraction_kernel = TesseralMultipoleKernel;
+
+    template <class Preparation, detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space_prepared(const Preparation& geometry, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(geometry, prepare_real_space_source(source));
+    }
+
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(prepare_real_space<0>(r),
+                                            prepare_real_space_source(source));
+    }
 
     template <detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(
@@ -465,16 +482,16 @@ class TesseralReciprocalStrainKernel : public TesseralMultipoleKernel<SourceRank
     using Base::Base;
     using Base::prepare_reciprocal_space;
 
-    using scalar_type                    = typename Base::scalar_type;
-    using coordinate_type                = typename Base::coordinate_type;
-    using source_type                    = typename Base::source_type;
-    using result_type                    = typename Base::result_type;
-    using real_space_operator_type       = typename Base::real_space_operator_type;
-    using reciprocal_space_operator_type = typename Base::reciprocal_space_operator_type;
-    using self_operator_type             = typename Base::self_operator_type;
-    using zero_mode_context_type         = typename Base::zero_mode_context_type;
-    using reciprocal_preparation_kernel  = TesseralReciprocalStrainKernel;
-    using reciprocal_bilinear_kernel     = TesseralReciprocalStrainKernel;
+    using scalar_type                          = typename Base::scalar_type;
+    using coordinate_type                      = typename Base::coordinate_type;
+    using source_type                          = typename Base::source_type;
+    using result_type                          = typename Base::result_type;
+    using real_space_operator_type             = typename Base::real_space_operator_type;
+    using reciprocal_space_operator_type       = typename Base::reciprocal_space_operator_type;
+    using self_operator_type                   = typename Base::self_operator_type;
+    using zero_mode_context_type               = typename Base::zero_mode_context_type;
+    using reciprocal_strain_preparation_kernel = TesseralReciprocalStrainKernel;
+    using reciprocal_bilinear_kernel           = TesseralReciprocalStrainKernel;
 
     template <std::size_t AdditionalOrder>
     using spatial_derivative_kernel =
@@ -487,7 +504,8 @@ class TesseralReciprocalStrainKernel : public TesseralMultipoleKernel<SourceRank
         return spatial_derivative_kernel<AdditionalOrder>(this->alpha(), this->options());
     }
 
-    [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_strain(
+        const coordinate_type& k) const noexcept
     {
         return multipole::detail::
             prepare_reciprocal_multipole_target<SourceRank, TargetRank, true, true>(

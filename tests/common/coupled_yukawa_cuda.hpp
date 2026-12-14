@@ -1,4 +1,5 @@
 #pragma once
+#include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/kernels/yukawa.hpp>
 
 #include "kernel_value.hpp"
@@ -6,7 +7,7 @@
 namespace test_support
 {
 // An internal two-component Yukawa interaction, deliberately unrelated to
-// Cartesian multipoles. A packed radial operator exercises custom contraction.
+// Cartesian multipoles. Pair/Fourier evaluation exposes no operator-building API.
 template <class Real>
 struct CoupledYukawa
 {
@@ -22,9 +23,7 @@ struct CoupledYukawa
     {
         Real radial;
     };
-    using real_space_operator_type       = Operator;
-    using reciprocal_space_operator_type = libewald::SplitComplexOperator<Operator>;
-    using self_operator_type             = Operator;
+    using self_operator_type = Operator;
     struct zero_mode_context_type
     {
         source_type total;
@@ -32,18 +31,37 @@ struct CoupledYukawa
     };
     libewald::YukawaChargeKernel<Real> radial{Real{0.7}, Real{0.4}};
 
-    LIBEWALD_HOST_DEVICE void real_space(const coordinate_type& r, Operator& output) const noexcept
+    template <class Source>
+    LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
+                                                         const Source&          source) const
     {
-        output = {kernel_test::real_space(radial, r)()};
+        libewald::Tensor<Real> unit;
+        unit() = Real{1};
+        return contract(Operator{radial.evaluate_real_space(r, unit)()}, source);
     }
-    LIBEWALD_HOST_DEVICE void reciprocal_space(
-        const coordinate_type&                                            k,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+
+    // This two-channel Fourier map has rank two, so no rank-one factorization
+    // can represent it. Its prepared state deliberately has no default constructor.
+    struct PreparedReciprocal
     {
-        const Real value = kernel_test::reciprocal_space(radial, k)();
-        libewald::detail::write_kernel_output(
-            output,
-            reciprocal_space_operator_type{Operator{value}, Operator{Real{0.3} * k(0) * value}});
+        libewald::DenseReciprocalOperator<result_type, libewald::Tensor<Real, 2, 2>> map;
+        LIBEWALD_HOST_DEVICE explicit PreparedReciprocal(Real value, Real phase)
+        {
+            map.real(0, 0) = Real{2} * value;
+            map.real(0, 1) = map.real(1, 0) = Real{0.4} * value;
+            map.real(1, 1)                  = value;
+            for (std::size_t c = 0; c < 4; ++c)
+                map.imaginary.data()[c] = phase * map.real.data()[c];
+        }
+        template <class Source>
+        LIBEWALD_HOST_DEVICE auto apply(const Source& sr, const Source& si) const
+        {
+            return map.apply(sr, si);
+        }
+    };
+    LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        return PreparedReciprocal(radial.prepare_reciprocal_space(k).real(), Real{0.3} * k(0));
     }
     void self(Operator& output) const noexcept { output = {kernel_test::self(radial)()}; }
     LIBEWALD_HOST_DEVICE void zero_mode(

@@ -67,21 +67,19 @@ LIBEWALD_HOST_DEVICE void evaluate_strain(const Strain& kernel, double* output)
     r(2) = 0.4;
     typename Strain::source_type source;
     for (std::size_t c = 0; c < source.size; ++c) source.data()[c] = 0.2 + 0.03 * c;
-    typename Strain::real_space_operator_type       real;
-    typename Strain::reciprocal_space_operator_type reciprocal;
-    typename Strain::self_operator_type             self;
-    typename Strain::zero_mode_context_type         context;
+    typename Strain::self_operator_type     self;
+    typename Strain::zero_mode_context_type context;
     context.volume                = 8;
     context.external_permittivity = 1;
     context.total_dipole(0)       = 0.4;
     typename Strain::result_type zero;
-    kernel.real_space(r, libewald::detail::kernel_output(real));
-    kernel.reciprocal_space(r, libewald::detail::kernel_output(reciprocal));
     kernel.self(libewald::detail::kernel_output(self));
     kernel.zero_mode(context, r, zero.view());
-    const auto     a     = kernel.contract(real, source);
-    const auto     b     = kernel.contract(reciprocal.real, source);
-    const auto     c     = kernel.contract(reciprocal.imaginary, source);
+    const auto a = kernel.evaluate_real_space(r, source);
+    const auto reciprocal =
+        kernel.prepare_reciprocal_space(r).apply(source, typename Strain::source_type{});
+    const auto&    b     = reciprocal.real;
+    const auto&    c     = reciprocal.imaginary;
     const auto     d     = kernel.contract(self, source);
     constexpr auto count = Strain::result_type::size;
     for (std::size_t i = 0; i < count; ++i)

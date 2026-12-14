@@ -161,7 +161,7 @@ class KernelModel final
     static_assert(std::same_as<typename Kernel::coordinate_type, Tensor<Real, 3>>);
     static_assert(std::same_as<typename Source::value_type, Real> &&
                   std::same_as<typename Result::value_type, Real>);
-    using Operator = typename libewald::detail::ReciprocalPreparation<Kernel>::type;
+    using Operator = libewald::detail::prepared_reciprocal_operator_t<Kernel>;
     Kernel                                     kernel_;
     typename Memory::template Buffer<Operator> operators_;
     struct Work final : Scratch<Executor>
@@ -197,11 +197,20 @@ class KernelModel final
         const auto count = geometry.host_wavevectors.size();
         if (mesh)
         {
-            std::vector<Operator> operators(count);
+            // Inactive modes are never applied. Fill their storage with a valid
+            // map from an active mode, without requiring a default constructor.
+            // With no active modes, no operator storage is needed.
+            std::vector<Operator> operators;
             for (std::size_t i = 0; i < count; ++i)
                 if (geometry.host_corrections[i] != Real{0})
-                    operators[i] = libewald::detail::ReciprocalPreparation<Kernel>::prepare(
-                        kernel_, geometry.host_wavevectors[i]);
+                {
+                    operators.assign(
+                        count, kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]));
+                    break;
+                }
+            for (std::size_t i = 0; i < count; ++i)
+                if (geometry.host_corrections[i] != Real{0})
+                    operators[i] = kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]);
             operators_ = Memory::upload(std::move(operators), executor);
         }
     }
@@ -355,40 +364,17 @@ class KernelModel final
                     {
                         const auto evaluate_rows = [&](const auto& bound_rows)
                         {
-                            using Rows     = std::remove_cvref_t<decltype(bound_rows)>;
-                            using Operator = typename Kernel::real_space_operator_type;
-                            if constexpr (libewald::detail::TensorArgument<Operator> &&
-                                          std::default_initializable<Operator>)
-                            {
-                                const auto layout =
-                                    libewald::detail::optional_contraction_layout(Operator{}, s[0]);
-                                using Layout = std::remove_cvref_t<decltype(layout)>;
-                                e.for_each(
-                                    p.size(),
-                                    libewald::detail::RealSpaceTarget<Kernel,
-                                                                      decltype(p),
-                                                                      decltype(s),
-                                                                      Rows,
-                                                                      decltype(r),
-                                                                      Executor,
-                                                                      Layout,
-                                                                      Add>{
-                                        g.cell, kernel_, g.cutoff, p, s, bound_rows, r, layout});
-                            }
-                            else
-                            {
-                                e.for_each(
-                                    p.size(),
-                                    libewald::detail::RealSpaceTarget<
-                                        Kernel,
-                                        decltype(p),
-                                        decltype(s),
-                                        Rows,
-                                        decltype(r),
-                                        Executor,
-                                        libewald::detail::NoPreparedContractionLayout,
-                                        Add>{g.cell, kernel_, g.cutoff, p, s, bound_rows, r, {}});
-                            }
+                            using Rows = std::remove_cvref_t<decltype(bound_rows)>;
+
+                            e.for_each(p.size(),
+                                       libewald::detail::RealSpaceTarget<Kernel,
+                                                                         decltype(p),
+                                                                         decltype(s),
+                                                                         Rows,
+                                                                         decltype(r),
+                                                                         Executor,
+                                                                         Add>{
+                                           g.cell, kernel_, g.cutoff, p, s, bound_rows, r});
                         };
                         if constexpr (std::same_as<std::remove_cvref_t<decltype(rows)>,
                                                    AllPairsNeighborList>)

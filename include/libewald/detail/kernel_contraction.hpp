@@ -130,42 +130,15 @@ template <class Kernel, class Operator, class Source, class Layout>
         return contract(operator_value, source, layout);
     }
 }
-/** @brief Explicit opt-in for evaluating a pair without materializing its operator.
- * Inherited hooks are deliberately ignored unless the derived kernel opts in
- * again: its real_space() or contract() may implement a different pair law.
- */
+/// Required pair-evaluation signature, with no operator fallback.
 template <class Kernel, class Source>
 concept DirectRealSpaceKernel = requires(const Kernel&                           kernel,
                                          const typename Kernel::coordinate_type& displacement,
                                          const Source&                           source) {
-    requires std::same_as<Kernel, typename Kernel::real_space_evaluation_kernel>;
     {
         kernel.evaluate_real_space(displacement, source)
     } -> std::same_as<typename Kernel::result_type>;
 };
-
-/// Dispatch pair evaluation, preserving custom contractions and strided layouts.
-template <class Kernel, class Source, class Layout = NoPreparedContractionLayout>
-[[nodiscard]] LIBEWALD_HOST_DEVICE auto evaluate_real_space_with_kernel(
-    const Kernel&                           kernel,
-    const typename Kernel::coordinate_type& displacement,
-    const Source&                           source,
-    const Layout&                           layout = {}) -> typename Kernel::result_type
-{
-    if constexpr (DirectRealSpaceKernel<Kernel, Source>)
-    {
-        return kernel.evaluate_real_space(displacement, source);
-    }
-    else
-    {
-        typename Kernel::real_space_operator_type op;
-        kernel.real_space(displacement, kernel_output(op));
-        if constexpr (std::same_as<Layout, NoPreparedContractionLayout>)
-            return contract_with_kernel(kernel, op, source);
-        else
-            return contract_with_kernel(kernel, op, source, layout);
-    }
-}
 
 }  // namespace detail
 }  // namespace libewald

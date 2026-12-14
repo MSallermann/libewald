@@ -435,17 +435,6 @@ consteval bool valid_derivative_sequence(std::index_sequence<Orders...>) noexcep
     return (valid_derivative<Kernel, Orders>() && ...);
 }
 
-/** @brief Describe the pack of real-space operator types for the listed orders.
- * @tparam Kernel Base kernel providing the additional derivative kernels.
- * @tparam Orders Derivative orders, supplied by the unnamed compile-time list.
- *
- * Declaration only: decltype obtains the pack type without calling a function
- * or constructing operators. The pack preserves the supplied order sequence.
- */
-template <class Kernel, std::size_t... Orders>
-auto real_operator_pack_type(std::index_sequence<Orders...>)
-    -> ValuePack<typename derivative_kernel_t<Kernel, Orders>::real_space_operator_type...>;
-
 /** @brief Describe the pack of self operator types for the listed orders.
  * @tparam Kernel Base kernel providing the additional derivative kernels.
  * @tparam Orders Derivative orders, supplied by the unnamed compile-time list.
@@ -504,72 +493,6 @@ LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noe
         }
     }
 }
-
-/** @brief Reuse a base Fourier operator with one real multiplier per derivative.
- * @tparam BaseComponent Type of one real-valued part of the base operator.
- * @tparam Real Scalar type for the multipliers.
- * @tparam Channels Number of derivative slots, including the base field.
- *
- * One of these objects forms each part of the bundle's split complex operator.
- * Contract operator_value with the source once, then multiply by the stored
- * factors to obtain derivative values. reciprocal_space_impl() supplies the
- * powers of wavevector components and the signs from powers of i; the factors
- * themselves are real. This avoids storing a full base operator for every slot.
- */
-template <class BaseComponent, class Real, std::size_t Channels>
-struct ReciprocalComponent
-{
-    BaseComponent              operator_value{};  ///< Base operator part to contract with a source.
-    std::array<Real, Channels> factors{};  ///< Signed wavevector products, one per derivative slot.
-};
-
-/** @brief Obtain the type of one real-valued part of a Fourier operator.
- * @tparam Base Base kernel type.
- * @tparam Split Whether its reciprocal operator stores real and imaginary parts
- *         separately; normally inferred from that operator type.
- *
- * An ordinary operator is treated as entirely real and used directly. A split
- * complex operator instead supplies its common real/imaginary component type.
- */
-template <class Base,
-          bool Split = SplitComplexOperatorType<typename Base::reciprocal_space_operator_type>>
-struct base_reciprocal_component
-{
-    using type = typename Base::reciprocal_space_operator_type;
-};
-
-/// Extract the shared component type from a split complex Fourier operator.
-template <class Base>
-struct base_reciprocal_component<Base, true>
-{
-    using type = split_complex_operator_component_t<typename Base::reciprocal_space_operator_type>;
-};
-
-/// Real-valued component type selected by base_reciprocal_component.
-template <class Base>
-using base_reciprocal_component_t = typename base_reciprocal_component<Base>::type;
-
-/// Whether the base kernel declares a real Fourier part; ordinary operators
-/// are considered real. Used to omit contributions absent by construction.
-template <class Base>
-inline constexpr bool base_has_real_part = []
-{
-    if constexpr (SplitComplexOperatorType<typename Base::reciprocal_space_operator_type>)
-        return Base::reciprocal_space_operator_type::has_real_part;
-    else
-        return true;
-}();
-
-/// Whether the base kernel declares an imaginary Fourier part; ordinary
-/// operators have none. This is a type property, not a test at a particular k.
-template <class Base>
-inline constexpr bool base_has_imaginary_part = []
-{
-    if constexpr (SplitComplexOperatorType<typename Base::reciprocal_space_operator_type>)
-        return Base::reciprocal_space_operator_type::has_imaginary_part;
-    else
-        return false;
-}();
 
 }  // namespace detail::spatial_derivative
 
@@ -788,11 +711,6 @@ class SpatialDerivativeBundle
         SymmetricDerivativeLayout<spatial_derivative_detail::symmetric_rank<Kernel>,
                                   MaxDerivativeOrder>,
         SpatialDerivativeLayout<MaxDerivativeOrder>>;
-    using base_component_type = spatial_derivative_detail::base_reciprocal_component_t<Kernel>;
-    using reciprocal_component_type = spatial_derivative_detail::
-        ReciprocalComponent<base_component_type, scalar_type, channel_count>;
-    using reciprocal_space_operator_type =
-        SplitComplexOperator<reciprocal_component_type, true, true>;
     using zero_mode_context_type = typename Kernel::zero_mode_context_type;
 
     /// A bundle is uniform only when every derivative result is uniform.
@@ -817,8 +735,6 @@ class SpatialDerivativeBundle
     // Compile-time list 0, 1, ..., MaxDerivativeOrder. Helpers unpack this list
     // to call kernels whose derivative order is a template argument.
     using orders = std::make_index_sequence<MaxDerivativeOrder + 1>;
-    using real_space_operator_pack_type =
-        decltype(spatial_derivative_detail::real_operator_pack_type<Kernel>(orders{}));
     using self_operator_pack_type =
         decltype(spatial_derivative_detail::self_operator_pack_type<Kernel>(orders{}));
 
@@ -830,55 +746,6 @@ class SpatialDerivativeBundle
             return kernel_;
         else
             return kernel_.template spatial_derivative<Order>();
-    }
-
-    /** @brief Build one real-space operator for each derivative order.
-     * @param displacement Same pair displacement passed to real_space().
-     * @return Operators for those orders, stored together for later contraction.
-     *
-     * real_space() is the public entry point. This private helper exists to
-     * unpack its list of orders into the template arguments `Order...`.
-     * The unnamed second argument is that compile-time list, including zero
-     * for the base field. Only its type is needed; it carries no runtime data.
-     * For orders 0, 1, and 2, the expression ending in `...` below expands
-     * into three calls, one to each derivative kernel. A runtime loop cannot
-     * supply these template arguments, and the operators can have different
-     * types. The two functions are stages of one evaluation, not two separate
-     * evaluations of the interaction.
-     *
-     * If the base kernel explicitly supports shared preparation, prepare the
-     * radial calculations once and reuse them for all orders. Otherwise call
-     * each derivative kernel's real_space() separately.
-     */
-    template <std::size_t... Order>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE auto real_space_impl(
-        const coordinate_type& displacement, std::index_sequence<Order...>) const noexcept
-        -> real_space_operator_pack_type
-    {
-        // The exact-type opt-in prevents an inherited Coulomb preparation from
-        // bypassing a derived kernel's real_space override (for example damping).
-        if constexpr (requires {
-                          requires std::same_as<Kernel,
-                                                typename Kernel::real_space_preparation_kernel>;
-                      })
-        {
-            const auto prepared =
-                kernel_.template prepare_real_space<MaxDerivativeOrder>(displacement);
-            real_space_operator_pack_type result;
-            (derivative_kernel<Order>().real_space_prepared(
-                 prepared, detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
-             ...);
-            return result;
-        }
-        else
-        {
-            real_space_operator_pack_type result;
-            (derivative_kernel<Order>().real_space(
-                 displacement,
-                 detail::kernel_output(spatial_derivative_detail::get<Order>(result))),
-             ...);
-            return result;
-        }
     }
 
     template <std::size_t... Order>
@@ -939,12 +806,10 @@ class SpatialDerivativeBundle
         return result;
     }
 
-    template <class Source>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract_component(
-        const reciprocal_component_type& operator_value, const Source& source) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static result_type expand_reciprocal_field(
+        const base_result_type&                       value,
+        const std::array<scalar_type, channel_count>& factors) noexcept
     {
-        const auto value =
-            detail::contract_with_kernel(kernel_, operator_value.operator_value, source);
         result_type result;
         if constexpr (spatial_derivative_detail::symmetric_rank<Kernel> !=
                       std::numeric_limits<std::size_t>::max())
@@ -980,115 +845,38 @@ class SpatialDerivativeBundle
             }();
             for (std::size_t output = 0; output < result_type::size; ++output)
                 result.data()[output] =
-                    value.data()[mapping[output][0]] * operator_value.factors[mapping[output][1]];
+                    value.data()[mapping[output][0]] * factors[mapping[output][1]];
         }
         else
             for (std::size_t component = 0; component < base_result_type::size; ++component)
                 for (std::size_t channel = 0; channel < channel_count; ++channel)
                     result.data()[component * channel_count + channel] =
-                        value.data()[component] * operator_value.factors[channel];
-        return result;
-    }
-
-    [[nodiscard]] LIBEWALD_HOST_DEVICE reciprocal_space_operator_type
-    reciprocal_space_impl(const coordinate_type& wavevector) const noexcept
-    {
-        using BaseOperator = typename Kernel::reciprocal_space_operator_type;
-        typename Kernel::reciprocal_space_operator_type base;
-        kernel_.reciprocal_space(wavevector, detail::kernel_output(base));
-        base_component_type base_real{};
-        base_component_type base_imaginary{};
-        if constexpr (spatial_derivative_detail::base_has_real_part<Kernel>)
-        {
-            if constexpr (detail::SplitComplexOperatorType<BaseOperator>)
-                base_real = base.real;
-            else
-                base_real = base;
-        }
-        if constexpr (spatial_derivative_detail::base_has_imaginary_part<Kernel>)
-            base_imaginary = base.imaginary;
-
-        reciprocal_space_operator_type result{};
-        for (std::size_t channel = 0; channel < channel_count; ++channel)
-        {
-            const auto index =
-                spatial_derivative_detail::channel_index<MaxDerivativeOrder>(channel);
-            const auto order =
-                spatial_derivative_detail::channel_order<MaxDerivativeOrder>(channel);
-            scalar_type factor = scalar_type{1};
-            for (std::size_t i = 0; i < index.x; ++i) factor *= wavevector(0);
-            for (std::size_t i = 0; i < index.y; ++i) factor *= wavevector(1);
-            for (std::size_t i = 0; i < index.z; ++i) factor *= wavevector(2);
-            const scalar_type phase_sign = order % 4 < 2 ? scalar_type{1} : -scalar_type{1};
-            if (order % 2 == 0)
-            {
-                if constexpr (spatial_derivative_detail::base_has_real_part<Kernel>)
-                {
-                    result.real.operator_value   = base_real;
-                    result.real.factors[channel] = phase_sign * factor;
-                }
-                if constexpr (spatial_derivative_detail::base_has_imaginary_part<Kernel>)
-                {
-                    result.imaginary.operator_value   = base_imaginary;
-                    result.imaginary.factors[channel] = phase_sign * factor;
-                }
-            }
-            else
-            {
-                if constexpr (spatial_derivative_detail::base_has_imaginary_part<Kernel>)
-                {
-                    result.real.operator_value   = base_imaginary;
-                    result.real.factors[channel] = -phase_sign * factor;
-                }
-                if constexpr (spatial_derivative_detail::base_has_real_part<Kernel>)
-                {
-                    result.imaginary.operator_value   = base_real;
-                    result.imaginary.factors[channel] = phase_sign * factor;
-                }
-            }
-        }
+                        value.data()[component] * factors[channel];
         return result;
     }
 
     Kernel kernel_;
 
    public:
-    using real_space_operator_type = real_space_operator_pack_type;
-    using self_operator_type       = self_operator_pack_type;
+    using self_operator_type = self_operator_pack_type;
 
     static constexpr std::size_t derivative_order = MaxDerivativeOrder;
 
     /** @brief Store a base kernel, including its numerical parameters.
      * @param kernel Kernel whose field and additional derivatives are requested.
      */
-    explicit SpatialDerivativeBundle(Kernel kernel) noexcept : kernel_(std::move(kernel)) {}
+    LIBEWALD_HOST_DEVICE explicit SpatialDerivativeBundle(Kernel kernel) noexcept
+        : kernel_(std::move(kernel))
+    {
+    }
 
     /// Return the stored base kernel by reference, for inspecting its parameters.
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
 
-    /** @brief Build the real-space operators for all requested orders.
-     * @param displacement Pair displacement in the base kernel's convention.
-     * @param output Destination for one operator per order, to be applied to a source by
-     * contract(). These are operators, not field values summed over particles.
-     *
-     * This public entry point forwards to real_space_impl(), which expands
-     * the compile-time list of derivative orders. It does not evaluate any
-     * operators itself or repeat the helper's work.
-     */
-    LIBEWALD_HOST_DEVICE void real_space(
-        const coordinate_type&                                      displacement,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, real_space_impl(displacement, orders{}));
-    }
-
-    /// Exact-type opt-in for the summation's direct pair-evaluation path.
-    using real_space_evaluation_kernel = SpatialDerivativeBundle;
-
     /** @brief Evaluate and contract a pair without keeping an operator pack alive.
      * Built-in multipoles additionally avoid individual operators and reuse a
-     * weighted source across orders. Other kernels retain their own real-space
-     * law and contraction, with only one derivative operator alive at a time.
+     * weighted source across orders. Other kernels evaluate each derivative
+     * through its required pair API, optionally sharing geometry preparation.
      */
     template <detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
@@ -1128,11 +916,9 @@ class SpatialDerivativeBundle
             {
                 const auto one = [&]<std::size_t Order>()
                 {
-                    const auto derivative = derivative_kernel<Order>();
-                    typename decltype(derivative)::real_space_operator_type op;
-                    derivative.real_space_prepared(prepared, detail::kernel_output(op));
+                    const auto    derivative = derivative_kernel<Order>();
                     pack.template operator()<Order>(
-                        detail::contract_with_kernel(derivative, op, source));
+                        derivative.evaluate_real_space_prepared(prepared, source));
                 };
                 [&]<std::size_t... Order>(std::index_sequence<Order...>)
                 { (one.template operator()<Order>(), ...); }(orders{});
@@ -1144,7 +930,7 @@ class SpatialDerivativeBundle
             {
                 const auto    derivative = derivative_kernel<Order>();
                 pack.template operator()<Order>(
-                    detail::evaluate_real_space_with_kernel(derivative, displacement, source));
+                    derivative.evaluate_real_space(displacement, source));
             };
             [&]<std::size_t... Order>(std::index_sequence<Order...>)
             { (one.template operator()<Order>(), ...); }(orders{});
@@ -1152,63 +938,58 @@ class SpatialDerivativeBundle
         return result;
     }
 
-    /// @brief Preserve explicit opt-in of the base kernel for prepared Fourier factors.
-    using reciprocal_preparation_kernel =
-        std::conditional_t<detail::PreparedReciprocalKernel<Kernel>, SpatialDerivativeBundle, void>;
-
-    /** @brief Prepare reusable source and field factors for one Fourier mode.
-     * @param k Cartesian wavevector in the base kernel's convention.
-     * @return Source factors shared by all orders, and field factors in the
-     *         bundle's result layout, including each derivative's complex phase.
-     *
-     * Used by the PME evaluator when the base kernel supports this factorization.
-     * This method prepares coefficients; it does not transform grids or evaluate
-     * particle fields.
+    /** @brief Prepared Fourier map and derivative monomials (i k)^alpha.
+     * Applying the base map once shares all source work, independently of
+     * whether that map is dense, separable, or a custom representation.
      */
-    [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
-        requires detail::PreparedReciprocalKernel<Kernel>
+    struct PreparedReciprocal
     {
-        detail::SeparableReciprocalOperator<source_type, result_type> result{};
-        result.source = kernel_.prepare_reciprocal_space(k).source;
-        [&]<std::size_t... Order>(std::index_sequence<Order...>)
+        decltype(std::declval<Kernel>().prepare_reciprocal_space(
+            std::declval<coordinate_type>()))  base;
+        std::array<scalar_type, channel_count> real_factors{};
+        std::array<scalar_type, channel_count> imaginary_factors{};
+
+        template <class Source>
+        [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<result_type> apply(
+            const Source& sr, const Source& si) const
         {
-            const auto pack = [&]<std::size_t D>()
+            const auto value     = base.apply(sr, si);
+            auto       real      = expand_reciprocal_field(value.real, real_factors);
+            auto       imaginary = expand_reciprocal_field(value.imaginary, real_factors);
+            const auto ii        = expand_reciprocal_field(value.imaginary, imaginary_factors);
+            const auto ir        = expand_reciprocal_field(value.real, imaginary_factors);
+            for (std::size_t c = 0; c < result_type::size; ++c)
             {
-                const auto op = derivative_kernel<D>().prepare_reciprocal_space(k);
-                spatial_derivative_detail::pack_derivative<
-                    result_type,
-                    MaxDerivativeOrder,
-                    D,
-                    spatial_derivative_detail::symmetric_rank<Kernel>>(result.field.real,
-                                                                       op.field.real);
-                spatial_derivative_detail::pack_derivative<
-                    result_type,
-                    MaxDerivativeOrder,
-                    D,
-                    spatial_derivative_detail::symmetric_rank<Kernel>>(result.field.imaginary,
-                                                                       op.field.imaginary);
-            };
-            (pack.template operator()<Order>(), ...);
-        }(orders{});
+                real.data()[c] -= ii.data()[c];
+                imaginary.data()[c] += ir.data()[c];
+            }
+            return {real, imaginary};
+        }
+    };
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE PreparedReciprocal
+    prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        PreparedReciprocal result{kernel_.prepare_reciprocal_space(k)};
+        for (std::size_t channel = 0; channel < channel_count; ++channel)
+        {
+            const auto index =
+                spatial_derivative_detail::channel_index<MaxDerivativeOrder>(channel);
+            const auto order =
+                spatial_derivative_detail::channel_order<MaxDerivativeOrder>(channel);
+            scalar_type factor{1};
+            for (std::size_t i = 0; i < index.x; ++i) factor *= k(0);
+            for (std::size_t i = 0; i < index.y; ++i) factor *= k(1);
+            for (std::size_t i = 0; i < index.z; ++i) factor *= k(2);
+            const auto sign = order % 4 < 2 ? scalar_type{1} : scalar_type{-1};
+            if (order % 2 == 0)
+                result.real_factors[channel] = sign * factor;
+            else
+                result.imaginary_factors[channel] = sign * factor;
+        }
         return result;
     }
 
-    /** @brief Build the Fourier operator for all requested derivatives.
-     * @param wavevector Cartesian wavevector in the base kernel's convention.
-     * @param output Destination for real and imaginary operator parts, including the powers of i*k
-     *         needed for each derivative. No source has been applied yet.
-     */
-    LIBEWALD_HOST_DEVICE void reciprocal_space(
-        const coordinate_type&                                            wavevector,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
-    {
-        libewald::detail::write_kernel_output(output, reciprocal_space_impl(wavevector));
-    }
-
-    /** @brief Collect the base and derivative kernels' self operators.
-     * @param output Destination for one self operator per order, to be applied using contract().
-     *         Their signs and conventions are inherited from those kernels.
-     */
     LIBEWALD_HOST_DEVICE void self(
         libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
@@ -1234,26 +1015,19 @@ class SpatialDerivativeBundle
     }
 
     /** @brief Apply a bundle operator to one source and pack the field values.
-     * @param op Operator pack from real_space() or self(), or one real-valued
-     *        component of the split complex reciprocal operator. The evaluator
-     *        handles the real and imaginary Fourier components separately.
+     * @param op Self-operator pack. Pair and Fourier evaluations return fields directly.
      * @param source Source tensor or compatible tensor view in the base kernel's
      *        representation, with the same component meaning and shape.
      * @return Field and derivatives in result_layout, without a target-moment
      *         contraction or a sum over other sources.
      */
-    template <class Operator, detail::TensorArgument Source>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract(const Operator& op,
-                                                            const Source&   source) const noexcept
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract(const self_operator_type& op,
+                                                            const Source& source) const noexcept
     {
         result_type result{};
-        if constexpr (std::same_as<std::remove_cvref_t<Operator>, reciprocal_component_type>)
-            return contract_component(op, source);
-        else
-        {
-            contract_pack(result, op, source, orders{});
-            return result;
-        }
+        contract_pack(result, op, source, orders{});
+        return result;
     }
 };
 

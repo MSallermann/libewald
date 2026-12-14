@@ -1,4 +1,5 @@
 #pragma once
+#include <libewald/core/reciprocal_operator.hpp>
 
 /** @file coupled_yukawa.hpp
  * @brief Example of a custom two-component interaction, unrelated to multipoles.
@@ -13,7 +14,8 @@ namespace example
  *
  * M = [[2, 0.4], [0.4, 1]] is fixed under cell deformation. The sources are
  * two coupled scalar quantities, not Cartesian vectors. This example uses a
- * packed scalar operator and a custom contraction to apply the fixed matrix.
+ * direct pair evaluation and a dense rank-two Fourier map. Self and strain
+ * terms use a packed scalar coefficient and a custom matrix contraction.
  * No energy, force, or multipole metadata is required by the summation.
  */
 class CoupledYukawaKernel
@@ -47,17 +49,20 @@ class CoupledYukawaKernel
         return a == b ? (a == 0 ? 2.0 : 1.0) : 0.4;
     }
 
-    void real_space(
-        const coordinate_type&                                      r,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    template <class Source>
+    result_type evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
-        radial_.real_space(r, libewald::TensorView<double>(&output.radial));
+        libewald::Tensor<double> unit;
+        unit() = 1;
+        return contract(Operator{radial_.evaluate_real_space(r, unit)()}, source);
     }
-    void reciprocal_space(
-        const coordinate_type&                                            k,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+    auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
     {
-        radial_.reciprocal_space(k, libewald::TensorView<double>(&output.radial));
+        libewald::DenseReciprocalOperator<result_type, libewald::Tensor<double, 2, 2>> result{};
+        const auto radial = radial_.prepare_reciprocal_space(k).real();
+        for (std::size_t a = 0; a < 2; ++a)
+            for (std::size_t b = 0; b < 2; ++b) result.real(a, b) = radial * coupling(a, b);
+        return result;
     }
     void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {
@@ -134,46 +139,42 @@ class CoupledYukawaGradientKernel
     constexpr auto source_shape() const noexcept { return source_type::extents; }
     constexpr auto result_shape() const noexcept { return result_type::extents; }
 
-    using real_space_operator_type = libewald::Tensor<double, 2, 3, 2>;
-    using reciprocal_space_operator_type =
-        libewald::SplitComplexOperator<real_space_operator_type, false, true>;
-    using self_operator_type     = real_space_operator_type;
+    using self_operator_type     = libewald::Tensor<double, 2, 3, 2>;
     using zero_mode_context_type = CoupledYukawaKernel::zero_mode_context_type;
 
     CoupledYukawaGradientKernel(double alpha, double kappa) : radial_(alpha, kappa) {}
 
-    void real_space(
-        const coordinate_type&                                      r,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    template <class Source>
+    result_type evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
         double r2 = 0;
         for (std::size_t c = 0; c < 3; ++c) r2 += r(c) * r(c);
         coordinate_type radial_axis;
         radial_axis(0) = std::sqrt(r2);
-        // For a radial function, dK/d epsilon_xx at (r,0,0) equals r g'(r).
+        // At (r,0,0), the scalar xx strain response is r*g'(r).
         libewald::Tensor<double> radial_value;
         radial_.real_space_strain(radial_axis, 0, 0, radial_value.view());
-        const double             factor = radial_value() / r2;
-        real_space_operator_type result;
+        const double factor = radial_value() / r2;
+        result_type  result;
         for (std::size_t a = 0; a < 2; ++a)
-            for (std::size_t c = 0; c < 3; ++c)
-                for (std::size_t b = 0; b < 2; ++b)
-                    result(a, c, b) = CoupledYukawaKernel::coupling(a, b) * factor * r(c);
-        libewald::detail::write_kernel_output(output, result);
+        {
+            double coupled_source = 0;
+            for (std::size_t b = 0; b < 2; ++b)
+                coupled_source += CoupledYukawaKernel::coupling(a, b) * source(b);
+            for (std::size_t c = 0; c < 3; ++c) result(a, c) = factor * r(c) * coupled_source;
+        }
+        return result;
     }
-    void reciprocal_space(
-        const coordinate_type&                                            k,
-        libewald::detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+
+    auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
     {
-        reciprocal_space_operator_type result;
-        libewald::Tensor<double>       radial_value;
-        radial_.reciprocal_space(k, radial_value.view());
-        const double factor = radial_value();
+        libewald::DenseReciprocalOperator<result_type, libewald::Tensor<double, 2, 3, 2>> result{};
+        const double radial = radial_.prepare_reciprocal_space(k).real();
         for (std::size_t a = 0; a < 2; ++a)
             for (std::size_t c = 0; c < 3; ++c)
                 for (std::size_t b = 0; b < 2; ++b)
-                    result.imaginary(a, c, b) = CoupledYukawaKernel::coupling(a, b) * factor * k(c);
-        libewald::detail::write_kernel_output(output, result);
+                    result.imaginary(a, c, b) = CoupledYukawaKernel::coupling(a, b) * radial * k(c);
+        return result;
     }
     void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
     {

@@ -348,6 +348,14 @@ struct DampedPairKernel : SymmetricMultipoleKernel<SourceRank, Order + 1>
     {
         return spatial_derivative_kernel<D>{};
     }
+    template <class Source>
+    auto evaluate_real_space(const typename Base::coordinate_type& r, const Source& source) const
+    {
+        auto       value      = Base::evaluate_real_space(r, source);
+        const auto correction = Base(0.9).evaluate_real_space(r, source);
+        for (std::size_t c = 0; c < value.size; ++c) value.data()[c] -= correction.data()[c];
+        return value;
+    }
     void real_space(const typename Base::coordinate_type& r,
                     libewald::detail::kernel_output_t<typename Base::real_space_operator_type>
                         output) const noexcept
@@ -709,6 +717,52 @@ TEST_CASE("Prepared reciprocal strain can reduce a tesseral target spectrum",
 namespace
 {
 template <class Kernel>
+auto reciprocal_operator_reference(const Kernel&                           kernel,
+                                   const typename Kernel::coordinate_type& k,
+                                   const typename Kernel::source_type&     sr,
+                                   const typename Kernel::source_type&     si)
+{
+    return detail::apply_reciprocal_operator(
+        kernel, kernel_test::reciprocal_space(kernel, k), sr, si);
+}
+template <class Kernel, std::size_t MaxOrder>
+auto reciprocal_operator_reference(const SpatialDerivativeBundle<Kernel, MaxOrder>& bundle,
+                                   const typename Kernel::coordinate_type&          k,
+                                   const typename Kernel::source_type&              sr,
+                                   const typename Kernel::source_type&              si)
+{
+    using Result = typename SpatialDerivativeBundle<Kernel, MaxOrder>::result_type;
+    SplitComplexOperator<Result> result{};
+    [&]<std::size_t... Order>(std::index_sequence<Order...>)
+    {
+        const auto one = [&]<std::size_t D>()
+        {
+            const auto derivative = [&]
+            {
+                if constexpr (D == 0)
+                    return bundle.kernel();
+                else
+                    return bundle.kernel().template spatial_derivative<D>();
+            }();
+            const auto value = reciprocal_operator_reference(derivative, k, sr, si);
+            detail::spatial_derivative::pack_derivative<
+                Result,
+                MaxOrder,
+                D,
+                detail::spatial_derivative::symmetric_rank<Kernel>>(result.real, value.real);
+            detail::spatial_derivative::pack_derivative<
+                Result,
+                MaxOrder,
+                D,
+                detail::spatial_derivative::symmetric_rank<Kernel>>(result.imaginary,
+                                                                    value.imaginary);
+        };
+        (one.template operator()<Order>(), ...);
+    }(std::make_index_sequence<MaxOrder + 1>{});
+    return result;
+}
+
+template <class Kernel>
 void check_separable_reciprocal(const Kernel& kernel)
 {
     typename Kernel::source_type sr{}, si{};
@@ -727,11 +781,10 @@ void check_separable_reciprocal(const Kernel& kernel)
     for (double x : {0.0, 0.31})
     {
         typename Kernel::coordinate_type k;
-        k(0)             = x;
-        k(1)             = -0.47;
-        k(2)             = 0.63;
-        const auto dense = detail::apply_reciprocal_operator(
-            kernel, kernel_test::reciprocal_space(kernel, k), sr, si);
+        k(0)                = x;
+        k(1)                = -0.47;
+        k(2)                = 0.63;
+        const auto dense    = reciprocal_operator_reference(kernel, k, sr, si);
         const auto factored = kernel.prepare_reciprocal_space(k).apply(sr, si);
         for (std::size_t c = 0; c < tr.size; ++c)
         {
@@ -833,29 +886,39 @@ TEST_CASE("Tesseral reciprocal strain accepts a tesseral target axis", "[strain]
     }
 }
 
-TEST_CASE("Derived reciprocal kernels retain their dense override unless explicitly opted in",
+TEST_CASE("Derived reciprocal kernels explicitly override their prepared Fourier map",
           "[particle_mesh]")
 {
     struct ModifiedKernel : SymmetricMultipoleKernel<1, 1>
     {
-        using SymmetricMultipoleKernel<1, 1>::SymmetricMultipoleKernel;
-        void reciprocal_space(
-            const coordinate_type&                                  k,
-            detail::kernel_output_t<reciprocal_space_operator_type> output) const noexcept
+        using Base = SymmetricMultipoleKernel<1, 1>;
+        using Base::Base;
+        auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
         {
-            reciprocal_space_operator_type op;
-            SymmetricMultipoleKernel<1, 1>::reciprocal_space(k, detail::kernel_output(op));
-            for (std::size_t c = 0; c < op.size; ++c) op.data()[c] *= 0.7;
-            detail::write_kernel_output(output, op);
+            auto op = Base::prepare_reciprocal_space(k);
+            for (std::size_t c = 0; c < result_type::size; ++c)
+            {
+                op.field.real.data()[c] *= 0.7;
+                op.field.imaginary.data()[c] *= 0.7;
+            }
+            return op;
         }
     };
-    static_assert(!detail::PreparedReciprocalKernel<ModifiedKernel>);
     const ModifiedKernel            kernel(0.7);
     ModifiedKernel::coordinate_type k;
-    k(0)                = 0.3;
-    k(1)                = -0.4;
-    k(2)                = 0.5;
-    const auto expected = kernel_test::reciprocal_space(kernel, k);
-    const auto actual   = detail::ReciprocalPreparation<ModifiedKernel>::prepare(kernel, k);
-    for (std::size_t c = 0; c < actual.size; ++c) REQUIRE(actual.data()[c] == expected.data()[c]);
+    k(0) = 0.3;
+    k(1) = -0.4;
+    k(2) = 0.5;
+    ModifiedKernel::source_type source;
+    source(0) = 0.8;
+    source(1) = -0.3;
+    source(2) = 0.2;
+    const auto expected =
+        ModifiedKernel::Base(0.7).prepare_reciprocal_space(k).apply(source, source);
+    const auto actual = kernel.prepare_reciprocal_space(k).apply(source, source);
+    for (std::size_t c = 0; c < actual.real.size; ++c)
+    {
+        REQUIRE(actual.real.data()[c] == Catch::Approx(0.7 * expected.real.data()[c]));
+        REQUIRE(actual.imaginary.data()[c] == Catch::Approx(0.7 * expected.imaginary.data()[c]));
+    }
 }

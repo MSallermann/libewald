@@ -399,13 +399,14 @@ by a wavevector component. Modes on coordinate planes are therefore included.
 Volume, assignment correction, conjugate-mode counting and the caller's virial
 convention remain as described above.
 
-``reciprocal_space`` and the local strain-field API write their existing
-dense operators. Prepared mesh evaluation uses an explicit exact-type opt-in,
-``reciprocal_preparation_kernel``, with ``prepare_reciprocal_space(k)`` and,
-for global strain, ``prepare_reciprocal_strain(k)``. An inherited marker does not
-enable a derived kernel: a wrapper must explicitly preserve its reciprocal law.
-Spatial derivative bundles pack the field factors for all requested orders and
-project the source once per mode. Generic kernels retain dense contraction.
+Prepared field evaluation always calls ``prepare_reciprocal_space(k)`` and
+then the returned map's ``apply`` method. The map can be dense, separable, or
+custom. Global strain has a separate optional exact-type marker,
+``reciprocal_strain_preparation_kernel``, paired with
+``prepare_reciprocal_strain(k)``. An inherited marker does not enable a derived
+kernel's specialized strain contraction. The local analytical strain hooks
+continue to supply explicit operator derivatives. Spatial derivative bundles
+apply the base Fourier map once and multiply by the derivative monomials.
 
 CPU B-spline gathers reuse a compact per-particle axis stencil and factor the
 same tensor-product interpolation into z, y and x sums. This preserves the

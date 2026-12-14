@@ -177,12 +177,13 @@ void check_packed_derivatives(const Source&     source,
     r(2)   = 0.4;
     auto k = r;
     // Exercise reciprocal coordinate planes: reconstruction must not divide by k.
-    k(0)                            = 0;
-    const auto real                 = bundle.contract(kernel_test::real_space(bundle, r), source);
-    const auto self                 = bundle.contract(kernel_test::self(bundle), source);
-    const auto reciprocal           = kernel_test::reciprocal_space(bundle, k);
-    const auto reciprocal_real      = bundle.contract(reciprocal.real, source);
-    const auto reciprocal_imaginary = bundle.contract(reciprocal.imaginary, source);
+    k(0)            = 0;
+    const auto real = bundle.evaluate_real_space(r, source);
+    const auto self = bundle.contract(kernel_test::self(bundle), source);
+    const auto reciprocal =
+        bundle.prepare_reciprocal_space(k).apply(source, typename Base::source_type{});
+    const auto                            reciprocal_real      = reciprocal.real;
+    const auto                            reciprocal_imaginary = reciprocal.imaginary;
     typename Base::zero_mode_context_type context;
     context.volume                = 10;
     context.external_permittivity = 1;

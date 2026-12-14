@@ -123,6 +123,19 @@ concept KernelShape =
 template <class Kernel>
 using kernel_scalar_t = typename Kernel::coordinate_type::value_type;
 
+/// Representation selected by a kernel for its prepared Fourier-space map.
+template <class Kernel>
+using prepared_reciprocal_operator_t =
+    decltype(std::declval<const Kernel&>().prepare_reciprocal_space(
+        std::declval<const typename Kernel::coordinate_type&>()));
+
+/// The stored map must apply through a const reference, including after upload.
+template <class Operator, class Source, class Result>
+concept PreparedReciprocalOperator =
+    requires(const Operator& op, const Source& sr, const Source& si) {
+        { op.apply(sr, si) } -> std::same_as<SplitComplexOperator<Result>>;
+    };
+
 template <class T>
 struct IsSplitComplexOperator : std::false_type
 {
@@ -153,33 +166,19 @@ using split_complex_operator_component_t =
 }  // namespace detail
 
 /**
- * @brief Analytical Ewald kernel writing into caller-owned storage.
+ * @brief Ewald kernel with direct pair evaluation and a prepared Fourier map.
  *
- * All four evaluation operations overwrite their supplied output and return void.
- * Evaluation is read-only, noexcept and allocation-free. The caller provides the
- * correct shape and memory space and keeps storage alive through queued work.
- * Source/result shapes come from the kernel instance: static kernels expose
- * constexpr arrays, runtime kernels expose runtime extent sequences. Algorithms
- * may impose further requirements on supported storage and execution backends.
+ * evaluate_real_space(r, source) returns the contracted pair field. A prepared
+ * reciprocal map applies to the real and imaginary parts of a Fourier source
+ * and returns SplitComplexOperator<result_type>. Its representation is owned
+ * by the kernel: dense, separable, or another application-specific form.
+ * Neither operation requires a materialized real-space or reciprocal tensor.
  *
- * real_space(r, output), reciprocal_space(k, output) and self(output) produce
- * operators to contract with a source. zero_mode(context, position, output) produces the
- * already evaluated result. Reciprocal operators retain their real or split
- * representation, including compile-time knowledge of inactive complex parts.
- * Every zero mode accepts position. zero_mode_is_uniform() is an instance query:
- * true guarantees position independence for every valid context, including the
- * zero-mode strain response when supplied. Evaluators may then evaluate at the
- * origin once and broadcast. False allows per-target evaluation, even if a
- * particular context gives a uniform result. Strain hooks follow the same
- * output convention (see StrainKernel).
- *
- * detail::kernel_output(storage) borrows the appropriate handle: tensor views,
- * split views, or a reference to a custom structured operator. Returning owning
- * evaluation overloads are not part of this interface. Tensor allocation and
- * device transfers belong to preparation, never to per-pair/mode evaluation.
- *
- * The concept verifies signatures, not implementations or CUDA callability.
- * CUDA support must also be tested by instantiating the device evaluation path.
+ * self(output) supplies the position-independent self operator; zero_mode
+ * writes the evaluated field. Shapes and uniformity are instance queries.
+ * Host pair evaluation may throw; device operations must not throw. Per-pair
+ * evaluation and prepared-map application must be allocation-free on CUDA.
+ * This concept checks signatures, not mathematical correctness or CUDA support.
  */
 template <class Kernel>
 concept EwaldKernel =
@@ -187,22 +186,22 @@ concept EwaldKernel =
         typename Kernel::coordinate_type;
         typename Kernel::source_type;
         typename Kernel::result_type;
-        typename Kernel::real_space_operator_type;
-        typename Kernel::reciprocal_space_operator_type;
         typename Kernel::self_operator_type;
         typename Kernel::zero_mode_context_type;
-    } &&
-    requires(const Kernel&                                                            kernel,
-             const typename Kernel::coordinate_type&                                  coordinate,
-             const typename Kernel::zero_mode_context_type&                           context,
-             detail::kernel_output_t<typename Kernel::real_space_operator_type>       real,
-             detail::kernel_output_t<typename Kernel::reciprocal_space_operator_type> reciprocal,
-             detail::kernel_output_t<typename Kernel::self_operator_type>             self,
-             detail::kernel_output_t<typename Kernel::result_type>                    result) {
+    } && requires(const Kernel&                                                kernel,
+                  const typename Kernel::coordinate_type&                      coordinate,
+                  const typename Kernel::zero_mode_context_type&               context,
+                  const typename Kernel::source_type&                          source,
+                  detail::kernel_output_t<typename Kernel::self_operator_type> self,
+                  detail::kernel_output_t<typename Kernel::result_type>        result) {
         { kernel.source_shape() } noexcept -> detail::KernelShape;
         { kernel.result_shape() } noexcept -> detail::KernelShape;
-        { kernel.real_space(coordinate, real) } noexcept -> std::same_as<void>;
-        { kernel.reciprocal_space(coordinate, reciprocal) } noexcept -> std::same_as<void>;
+        {
+            kernel.evaluate_real_space(coordinate, source)
+        } -> std::same_as<typename Kernel::result_type>;
+        requires detail::PreparedReciprocalOperator<detail::prepared_reciprocal_operator_t<Kernel>,
+                                                    typename Kernel::source_type,
+                                                    typename Kernel::result_type>;
         { kernel.self(self) } noexcept -> std::same_as<void>;
         { kernel.zero_mode_is_uniform() } noexcept -> std::same_as<bool>;
         { kernel.zero_mode(context, coordinate, result) } noexcept -> std::same_as<void>;

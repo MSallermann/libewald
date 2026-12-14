@@ -152,12 +152,11 @@ struct CountingPairKernel : libewald::CoulombPotentialKernel<>
         : libewald::CoulombPotentialKernel<>(0.7), calls(&count)
     {
     }
-    void real_space(
-        const coordinate_type&                                      r,
-        libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
+    template <class Source>
+    result_type evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
         calls->fetch_add(1, std::memory_order_relaxed);
-        libewald::CoulombPotentialKernel<>::real_space(r, output);
+        return libewald::CoulombPotentialKernel<>::evaluate_real_space(r, source);
     }
 };
 struct CountPairs

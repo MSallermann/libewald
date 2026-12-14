@@ -23,7 +23,7 @@ namespace libewald
 {
 namespace detail
 {
-/// @brief Kernel whose real-space operator can be applied by tensor contraction.
+/// @brief Kernel supplying direct pair evaluation.
 template <class Kernel>
 concept RealSpaceSummationKernel =
     EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
@@ -31,9 +31,7 @@ concept RealSpaceSummationKernel =
     std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
     std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
     TensorArgument<typename Kernel::result_type> &&
-    KernelOperatorContractible<Kernel,
-                               typename Kernel::real_space_operator_type,
-                               typename Kernel::source_type>;
+    DirectRealSpaceKernel<Kernel, typename Kernel::source_type>;
 
 /// @brief Return whether a Cartesian vector is exactly the origin.
 template <std::floating_point Real>
@@ -63,7 +61,6 @@ template <class Kernel,
           class Positions,
           class Sources,
           class Neighbors,
-          class Layout,
           class Result,
           class ObservePair>
 LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
@@ -74,7 +71,6 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     const Sources&                               sources,
     const Neighbors&                             neighbors,
     std::size_t                                  target,
-    const Layout&                                layout,
     Result                                       result,
     const ObservePair&                           observe_pair)
 {
@@ -82,7 +78,7 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     const auto offsets   = logical_offsets<0, result_type::rank>(result);
     const auto add_image = [&](std::size_t source, const auto& image)
     {
-        const auto value = evaluate_real_space_with_kernel(kernel, image, sources[source], layout);
+        const auto value = kernel.evaluate_real_space(image, sources[source]);
         observe_pair(target, source, image, value);
         for (std::size_t component = 0; component < result_type::size; ++component)
             result.data()[offsets[component]] += value.data()[component];
@@ -128,7 +124,6 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
                                  sources,
                                  neighbors,
                                  target,
-                                 NoPreparedContractionLayout{},
                                  result,
                                  [](auto, auto, const auto&, const auto&) {});
 }
@@ -139,7 +134,6 @@ template <class Kernel,
           class Neighbors,
           class Results,
           class Executor,
-          class Layout          = NoPreparedContractionLayout,
           bool Add              = false,
           class PairAccumulator = IgnoreRealSpacePairs>
 struct RealSpaceTarget
@@ -152,7 +146,6 @@ struct RealSpaceTarget
     Sources                                                         sources;
     typename ExecutionMemory<Executor>::template Capture<Neighbors> neighbors;
     Results                                                         results;
-    Layout                                                          layout;
     PairAccumulator                                                 pairs{};
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t target) const
@@ -169,7 +162,6 @@ struct RealSpaceTarget
             sources,
             neighbors,
             target,
-            layout,
             total.view(),
             [&](std::size_t i, std::size_t j, const auto& image, const auto& value)
             { pairs.accumulate(i, j, image, value, pair_total); });
@@ -237,34 +229,25 @@ void evaluate_real_space_into(const PeriodicCell<detail::kernel_scalar_t<Kernel>
     if (!neighbors.translations() ||
         neighbors.translation_scalar_size() != sizeof(detail::kernel_scalar_t<Kernel>))
         throw std::invalid_argument("Real-space neighbors need a matching translation table");
-    const auto p   = detail::borrow_field(positions);
-    const auto s   = detail::borrow_field(sources);
-    const auto run = [&]<class Layout>(const Layout& layout)
+    const auto p      = detail::borrow_field(positions);
+    const auto s      = detail::borrow_field(sources);
+    const auto submit = [&]<bool Add>()
     {
-        const auto submit = [&]<bool Add>()
-        {
-            executor.for_each(positions.size(),
-                              detail::RealSpaceTarget<Kernel,
-                                                      decltype(p),
-                                                      decltype(s),
-                                                      Neighbors,
-                                                      decltype(results),
-                                                      Executor,
-                                                      Layout,
-                                                      Add,
-                                                      PairAccumulator>{
-                                  cell, kernel, cutoff, p, s, neighbors, results, layout, pairs});
-        };
-        if (write == WriteMode::add)
-            submit.template operator()<true>();
-        else
-            submit.template operator()<false>();
+        executor.for_each(positions.size(),
+                          detail::RealSpaceTarget<Kernel,
+                                                  decltype(p),
+                                                  decltype(s),
+                                                  Neighbors,
+                                                  decltype(results),
+                                                  Executor,
+                                                  Add,
+                                                  PairAccumulator>{
+                              cell, kernel, cutoff, p, s, neighbors, results, pairs});
     };
-    using Operator = typename Kernel::real_space_operator_type;
-    if constexpr (detail::TensorArgument<Operator> && std::default_initializable<Operator>)
-        run(make_contraction_layout(Operator{}, s[0]));
+    if (write == WriteMode::add)
+        submit.template operator()<true>();
     else
-        run(detail::NoPreparedContractionLayout{});
+        submit.template operator()<false>();
 }
 
 }  // namespace libewald

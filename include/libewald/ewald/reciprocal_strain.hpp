@@ -18,11 +18,11 @@ namespace libewald
 namespace detail
 {
 template <class Kernel>
-concept PreparedReciprocalStrainKernel =
-    PreparedReciprocalKernel<Kernel> &&
-    requires(const Kernel& kernel, const typename Kernel::coordinate_type& k) {
-        kernel.prepare_reciprocal_strain(k);
-    };
+concept PreparedReciprocalStrainKernel = requires {
+    requires std::same_as<Kernel, typename Kernel::reciprocal_strain_preparation_kernel>;
+} && requires(const Kernel& kernel, const typename Kernel::coordinate_type& k) {
+    kernel.prepare_reciprocal_strain(k);
+};
 
 /**
  * Selects the implementation used to build the strain operator for one

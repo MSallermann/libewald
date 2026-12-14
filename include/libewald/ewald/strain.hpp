@@ -24,6 +24,7 @@
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/kernel_contraction.hpp>
+#include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <utility>
 
 namespace libewald
@@ -197,13 +198,51 @@ class StrainDerivativeKernel
      * @param kernel Base kernel, including its current numerical parameters.
      *        Passed by value and moved into the adapter.
      */
-    explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel)) {}
+    LIBEWALD_HOST_DEVICE explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel))
+    {
+    }
 
     /** @brief Inspect the stored base kernel without copying it.
      * @return Const reference valid for the lifetime of this adapter. Evaluators
      *         can also use it to access specialized global contractions.
      */
     [[nodiscard]] LIBEWALD_HOST_DEVICE const Kernel& kernel() const noexcept { return kernel_; }
+
+    template <class Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
+                                                                       const Source& source) const
+    {
+        result_type result{};
+        for (std::size_t a = 0; a < 3; ++a)
+            for (std::size_t b = 0; b < 3; ++b)
+            {
+                typename Kernel::real_space_operator_type op;
+                kernel_.real_space_strain(r, a, b, detail::kernel_output(op));
+                const auto value = detail::contract_with_kernel(kernel_, op, source);
+                for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+                    result.data()[c * 9 + a * 3 + b] = value.data()[c];
+            }
+        return result;
+    }
+
+    struct PreparedReciprocal
+    {
+        Kernel                         kernel;
+        reciprocal_space_operator_type op;
+        template <class Source>
+        [[nodiscard]] LIBEWALD_HOST_DEVICE auto apply(const Source& sr, const Source& si) const
+        {
+            return detail::apply_reciprocal_operator(StrainDerivativeKernel(kernel), op, sr, si);
+        }
+    };
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE PreparedReciprocal
+    prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        PreparedReciprocal prepared{kernel_, {}};
+        reciprocal_space(k, detail::kernel_output(prepared.op));
+        return prepared;
+    }
 
     /** @brief Build the nine real-space operator derivatives for one pair image.
      * @param r Source-to-target displacement including the periodic translation,

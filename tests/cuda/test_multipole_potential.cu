@@ -42,11 +42,9 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
     typename Kernel::source_type source;
     for (std::size_t c = 0; c < source.size; ++c) source.data()[c] = 0.2 + 0.03 * c;
     libewald::Tensor<double, 25> result;
-    result(0) = first_component(
-        libewald::detail::contract_with_kernel(kernel, kernel_test::real_space(kernel, r), source));
+    result(0)             = first_component(kernel.evaluate_real_space(r, source));
     const auto derivative = kernel.template spatial_derivative<1>();
-    const auto gradient   = libewald::detail::contract_with_kernel(
-        derivative, kernel_test::real_space(derivative, r), source);
+    const auto gradient   = derivative.evaluate_real_space(r, source);
     for (std::size_t a = 0; a < 3; ++a) result(1 + a) = gradient.data()[a];
     typename Kernel::self_operator_type device_self;
     kernel.self(libewald::detail::kernel_output(device_self));
@@ -54,20 +52,9 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
         first_component(libewald::detail::contract_with_kernel(kernel, device_self, source));
     // The host-prepared operator is an independent check of device self evaluation.
     for (std::size_t c = 0; c < self.size; ++c) result(4) += device_self.data()[c] - self.data()[c];
-    const auto reciprocal = kernel_test::reciprocal_space(kernel, r);
-    if constexpr (requires {
-                      reciprocal.real;
-                      reciprocal.imaginary;
-                  })
-    {
-        result(5) = first_component(
-            libewald::detail::contract_with_kernel(kernel, reciprocal.real, source));
-        result(6) = first_component(
-            libewald::detail::contract_with_kernel(kernel, reciprocal.imaginary, source));
-    }
-    else
-        result(5) =
-            first_component(libewald::detail::contract_with_kernel(kernel, reciprocal, source));
+    const auto reciprocal = bundle.prepare_reciprocal_space(r).apply(source, source);
+    result(5)             = first_component(reciprocal.real);
+    result(6)             = first_component(reciprocal.imaginary);
     typename Kernel::zero_mode_context_type context;
     context.volume                = 7.;
     context.external_permittivity = 1.;
@@ -78,7 +65,7 @@ LIBEWALD_HOST_DEVICE libewald::Tensor<double, 25> evaluate(
         for (std::size_t b = 0; b < 3; ++b)
             result(8 + 3 * a + b) =
                 first_component(kernel_test::zero_mode_strain(kernel, context, r, a, b));
-    const auto values   = bundle.contract(kernel_test::real_space(bundle, r), source);
+    const auto values   = bundle.evaluate_real_space(r, source);
     const auto boundary = kernel_test::zero_mode(bundle, context, r);
     for (std::size_t c = 0; c < 4; ++c)
     {

@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "../common/kernel_value.hpp"
+#include "../common/prepared_kernel.hpp"
 #include "../common/reciprocal_reference.hpp"
 
 namespace
@@ -42,6 +43,18 @@ struct ImaginaryDerivativeKernel
     {
     };
 
+    template <class Source>
+    LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
+                                                         const Source&          source) const
+    {
+        real_space_operator_type op;
+        real_space(r, libewald::detail::kernel_output(op));
+        return libewald::detail::contract_with_kernel(*this, op, source);
+    }
+    LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        return kernel_test::prepare_operator_reference(*this, k);
+    }
     void real_space(
         const coordinate_type&,
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept

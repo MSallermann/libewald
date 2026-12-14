@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
@@ -10,6 +11,36 @@
 
 namespace
 {
+template <class Kernel, std::size_t MaxOrder, class Source>
+auto operator_reference(const libewald::SpatialDerivativeBundle<Kernel, MaxOrder>& bundle,
+                        const typename Kernel::coordinate_type&                    r,
+                        const Source&                                              source)
+{
+    typename libewald::SpatialDerivativeBundle<Kernel, MaxOrder>::result_type result{};
+    [&]<std::size_t... Order>(std::index_sequence<Order...>)
+    {
+        const auto one = [&]<std::size_t D>()
+        {
+            const auto derivative = [&]
+            {
+                if constexpr (D == 0)
+                    return bundle.kernel();
+                else
+                    return bundle.kernel().template spatial_derivative<D>();
+            }();
+            const auto value = libewald::detail::contract_with_kernel(
+                derivative, kernel_test::real_space(derivative, r), source);
+            libewald::detail::spatial_derivative::pack_derivative<
+                decltype(result),
+                MaxOrder,
+                D,
+                libewald::detail::spatial_derivative::symmetric_rank<Kernel>>(result, value);
+        };
+        (one.template operator()<Order>(), ...);
+    }(std::make_index_sequence<MaxOrder + 1>{});
+    return result;
+}
+
 template <class Kernel, std::size_t Order = 2>
 void check_fused_pair()
 {
@@ -37,10 +68,9 @@ void check_fused_pair()
             r(0)                 = Real(0.6 + sample * 0.3);
             r(1)                 = Real(-0.4 + sample * 0.1);
             r(2)                 = Real(0.8 - sample * 0.2);
-            const auto reference = bundle.contract(kernel_test::real_space(bundle, r), strided);
-            const auto actual =
-                libewald::detail::evaluate_real_space_with_kernel(bundle, r, strided);
-            double error = 0, norm = 0;
+            const auto reference = operator_reference(bundle, r, strided);
+            const auto actual    = bundle.evaluate_real_space(r, strided);
+            double     error = 0, norm = 0;
             for (std::size_t i = 0; i < actual.size; ++i)
             {
                 REQUIRE(std::isfinite(actual.data()[i]));
@@ -75,16 +105,14 @@ struct Calls
 template <std::size_t Order, bool Shared, bool Fused>
 struct ExponentialKernel
 {
-    using scalar_type                    = double;
-    using coordinate_type                = libewald::Tensor<double, 3>;
-    using source_type                    = libewald::Tensor<double>;
-    using result_type                    = libewald::detail::CartesianTensor<Order, double>;
-    using real_space_operator_type       = result_type;
-    using reciprocal_space_operator_type = result_type;
-    using self_operator_type             = result_type;
-    using zero_mode_context_type         = EmptyContext;
-    using real_space_preparation_kernel  = std::conditional_t<Shared, ExponentialKernel, void>;
-    using real_space_contraction_kernel  = std::conditional_t<Fused, ExponentialKernel, void>;
+    using scalar_type                   = double;
+    using coordinate_type               = libewald::Tensor<double, 3>;
+    using source_type                   = libewald::Tensor<double>;
+    using result_type                   = libewald::detail::CartesianTensor<Order, double>;
+    using self_operator_type            = result_type;
+    using zero_mode_context_type        = EmptyContext;
+    using real_space_preparation_kernel = std::conditional_t<Shared, ExponentialKernel, void>;
+    using real_space_contraction_kernel = std::conditional_t<Fused, ExponentialKernel, void>;
     template <std::size_t Additional>
     using spatial_derivative_kernel = ExponentialKernel<Order + Additional, Shared, Fused>;
     Calls* calls;
@@ -115,23 +143,19 @@ struct ExponentialKernel
         result.data()[0] = radial * source;
         return result;
     }
-    void real_space_prepared(double                                         radial,
-                             libewald::detail::kernel_output_t<result_type> out) const noexcept
+    template <class Source>
+    result_type evaluate_real_space_prepared(double radial, const Source& source) const noexcept
     {
-        ++calls->operators;
-        result_type result;
-        result.data()[0] = radial;
-        libewald::detail::write_kernel_output(out, result);
+        return contract_real_space_prepared(radial, source());
     }
-    void real_space(const coordinate_type&                         r,
-                    libewald::detail::kernel_output_t<result_type> out) const noexcept
+    template <class Source>
+    result_type evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
-        real_space_prepared(prepare_real_space<0>(r), out);
+        return evaluate_real_space_prepared(prepare_real_space<0>(r), source);
     }
-    void reciprocal_space(const coordinate_type&,
-                          libewald::detail::kernel_output_t<result_type> out) const noexcept
+    auto prepare_reciprocal_space(const coordinate_type&) const noexcept
     {
-        libewald::detail::write_kernel_output(out, result_type{});
+        return libewald::DenseReciprocalOperator<result_type, result_type>{};
     }
     void self(libewald::detail::kernel_output_t<result_type> out) const noexcept
     {
@@ -155,13 +179,14 @@ void check_generic_bundle()
     r(0) = 0.3;
     typename Kernel::source_type source;
     source()          = 1.7;
-    const auto actual = libewald::detail::evaluate_real_space_with_kernel(bundle, r, source);
+    const auto actual = bundle.evaluate_real_space(r, source);
     REQUIRE(calls.prepare == (Shared ? 1 : 3));
     REQUIRE(calls.source == (Fused ? 1 : 0));
-    REQUIRE(calls.operators == (Fused ? 0 : 3));
-    REQUIRE(calls.contractions == (Fused ? 3 : 0));
-    const auto reference = bundle.contract(kernel_test::real_space(bundle, r), source);
-    for (std::size_t i = 0; i < actual.size; ++i) REQUIRE(actual.data()[i] == reference.data()[i]);
+    REQUIRE(calls.operators == 0);
+    REQUIRE(calls.contractions == 3);
+    for (std::size_t i = 0; i < actual.size; ++i)
+        REQUIRE(actual.data()[i] ==
+                ((i == 0 || i == 1 || i == 4) ? std::exp(r(0)) * source() : 0.0));
 }
 }  // namespace
 
@@ -186,12 +211,11 @@ TEST_CASE("Non-multipole bundles independently opt into shared and fused evaluat
     check_generic_bundle<true, true>();
 }
 
-TEST_CASE("Inherited direct pair hooks do not override derived kernel laws", "[real_space][fusion]")
+TEST_CASE("Derived kernels explicitly implement their pair law", "[real_space][fusion]")
 {
     using Base = ExponentialKernel<0, true, true>;
     struct Direct : Base
     {
-        using real_space_evaluation_kernel = Direct;
         result_type evaluate_real_space(const coordinate_type& r,
                                         const source_type&     source) const noexcept
         {
@@ -200,33 +224,33 @@ TEST_CASE("Inherited direct pair hooks do not override derived kernel laws", "[r
     };
     struct Modified : Direct
     {
-        void real_space(const coordinate_type&,
-                        libewald::detail::kernel_output_t<result_type> out) const noexcept
+        result_type evaluate_real_space(const coordinate_type&,
+                                        const source_type& source) const noexcept
         {
             result_type result;
-            result() = 42;
-            libewald::detail::write_kernel_output(out, result);
+            result() = 42 * source();
+            return result;
         }
     };
     static_assert(libewald::detail::DirectRealSpaceKernel<Direct, Base::source_type>);
-    static_assert(!libewald::detail::DirectRealSpaceKernel<Modified, Base::source_type>);
+    static_assert(libewald::detail::DirectRealSpaceKernel<Modified, Base::source_type>);
     Calls    calls;
     Modified modified;
     modified.calls = &calls;
     Base::coordinate_type r;
     Base::source_type     source;
     source()          = 2;
-    const auto actual = libewald::detail::evaluate_real_space_with_kernel(modified, r, source);
+    const auto actual = modified.evaluate_real_space(r, source);
     REQUIRE(actual() == 84);
     REQUIRE(calls.prepare == 0);
 }
 
-TEST_CASE("Bundle fallback preserves custom CPU contraction exceptions", "[real_space][fusion]")
+TEST_CASE("Bundle evaluation preserves custom CPU pair exceptions", "[real_space][fusion]")
 {
     using Base = ExponentialKernel<0, false, false>;
     struct Throwing : Base
     {
-        result_type contract(const real_space_operator_type&, const source_type&) const
+        result_type evaluate_real_space(const coordinate_type&, const source_type&) const
         {
             throw std::runtime_error("custom contraction");
         }
@@ -237,8 +261,7 @@ TEST_CASE("Bundle fallback preserves custom CPU contraction exceptions", "[real_
     const libewald::SpatialDerivativeBundle<Throwing, 2> bundle(kernel);
     Base::coordinate_type                                r;
     Base::source_type                                    source;
-    REQUIRE_THROWS_AS(libewald::detail::evaluate_real_space_with_kernel(bundle, r, source),
-                      std::runtime_error);
+    REQUIRE_THROWS_AS(bundle.evaluate_real_space(r, source), std::runtime_error);
 }
 
 TEST_CASE("Inherited preparation does not bypass a modified derivative provider",
@@ -247,12 +270,12 @@ TEST_CASE("Inherited preparation does not bypass a modified derivative provider"
     using Base = ExponentialKernel<0, true, true>;
     struct Modified : Base
     {
-        void real_space(const coordinate_type&,
-                        libewald::detail::kernel_output_t<result_type> out) const noexcept
+        result_type evaluate_real_space(const coordinate_type&,
+                                        const source_type& source) const noexcept
         {
             result_type result;
-            result() = 42;
-            libewald::detail::write_kernel_output(out, result);
+            result() = 42 * source();
+            return result;
         }
     };
     Calls    calls;
@@ -261,10 +284,10 @@ TEST_CASE("Inherited preparation does not bypass a modified derivative provider"
     const libewald::SpatialDerivativeBundle<Modified, 2> bundle(kernel);
     Base::coordinate_type                                r;
     Base::source_type                                    source;
-    source()             = 2;
-    const auto actual    = libewald::detail::evaluate_real_space_with_kernel(bundle, r, source);
-    const auto reference = bundle.contract(kernel_test::real_space(bundle, r), source);
+    source()          = 2;
+    const auto actual = bundle.evaluate_real_space(r, source);
     REQUIRE(actual.data()[0] == 84);
-    for (std::size_t i = 0; i < actual.size; ++i) REQUIRE(actual.data()[i] == reference.data()[i]);
+    for (std::size_t i = 1; i < actual.size; ++i)
+        REQUIRE(actual.data()[i] == ((i == 1 || i == 4) ? 2.0 : 0.0));
     REQUIRE(calls.source == 0);
 }

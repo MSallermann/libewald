@@ -6,6 +6,7 @@
 #include <libewald/kernels/cartesian_multipole.hpp>
 
 #include "../common/kernel_value.hpp"
+#include "../common/prepared_kernel.hpp"
 
 namespace
 {
@@ -29,6 +30,18 @@ struct ScalarKernel
         source_type total_source;
     };
 
+    template <class Source>
+    LIBEWALD_HOST_DEVICE result_type evaluate_real_space(const coordinate_type& r,
+                                                         const Source&          source) const
+    {
+        real_space_operator_type op;
+        real_space(r, libewald::detail::kernel_output(op));
+        return libewald::detail::contract_with_kernel(*this, op, source);
+    }
+    LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        return kernel_test::prepare_operator_reference(*this, k);
+    }
     void real_space(
         const coordinate_type&                                      displacement,
         libewald::detail::kernel_output_t<real_space_operator_type> output) const noexcept
@@ -138,10 +151,9 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
     libewald::Tensor<double> source;
     source() = 1.3;
 
-    const auto packed_operator = kernel_test::real_space(bundle, displacement);
-    const auto packed_value    = bundle.contract(packed_operator, source);
-    const auto first           = kernel_test::real_space(Base{0.7}, displacement);
-    const auto first_value     = libewald::contract(first, source);
+    const auto packed_value = bundle.evaluate_real_space(displacement, source);
+    const auto first        = kernel_test::real_space(Base{0.7}, displacement);
+    const auto first_value  = libewald::contract(first, source);
     REQUIRE(packed_value(0, 0) == Catch::Approx(first_value(0)));
     REQUIRE(packed_value(1, 0) == Catch::Approx(first_value(1)));
     REQUIRE(packed_value(2, 0) == Catch::Approx(first_value(2)));
@@ -157,11 +169,11 @@ TEST_CASE("Spatial derivative bundles pack symmetric channels and reuse i-k fact
     wavevector(0)         = 1.1;
     wavevector(1)         = -0.8;
     wavevector(2)         = 0.5;
-    const auto reciprocal = kernel_test::reciprocal_space(bundle, wavevector);
+    const auto reciprocal = bundle.prepare_reciprocal_space(wavevector);
     const auto base       = kernel_test::reciprocal_space(Base{0.7}, wavevector);
     const auto base_value =
         libewald::detail::contract_with_kernel(Base{0.7}, base.imaginary, source);
-    const auto x_value = bundle.contract(reciprocal.real, source);
+    const auto x_value = reciprocal.apply(source, Base::source_type{}).real;
     REQUIRE(x_value(0, 1) == Catch::Approx(-wavevector(0) * base_value(0)));
     REQUIRE(x_value(1, 1) == Catch::Approx(-wavevector(0) * base_value(1)));
     REQUIRE(x_value(2, 1) == Catch::Approx(-wavevector(0) * base_value(2)));
@@ -187,15 +199,14 @@ TEST_CASE("Spatial derivative bundles retain source-component directional deriva
     direction(1) = 0.0;
     direction(2) = 0.0;
 
-    const auto       op       = kernel_test::real_space(bundle, displacement);
-    const auto       response = bundle.contract(op, direction);
+    const auto       response = bundle.evaluate_real_space(displacement, direction);
     constexpr double step     = 1.0e-6;
     auto             plus     = source;
     auto             minus    = source;
     plus(0) += step;
     minus(0) -= step;
-    const auto plus_value  = bundle.contract(op, plus);
-    const auto minus_value = bundle.contract(op, minus);
+    const auto plus_value  = bundle.evaluate_real_space(displacement, plus);
+    const auto minus_value = bundle.evaluate_real_space(displacement, minus);
     for (std::size_t component = 0; component < response.size; ++component)
         REQUIRE(response.data()[component] ==
                 Catch::Approx((plus_value.data()[component] - minus_value.data()[component]) /
@@ -262,4 +273,120 @@ TEST_CASE("Built-in kernels share allocation-free output evaluation", "[kernel][
     check_operator_output(libewald::CartesianMultipoleKernel<2, 1>(0.7));
     check_operator_output(libewald::SymmetricMultipoleKernel<2, 2>(0.7));
     check_operator_output(libewald::TesseralMultipoleKernel<2, 2>(0.7));
+}
+
+namespace
+{
+struct OperatorOnlyKernel : ScalarKernel
+{
+    void evaluate_real_space() const      = delete;
+    void prepare_reciprocal_space() const = delete;
+};
+// Legacy operator methods cannot satisfy the required pair/Fourier interface.
+static_assert(!libewald::EwaldKernel<OperatorOnlyKernel>);
+}  // namespace
+
+namespace
+{
+// A full-rank two-component Fourier symbol with no pair/operator-builder API.
+// This synthetic provider tests the protocol rather than an Ewald splitting.
+template <std::size_t Order>
+struct MatrixDerivativeKernel
+{
+    static_assert(Order <= 1);
+    using coordinate_type = libewald::Tensor<double, 3>;
+    using source_type     = libewald::Tensor<double, 2>;
+    using result_type =
+        std::conditional_t<Order == 0, libewald::Tensor<double, 2>, libewald::Tensor<double, 2, 3>>;
+    using self_operator_type     = std::conditional_t<Order == 0,
+                                                      libewald::Tensor<double, 2, 2>,
+                                                      libewald::Tensor<double, 2, 3, 2>>;
+    using zero_mode_context_type = int;
+    template <std::size_t D>
+    using spatial_derivative_kernel = MatrixDerivativeKernel<Order + D>;
+    int* applications;
+    template <std::size_t D>
+    auto spatial_derivative() const noexcept
+    {
+        return spatial_derivative_kernel<D>{applications};
+    }
+    auto source_shape() const noexcept { return source_type::extents; }
+    auto result_shape() const noexcept { return result_type::extents; }
+    bool zero_mode_is_uniform() const noexcept { return true; }
+    template <class Source>
+    result_type evaluate_real_space(const coordinate_type&, const Source&) const
+    {
+        return {};
+    }
+    void self(libewald::detail::kernel_output_t<self_operator_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, self_operator_type{});
+    }
+    void zero_mode(const int&,
+                   const coordinate_type&,
+                   libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        libewald::detail::write_kernel_output(output, result_type{});
+    }
+    struct FourierMap
+    {
+        int*            applications;
+        coordinate_type k;
+        template <class Source>
+        auto apply(const Source& sr, const Source& si) const
+        {
+            ++*applications;
+            const double real[2] = {2 * sr(0) + .4 * sr(1), .4 * sr(0) + sr(1)};
+            const double imag[2] = {2 * si(0) + .4 * si(1), .4 * si(0) + si(1)};
+            libewald::SplitComplexOperator<result_type> result{};
+            for (std::size_t c = 0; c < 2; ++c)
+                if constexpr (Order == 0)
+                {
+                    result.real(c)      = real[c];
+                    result.imaginary(c) = imag[c];
+                }
+                else
+                    for (std::size_t a = 0; a < 3; ++a)
+                    {
+                        result.real(c, a)      = -k(a) * imag[c];
+                        result.imaginary(c, a) = k(a) * real[c];
+                    }
+            return result;
+        }
+    };
+    auto prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        return FourierMap{applications, k};
+    }
+};
+}  // namespace
+
+TEST_CASE("Derivative bundles apply a full-rank Fourier map once", "[kernel][derivatives]")
+{
+    int                                                                   applications = 0;
+    const MatrixDerivativeKernel<0>                                       kernel{&applications};
+    const libewald::SpatialDerivativeBundle<MatrixDerivativeKernel<0>, 1> bundle(kernel);
+    MatrixDerivativeKernel<0>::coordinate_type                            k;
+    k(0) = 0;
+    k(1) = -.3;
+    k(2) = .6;
+    MatrixDerivativeKernel<0>::source_type sr, si;
+    sr(0)            = 1;
+    sr(1)            = 2;
+    si(0)            = -3;
+    si(1)            = 4;
+    const auto value = bundle.prepare_reciprocal_space(k).apply(sr, si);
+    REQUIRE(applications == 1);
+    const auto base     = kernel.prepare_reciprocal_space(k).apply(sr, si);
+    const auto gradient = kernel.spatial_derivative<1>().prepare_reciprocal_space(k).apply(sr, si);
+    for (std::size_t c = 0; c < 2; ++c)
+    {
+        REQUIRE(value.real(c, 0) == Catch::Approx(base.real(c)));
+        REQUIRE(value.imaginary(c, 0) == Catch::Approx(base.imaginary(c)));
+        for (std::size_t a = 0; a < 3; ++a)
+        {
+            REQUIRE(value.real(c, a + 1) == Catch::Approx(gradient.real(c, a)));
+            REQUIRE(value.imaginary(c, a + 1) == Catch::Approx(gradient.imaginary(c, a)));
+        }
+    }
 }

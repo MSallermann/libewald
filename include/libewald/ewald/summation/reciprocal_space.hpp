@@ -27,15 +27,7 @@ namespace libewald
 {
 namespace detail
 {
-template <class Kernel, class Operator, class Source>
-concept RealReciprocalOperator = KernelOperatorContractible<Kernel, Operator, Source>;
-
-template <class Kernel, class Operator, class Source>
-concept SplitComplexReciprocalOperator =
-    SplitComplexOperatorType<Operator> &&
-    KernelOperatorContractible<Kernel, split_complex_operator_component_t<Operator>, Source>;
-
-/// @brief Kernel with a reciprocal operator applicable by tensor contraction.
+/// @brief Kernel supplying a prepared Fourier map.
 template <class Kernel>
 concept ReciprocalSpaceSummationKernel =
     EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
@@ -45,13 +37,7 @@ concept ReciprocalSpaceSummationKernel =
     TensorArgument<typename Kernel::source_type> && TensorArgument<typename Kernel::result_type> &&
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
-    std::default_initializable<typename Kernel::source_type> &&
-    (RealReciprocalOperator<Kernel,
-                            typename Kernel::reciprocal_space_operator_type,
-                            typename Kernel::source_type> ||
-     SplitComplexReciprocalOperator<Kernel,
-                                    typename Kernel::reciprocal_space_operator_type,
-                                    typename Kernel::source_type>);
+    std::default_initializable<typename Kernel::source_type>;
 
 /** @brief Apply a purely real reciprocal operator to a complex structure factor. */
 template <class Kernel, class Operator, TensorArgument Source>
@@ -160,9 +146,7 @@ struct StoreReciprocalMode
                                          const typename Kernel::source_type& real,
                                          const typename Kernel::source_type& imaginary) const
     {
-        typename Kernel::reciprocal_space_operator_type op;
-        kernel.reciprocal_space(wavevectors[mode], kernel_output(op));
-        modes[mode] = apply_reciprocal_operator(kernel, op, real, imaginary);
+        modes[mode] = kernel.prepare_reciprocal_space(wavevectors[mode]).apply(real, imaginary);
     }
 };
 

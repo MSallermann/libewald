@@ -106,17 +106,19 @@ class SymmetricMultipoleKernel
         return options_;
     }
 
-    /// @brief Exact-type opt-in for separable prepared Fourier operators.
-    using reciprocal_preparation_kernel = SymmetricMultipoleKernel;
+    /// @brief Exact-type opt-in for the separable global reciprocal strain contraction.
+    using reciprocal_strain_preparation_kernel = SymmetricMultipoleKernel;
 
     /// @brief Prepare source/field factors without a dense Cartesian product.
-    [[nodiscard]] auto prepare_reciprocal_space(const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
+        const coordinate_type& k) const noexcept
     {
         return prepare_reciprocal_strain(k).value;
     }
 
     /// @brief Prepare factors and their k-gradients for the global strain reduction.
-    [[nodiscard]] auto prepare_reciprocal_strain(const coordinate_type& k) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_strain(
+        const coordinate_type& k) const noexcept
     {
         return multipole::detail::prepare_reciprocal_multipole<MultipoleOrder, field_rank, false>(
             k, alpha_, prefactor_);
@@ -145,6 +147,21 @@ class SymmetricMultipoleKernel
 
     /// Exact-type opt-in for contraction without an intermediate operator.
     using real_space_contraction_kernel = SymmetricMultipoleKernel;
+
+    template <class Preparation, detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space_prepared(const Preparation& geometry, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(geometry, prepare_real_space_source(source));
+    }
+
+    template <detail::TensorArgument Source>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
+    {
+        return contract_real_space_prepared(prepare_real_space<0>(r),
+                                            prepare_real_space_source(source));
+    }
 
     template <detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(

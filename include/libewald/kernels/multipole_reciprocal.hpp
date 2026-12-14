@@ -109,7 +109,9 @@ template <std::size_t SourceRank,
           bool        Tesseral,
           bool        TargetTesseral,
           class Real>
-auto prepare_reciprocal_multipole_target(const Tensor<Real, 3>& k, Real alpha, Real sign)
+LIBEWALD_HOST_DEVICE auto prepare_reciprocal_multipole_target(const Tensor<Real, 3>& k,
+                                                              Real                   alpha,
+                                                              Real                   sign)
 {
     using Source = std::conditional_t<Tesseral,
                                       TesseralSource<SourceRank, Real>,
@@ -191,7 +193,9 @@ auto prepare_reciprocal_multipole_target(const Tensor<Real, 3>& k, Real alpha, R
 }
 
 template <std::size_t SourceRank, std::size_t FieldRank, bool Tesseral, class Real>
-auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k, Real alpha, Real sign)
+LIBEWALD_HOST_DEVICE auto prepare_reciprocal_multipole(const Tensor<Real, 3>& k,
+                                                       Real                   alpha,
+                                                       Real                   sign)
 {
     return prepare_reciprocal_multipole_target<SourceRank, FieldRank, Tesseral, false>(
         k, alpha, sign);

@@ -122,3 +122,30 @@ TEST_CASE("Custom packed kernels use the same runtime evaluator", "[evaluation]"
     // batch, exercising shared structure-factor work without a typed wrapper.
     same<R>(r, second);
 }
+
+TEST_CASE("Operator-free kernels apply a full-rank complex Fourier map to strided sources",
+          "[evaluation][kernel]")
+{
+    using Kernel = test_support::CoupledYukawa<double>;
+    static_assert(EwaldKernel<Kernel>);
+    static_assert(!std::default_initializable<Kernel::PreparedReciprocal>);
+    const Kernel            kernel;
+    Kernel::coordinate_type k;
+    k(0)                = 0.6;
+    k(1)                = -0.3;
+    k(2)                = 0.2;
+    const auto prepared = kernel.prepare_reciprocal_space(k);
+    // Coupling matrix [[2, .4], [.4, 1]] has determinant 1.84, not zero.
+    const auto& a = prepared.map.real;
+    REQUIRE(a(0, 0) * a(1, 1) - a(0, 1) * a(1, 0) > 0);
+    double                      real_storage[] = {1, 999, 2, 999};
+    double                      imag_storage[] = {-3, 999, 4, 999};
+    TensorView<const double, 2> sr(real_storage, {2}), si(imag_storage, {2});
+    const auto                  value  = prepared.apply(sr, si);
+    const double                radial = kernel.radial.prepare_reciprocal_space(k).real();
+    // C*sr = (2.8, 2.4), C*si = (-4.4, 2.8), imaginary coefficient = .18*C.
+    REQUIRE(value.real(0) == Catch::Approx(radial * (2.8 + .18 * 4.4)));
+    REQUIRE(value.real(1) == Catch::Approx(radial * (2.4 - .18 * 2.8)));
+    REQUIRE(value.imaginary(0) == Catch::Approx(radial * (-4.4 + .18 * 2.8)));
+    REQUIRE(value.imaginary(1) == Catch::Approx(radial * (2.8 + .18 * 2.4)));
+}

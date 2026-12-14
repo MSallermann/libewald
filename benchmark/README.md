@@ -269,12 +269,17 @@ The script rejects mismatched cases or numerical/timing settings. It writes
 new evaluation is faster. Solid lines show bundles; dashed lines show the
 independent evaluations, which serve as controls because this optimization
 changes only the bundle's real-space pair path. Differences in those controls
-help assess run-to-run variability and possible compiler effects from the generic dispatch refactor. The complete operator interface remains
-available as a fallback and numerical reference; optimized kernels opt into
-fused evaluation through the mechanism described in `docs/kernels.rst`.
+help assess run-to-run variability and possible compiler effects from the generic dispatch refactor. At the measured implementation commit, the operator interface remained a
+fallback and numerical reference. The current kernel interface instead requires
+direct pair evaluation and prepared reciprocal application; see `docs/kernels.rst`.
 
 
 ### Fused bundle results (2026-12-14)
+
+These archived results measure commit `ecd6624`. The subsequent kernel-interface
+cleanup makes direct pair evaluation and prepared reciprocal application
+mandatory, including for independent derivatives. The saved timings remain a
+historical comparison and are not measurements of that later interface change.
 
 Branch `perf/fused-real-space-bundles`, implementation commit `ecd6624`, adds
 kernel opt-ins for direct real-space evaluation, shared geometry preparation,
