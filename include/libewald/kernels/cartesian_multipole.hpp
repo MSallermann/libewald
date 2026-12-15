@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <libewald/core/cartesian.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
@@ -73,14 +74,6 @@ struct MultipoleOptions
 
 namespace detail
 {
-template <std::floating_point Real, std::size_t... Axes>
-auto cartesian_tensor_type(std::index_sequence<Axes...>)
-    -> Tensor<Real, (static_cast<void>(Axes), std::size_t{3})...>;
-
-/// @brief Rank-``Rank`` Cartesian tensor with extent three on every axis.
-template <std::size_t Rank, std::floating_point Real = double>
-using CartesianTensor = decltype(cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
-
 template <std::size_t Rank>
 [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr std::array<std::size_t, Rank> cartesian_indices(
     std::size_t linear_index) noexcept
@@ -366,7 +359,7 @@ template <std::size_t         MultipoleOrder,
 class CartesianMultipoleKernel
 {
     static constexpr std::size_t operator_rank = MultipoleOrder + DerivativeOrder;
-    using operator_tensor_type                 = detail::CartesianTensor<operator_rank, Real>;
+    using operator_tensor_type                 = CartesianTensor<operator_rank, Real>;
 
    public:
     /// Rank of each source multipole.
@@ -379,9 +372,9 @@ class CartesianMultipoleKernel
     /** @brief Three-dimensional displacement or reciprocal vector. */
     using coordinate_type = Tensor<Real, 3>;
     /// Cartesian point multipole source.
-    using source_type = detail::CartesianTensor<MultipoleOrder, Real>;
+    using source_type = CartesianTensor<MultipoleOrder, Real>;
     /// Potential derivative tensor with rank ``DerivativeOrder``.
-    using result_type = detail::CartesianTensor<DerivativeOrder, Real>;
+    using result_type = CartesianTensor<DerivativeOrder, Real>;
     /// Boundary data for the uniform field zero mode.
     using zero_mode_context_type = MultipoleZeroModeContext<Real>;
 

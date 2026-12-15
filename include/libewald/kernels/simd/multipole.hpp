@@ -3,7 +3,7 @@
 /** @file kernels/simd/multipole.hpp
  * @brief Optional Highway real-space multipoles, vectorized across pairs.
  */
-#include <libewald/core/kernel_batch.hpp>
+#include <libewald/core/real_space_tile.hpp>
 #include <libewald/detail/simd/batch.hpp>
 #include <libewald/detail/simd/erfc.hpp>
 #include <libewald/kernels/simd/reciprocal.hpp>
@@ -52,7 +52,7 @@ class MultipoleKernel : public Base
     static constexpr auto F            = Base::derivative_order;
     static constexpr auto R            = M + F;
     static constexpr auto source_count = SymmetricCartesianLayout<M>::component_count;
-    std::size_t           batch_size_;
+    std::size_t           tile_size_;
 
    public:
     // The wrapper preserves the scalar radial law and prepared maps. Retain the
@@ -61,15 +61,12 @@ class MultipoleKernel : public Base
     using real_space_contraction_kernel        = MultipoleKernel;
     using reciprocal_strain_preparation_kernel = MultipoleKernel;
 
-    explicit MultipoleKernel(Real alpha, std::size_t batch_size = 32, MultipoleOptions options = {})
-        : Base(alpha, options), batch_size_(batch_size)
+    explicit MultipoleKernel(Real alpha, std::size_t tile_size = 32, MultipoleOptions options = {})
+        : Base(alpha, options), tile_size_(tile_size)
     {
-        if (batch_size == 0) throw std::invalid_argument("Real-space batch size must be positive");
+        if (tile_size == 0) throw std::invalid_argument("Real-space tile size must be positive");
     }
-    [[nodiscard]] std::size_t preferred_real_space_batch_size() const noexcept
-    {
-        return batch_size_;
-    }
+    [[nodiscard]] std::size_t preferred_real_space_tile_size() const noexcept { return tile_size_; }
     [[nodiscard]] static std::size_t vector_width() noexcept { return hn::Lanes(Tag{}); }
 
     template <std::size_t AdditionalOrder>
@@ -80,7 +77,7 @@ class MultipoleKernel : public Base
     [[nodiscard]] spatial_derivative_kernel<AdditionalOrder> spatial_derivative() const noexcept
     {
         return spatial_derivative_kernel<AdditionalOrder>(
-            this->alpha(), batch_size_, this->options());
+            this->alpha(), tile_size_, this->options());
     }
 
     [[nodiscard]] auto prepare_reciprocal_space(const typename Base::coordinate_type& k) const
@@ -89,23 +86,25 @@ class MultipoleKernel : public Base
             Base::prepare_reciprocal_space(k));
     }
 
-    void evaluate_real_space_batch(
-        TensorFieldView<const Real, 3>                            displacements,
-        const_field_view_for_tensor_t<typename Base::source_type> sources,
-        field_view_for_tensor_t<typename Base::result_type>       results) const
+    void evaluate_real_space_tile(const RealSpaceTile<typename Base::coordinate_type,
+                                                      typename Base::source_type,
+                                                      typename Base::result_type>& tile) const
     {
+        const auto displacements = tile.displacements;
+        const auto sources       = tile.sources;
+        const auto results       = tile.results;
         assert(displacements.size() == sources.size() && sources.size() == results.size());
         const auto output = component_spans(results);
-        evaluate_real_space_derivatives_batch<0>(displacements,
-                                                 sources,
-                                                 [&]<std::size_t Order>(std::size_t component)
-                                                 { return output[component]; });
+        evaluate_real_space_derivatives_tile<0>(displacements,
+                                                sources,
+                                                [&]<std::size_t Order>(std::size_t component)
+                                                { return output[component]; });
     }
 
     // Output supplies a scalar span for each native derivative component. Empty
     // spans omit redundant components; all nonempty spans cover the input pairs.
     template <std::size_t MaxOrder, class Output>
-    void evaluate_real_space_derivatives_batch(
+    void evaluate_real_space_derivatives_tile(
         TensorFieldView<const Real, 3>                            displacements,
         const_field_view_for_tensor_t<typename Base::source_type> sources,
         Output                                                    output) const
@@ -240,7 +239,7 @@ class MultipoleKernel : public Base
                 (contract.template operator()<Order>(), ...);
             }(std::make_index_sequence<MaxOrder + 1>{});
         }
-        // Scalar remainder reads only active pairs, including for tiny batches.
+        // Scalar remainder reads only active pairs, including for tiny tiles.
         for (; pair < sources.size(); ++pair)
         {
             typename Base::coordinate_type r;
@@ -281,7 +280,7 @@ template <std::size_t M, std::size_t D = 0, std::floating_point Real = double>
 using SimdTesseralMultipoleKernel =
     detail::simd::MultipoleKernel<TesseralMultipoleKernel<M, D, Real>,
                                   detail::simd::MultipoleBasis::tesseral>;
-static_assert(BatchedRealSpaceKernel<SimdCartesianMultipoleKernel<2>>);
-static_assert(BatchedRealSpaceKernel<SimdSymmetricMultipoleKernel<2>>);
-static_assert(BatchedRealSpaceKernel<SimdTesseralMultipoleKernel<2>>);
+static_assert(RealSpaceTileKernel<SimdCartesianMultipoleKernel<2>>);
+static_assert(RealSpaceTileKernel<SimdSymmetricMultipoleKernel<2>>);
+static_assert(RealSpaceTileKernel<SimdTesseralMultipoleKernel<2>>);
 }  // namespace libewald

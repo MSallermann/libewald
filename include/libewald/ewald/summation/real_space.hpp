@@ -8,10 +8,10 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
-#include <libewald/core/kernel_batch.hpp>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/core/real_space_tile.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
@@ -53,7 +53,7 @@ struct IgnoreRealSpacePairs
     LIBEWALD_HOST_DEVICE void store(std::size_t, const value_type&) const noexcept {}
 };
 
-// Shared geometry and filtering for scalar and batched evaluation.
+// Shared geometry and filtering for scalar and tiled evaluation.
 template <class Real, class Positions, class Neighbors, class Visit>
 LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
                                                  Real                      cutoff,
@@ -87,7 +87,7 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
     }
 }
 
-// Accumulate the scalar path without batch storage on either CPU or GPU.
+// Accumulate the scalar path without tile storage on either CPU or GPU.
 template <class Kernel,
           class Positions,
           class Sources,
@@ -193,20 +193,20 @@ struct RealSpaceTarget
         }
     }
 };
-// Ordinary scalar storage, component-major within each worker's batch.
+// Ordinary scalar storage, component-major within each worker's tile.
 template <class TensorType>
-class RealSpaceBatchField
+class RealSpaceTileField
 {
     using Real = typename TensorType::value_type;
     std::size_t       capacity_;
     std::vector<Real> storage_;
 
    public:
-    explicit RealSpaceBatchField(std::size_t capacity) : capacity_(capacity)
+    explicit RealSpaceTileField(std::size_t capacity) : capacity_(capacity)
     {
         if (capacity >
             static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / TensorType::size)
-            throw std::length_error("Real-space batch storage exceeds supported size");
+            throw std::length_error("Real-space tile storage exceeds supported size");
         storage_.resize(capacity * TensorType::size);
     }
     auto view(std::size_t count)
@@ -226,13 +226,13 @@ class RealSpaceBatchField
 };
 
 template <class Kernel>
-struct RealSpaceBatchScratch
+struct RealSpaceTileScratch
 {
-    RealSpaceBatchField<typename Kernel::coordinate_type> displacements;
-    RealSpaceBatchField<typename Kernel::source_type>     sources;
-    RealSpaceBatchField<typename Kernel::result_type>     results;
-    std::vector<std::size_t>                              source_indices;
-    explicit RealSpaceBatchScratch(std::size_t capacity)
+    RealSpaceTileField<typename Kernel::coordinate_type> displacements;
+    RealSpaceTileField<typename Kernel::source_type>     sources;
+    RealSpaceTileField<typename Kernel::result_type>     results;
+    std::vector<std::size_t>                             source_indices;
+    explicit RealSpaceTileScratch(std::size_t capacity)
         : displacements(capacity), sources(capacity), results(capacity), source_indices(capacity)
     {
     }
@@ -256,13 +256,13 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                                const Executor&                              executor,
                                PairAccumulator                              pairs = {})
 {
-    if constexpr (HostExecutionPolicy<Executor> && BatchedRealSpaceKernel<Kernel>)
+    if constexpr (HostExecutionPolicy<Executor> && HostRealSpaceTileKernel<Kernel>)
     {
         if (positions.empty()) return;
-        const auto capacity = kernel.preferred_real_space_batch_size();
-        if (capacity == 0) throw std::invalid_argument("Real-space batch size must be positive");
+        const auto capacity = preferred_real_space_tile_size(kernel);
+        if (capacity == 0) throw std::invalid_argument("Real-space tile size must be positive");
         // Allocate before entering worker callbacks; reuse across all their targets.
-        std::vector<RealSpaceBatchScratch<Kernel>> scratch;
+        std::vector<RealSpaceTileScratch<Kernel>> scratch;
         scratch.reserve(executor.concurrency());
         for (std::size_t worker = 0; worker < executor.concurrency(); ++worker)
             scratch.emplace_back(capacity);
@@ -270,9 +270,9 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
             positions.size(),
             [&](std::size_t target, std::size_t worker)
             {
-                auto&                                batch = scratch[worker];
-                const auto                           r     = batch.displacements.view(capacity);
-                const auto                           s     = batch.sources.view(capacity);
+                auto&                                tile = scratch[worker];
+                const auto                           r    = tile.displacements.view(capacity);
+                const auto                           s    = tile.sources.view(capacity);
                 typename Kernel::result_type         total{};
                 typename PairAccumulator::value_type pair_total{};
                 std::size_t                          count = 0;
@@ -280,11 +280,11 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                 {
                     if (count == 0) return;
                     const_field_view_for_tensor_t<typename Kernel::coordinate_type> input_r =
-                        batch.displacements.view(count);
+                        tile.displacements.view(count);
                     const_field_view_for_tensor_t<typename Kernel::source_type> input_s =
-                        batch.sources.view(count);
-                    const auto output = batch.results.view(count);
-                    kernel.evaluate_real_space_batch(input_r, input_s, output);
+                        tile.sources.view(count);
+                    const auto output = tile.results.view(count);
+                    evaluate_real_space_tile(kernel, input_r, input_s, output);
                     for (std::size_t pair = 0; pair < count; ++pair)
                     {
                         typename Kernel::coordinate_type image;
@@ -298,7 +298,7 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                             total.data()[c] += value.data()[c];
                         }
                         pairs.accumulate(
-                            target, batch.source_indices[pair], image, value, pair_total);
+                            target, tile.source_indices[pair], image, value, pair_total);
                     }
                     count = 0;
                 };
@@ -317,7 +317,7 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                         const auto dst_offsets = logical_offsets<0, Kernel::source_type::rank>(dst);
                         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
                             dst.data()[dst_offsets[c]] = src.data()[src_offsets[c]];
-                        batch.source_indices[count] = source;
+                        tile.source_indices[count] = source;
                         if (++count == capacity) flush();
                     });
                 flush();
@@ -365,7 +365,7 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
  * lists). Views, neighbor storage, and accumulator bindings must remain valid
  * until executor completion and must not alias field output. WriteMode controls
  * only the field; the accumulator defines its own store/add semantics. The scalar
- * path neither allocates nor synchronizes; host batching allocates worker scratch
+ * path neither allocates nor synchronizes; host tiling allocates worker scratch
  * once per call and evaluates no other Ewald stage.
  */
 template <detail::RealSpaceSummationKernel Kernel,

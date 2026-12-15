@@ -108,7 +108,7 @@ struct ExponentialKernel
     using scalar_type                   = double;
     using coordinate_type               = libewald::Tensor<double, 3>;
     using source_type                   = libewald::Tensor<double>;
-    using result_type                   = libewald::detail::CartesianTensor<Order, double>;
+    using result_type                   = libewald::CartesianTensor<Order, double>;
     using zero_mode_context_type        = EmptyContext;
     using real_space_preparation_kernel = std::conditional_t<Shared, ExponentialKernel, void>;
     using real_space_contraction_kernel = std::conditional_t<Fused, ExponentialKernel, void>;

@@ -228,6 +228,22 @@ TensorField
 .. doxygenclass:: libewald::TensorField
    :members:
 
+Cartesian tensor types
+----------------------
+
+``CartesianTensor<Rank, T>`` is an owning tensor with ``Rank`` axes of extent
+three. ``CartesianTensorView<Rank, T>`` is its non-owning strided view. The
+corresponding ``CartesianTensorField`` and ``CartesianTensorFieldView`` aliases
+describe runtime collections of these values. Rank zero uses the scalar tensor
+specialization.
+
+Packed symmetric Cartesian values use one storage axis of independent
+components. ``SymmetricCartesianTensor<Rank, T>`` and
+``SymmetricCartesianTensorView<Rank, T>`` provide owning and non-owning values;
+``SymmetricCartesianTensorField`` and ``SymmetricCartesianTensorFieldView``
+provide their field forms. Map physical index counts to packed storage with
+``SymmetricCartesianLayout<Rank>::component_for(x, y, z)``.
+
 Tensor contraction
 ------------------
 

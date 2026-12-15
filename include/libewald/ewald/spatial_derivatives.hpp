@@ -33,7 +33,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/kernel.hpp>
-#include <libewald/core/kernel_batch.hpp>
+#include <libewald/core/real_space_tile.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
@@ -449,7 +449,7 @@ auto self_map_pack_type(std::index_sequence<Orders...>)
 /** Visit (bundle component, native derivative component) for one order.
  * Fully symmetric results occupy consecutive rank blocks. Other results keep
  * the base field axes and select canonical trailing derivative permutations.
- * Scalar packing and batched output use this same mapping.
+ * Scalar packing and tiled output use this same mapping.
  */
 template <class Result,
           std::size_t MaxOrder,
@@ -862,19 +862,20 @@ class SpatialDerivativeBundle
     /// Return the stored base kernel by reference, for inspecting its parameters.
     [[nodiscard]] const Kernel& kernel() const noexcept { return kernel_; }
 
-    [[nodiscard]] std::size_t preferred_real_space_batch_size() const noexcept
-        requires BatchedRealSpaceDerivativesKernel<Kernel, MaxDerivativeOrder>
+    [[nodiscard]] std::size_t preferred_real_space_tile_size() const noexcept
+        requires RealSpaceDerivativeTileKernel<Kernel, MaxDerivativeOrder>
     {
-        return kernel_.preferred_real_space_batch_size();
+        return kernel_.preferred_real_space_tile_size();
     }
 
-    /// Joint pair batching preserves the bundle layout and kernel-shared preparation.
-    void evaluate_real_space_batch(
-        detail::const_field_view_for_tensor_t<coordinate_type> displacements,
-        detail::const_field_view_for_tensor_t<source_type>     sources,
-        detail::field_view_for_tensor_t<result_type>           results) const
-        requires BatchedRealSpaceDerivativesKernel<Kernel, MaxDerivativeOrder>
+    /// Joint pair tiling preserves the bundle layout and kernel-shared preparation.
+    void evaluate_real_space_tile(
+        const RealSpaceTile<coordinate_type, source_type, result_type>& tile) const
+        requires RealSpaceDerivativeTileKernel<Kernel, MaxDerivativeOrder>
     {
+        const auto displacements = tile.displacements;
+        const auto sources       = tile.sources;
+        const auto results       = tile.results;
         assert(displacements.size() == sources.size() && sources.size() == results.size());
         // Map native derivative components to the bundle's canonical components.
         // Redundant Cartesian permutations are omitted, never written twice.
@@ -905,7 +906,7 @@ class SpatialDerivativeBundle
                 return results.component(indices[Axis]...);
             }(std::make_index_sequence<result_type::rank>{});
         };
-        kernel_.template evaluate_real_space_derivatives_batch<MaxDerivativeOrder>(
+        kernel_.template evaluate_real_space_derivatives_tile<MaxDerivativeOrder>(
             displacements, sources, output);
     }
 
@@ -1027,7 +1028,7 @@ class SpatialDerivativeBundle
                 result.imaginary_factors[channel] = sign * factor;
         }
         // A separable backend can absorb derivative monomials into its field
-        // factors once, preserving its batching implementation and shared source.
+        // factors once, preserving its tiled implementation and shared source.
         if constexpr (requires { result.base.with_field(result.expand(result.base.field)); })
             return result.base.with_field(result.expand(result.base.field));
         else

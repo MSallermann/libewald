@@ -927,10 +927,10 @@ LIBEWALD_HOST_DEVICE auto component(const Source& source, std::size_t index) noe
  */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)
-    -> libewald::detail::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
+    -> libewald::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
 {
     using Real = typename std::remove_cvref_t<Source>::value_type;
-    using Full = libewald::detail::CartesianTensor<Rank, Real>;
+    using Full = libewald::CartesianTensor<Rank, Real>;
     Full result{};
     for (std::size_t component_index = 0; component_index < Full::size; ++component_index)
     {
@@ -956,10 +956,10 @@ LIBEWALD_HOST_DEVICE auto expand_symmetric(const Source& source)
  */
 template <std::size_t Rank, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE auto expand_tesseral(const Source& source)
-    -> libewald::detail::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
+    -> libewald::CartesianTensor<Rank, typename std::remove_cvref_t<Source>::value_type>
 {
     using Real = typename std::remove_cvref_t<Source>::value_type;
-    using Full = libewald::detail::CartesianTensor<Rank, Real>;
+    using Full = libewald::CartesianTensor<Rank, Real>;
     Full result{};
     for (std::size_t full = 0; full < Full::size; ++full)
     {

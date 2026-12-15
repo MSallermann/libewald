@@ -88,6 +88,33 @@ consteval std::size_t axis_product()
 }
 
 /**
+ * @brief Compute one flattened logical component offset.
+ *
+ * This is the scalar counterpart of ``logical_offsets``. It avoids materializing
+ * an offset table, which is useful in device code when a tensor has many logical
+ * components and only a few are consumed at a time.
+ */
+template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorType>
+LIBEWALD_HOST_DEVICE constexpr std::ptrdiff_t logical_offset(const TensorType& tensor,
+                                                             std::size_t linear_index) noexcept
+{
+    constexpr auto        shape           = TensorType::extents;
+    constexpr std::size_t component_count = axis_product<TensorType, FirstAxis, AxisCount>();
+    assert(linear_index < component_count);
+    const auto     strides   = tensor.strides();
+    std::size_t    remainder = linear_index;
+    std::ptrdiff_t offset    = 0;
+    for (std::size_t axis = FirstAxis + AxisCount; axis > FirstAxis; --axis)
+    {
+        const std::size_t current_axis = axis - 1;
+        const std::size_t coordinate   = remainder % shape[current_axis];
+        remainder /= shape[current_axis];
+        offset += static_cast<std::ptrdiff_t>(coordinate) * strides[current_axis];
+    }
+    return offset;
+}
+
+/**
  * @brief Precompute storage offsets for a consecutive group of logical axes.
  *
  * The selected axes are the half-open range
@@ -118,24 +145,10 @@ template <std::size_t FirstAxis, std::size_t AxisCount, TensorArgument TensorTyp
 LIBEWALD_HOST_DEVICE constexpr auto logical_offsets(const TensorType& tensor) noexcept
     -> std::array<std::ptrdiff_t, axis_product<TensorType, FirstAxis, AxisCount>()>
 {
-    constexpr auto        shape           = TensorType::extents;
     constexpr std::size_t component_count = axis_product<TensorType, FirstAxis, AxisCount>();
     std::array<std::ptrdiff_t, component_count> offsets{};
-    const auto                                  strides = tensor.strides();
-
     for (std::size_t linear_index = 0; linear_index < component_count; ++linear_index)
-    {
-        std::size_t    remainder = linear_index;
-        std::ptrdiff_t offset    = 0;
-        for (std::size_t axis = FirstAxis + AxisCount; axis > FirstAxis; --axis)
-        {
-            const std::size_t current_axis = axis - 1;
-            const std::size_t coordinate   = remainder % shape[current_axis];
-            remainder /= shape[current_axis];
-            offset += static_cast<std::ptrdiff_t>(coordinate) * strides[current_axis];
-        }
-        offsets[linear_index] = offset;
-    }
+        offsets[linear_index] = logical_offset<FirstAxis, AxisCount>(tensor, linear_index);
     return offsets;
 }
 }  // namespace detail

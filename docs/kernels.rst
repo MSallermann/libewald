@@ -560,9 +560,12 @@ required ``evaluate_real_space`` and ``prepare_reciprocal_space`` methods have
 ordinary C++ inheritance rules: a derived kernel changing either mathematical
 law must override the corresponding required method.
 
-Real-space preparation is normally pair-local because its displacement changes
-as particles move. Reciprocal preparation can be retained while cell and mesh
-stay fixed. Neither API implies caching source-dependent data across evaluations.
+Real-space geometry preparation is pair-local because its displacement changes
+as particles move. Source preparation is separate: a kernel may expose packed
+source factors that remain valid for every displacement using that source.
+Callers can prepare those factors once and reuse them across pair evaluations;
+the source-index map described below handles repeated sources without copying
+the packed representation into every pair.
 
 Built-in multipoles contract unique Cartesian derivative coefficients with
 weighted source components. Cartesian sources sum permutations, preserving
@@ -574,35 +577,65 @@ multiplies the result by the monomials :math:`(ik)^\alpha` for all requested
 derivatives. This works for dense and separable base maps alike and avoids
 constructing a separate Fourier operator for each derivative.
 
-Optional host real-space batches
+Optional real-space tiles
 --------------------------------
 
-``BatchedRealSpaceKernel`` (``core/kernel_batch.hpp``) adds two optional methods
+``RealSpaceTileKernel`` (``core/real_space_tile.hpp``) adds two optional methods
 without changing ``EwaldKernel``:
 
 .. code-block:: cpp
 
-   std::size_t preferred_real_space_batch_size() const noexcept;
-   void evaluate_real_space_batch(
-       TensorFieldView<const Real, 3> displacements,
-       /* source-shaped */ TensorFieldView<const Real, ...> sources,
-       /* result-shaped */ TensorFieldView<Real, ...> results) const;
+   std::size_t preferred_real_space_tile_size() const noexcept;
+   void evaluate_real_space_tile(
+       const RealSpaceTile<Coordinate, Source, Result>& tile) const;
 
 The first method returns a positive preferred number of particle pairs, not a
-hardware vector width. The second overwrites each pair's result. All three views
-have equal sizes and field-axis stride one; component blocks can have padding.
-Inputs are read-only and do not overlap the output. Use ``component(indices...)``
-to borrow a contiguous scalar span across pairs. No SIMD alignment is promised.
-Implementations must accept any pair count, including zero and incomplete final
-batches, and must not throw for valid inputs. Never read or write inactive lanes.
+hardware vector width. The tile contains three scalar tensor views whose pair
+axis has unit stride; component blocks can have padding. Inputs are read-only
+and do not overlap the output. Use ``component(indices...)`` to borrow a
+contiguous scalar span across pairs. No SIMD alignment is promised. Implementations
+must accept any pair count, including zero and incomplete final tiles, and must
+not throw for valid inputs. Never read or write inactive lanes.
 
-The host evaluator selects batching when these methods are available. For each
-target, it packs accepted neighbors into component-major buffers, evaluates each
-batch, and adds pair results in neighbor order. Filtering, periodic images, self
-exclusion, strided user fields, and pair-observer semantics are shared with the
-scalar path. The current prototype allocates scratch once per worker per evaluation
-and reuses it across targets; scratch is not yet retained in prepared workspaces.
-The CUDA evaluator continues to use single-pair evaluation.
+The tile contract is executor-neutral and its scalar views are device-callable.
+The current host evaluator selects tiling when these methods are available. For
+each target, it packs accepted neighbors into component-major buffers, evaluates
+each tile, and adds pair results in neighbor order. Filtering, periodic images,
+self exclusion, strided user fields, and pair-observer semantics are shared with
+the scalar path. The host evaluator allocates scratch once per worker per
+evaluation and reuses it across targets. A CUDA scheduler can use the same
+kernel scalar API with a device tile representation without making the full
+project depend on a CUDA build.
+
+Kernels that can cache a representation-specific source transformation may
+also model ``RealSpaceSourcePreparationKernel`` and
+``RealSpacePreparedTileKernel``:
+
+.. code-block:: cpp
+
+   using real_space_source_factors_type = PackedSource;
+
+   void prepare_real_space_source_tile(SourceView sources,
+                                       SourceFactorsView factors) const noexcept;
+   void evaluate_real_space_prepared_tile(
+       CoordinateView displacements,
+       ConstSourceFactorsView factors,
+       RealSpaceSourceIndexView source_indices,
+       ResultView results) const noexcept;
+
+``prepare_real_space_source_tile`` receives a source field and writes one
+factor value per source. ``source_indices[pair]`` selects the prepared source
+for each pair, so the factor field may be smaller than the pair tile. This is
+useful for symmetric multipoles, which only need their packed components, and
+for tesseral multipoles, where the basis transform can be performed once and
+the resulting 21 rank-five coefficients reused. The preparation view and the
+factor view have the same source count; only the prepared evaluation uses the
+pair-to-source map.
+
+This is an opt-in capability only. No regular host or CUDA executor selects the
+prepared-source path automatically. Kernels may expose these hooks while an
+executor learns how to establish useful source locality, without changing the
+ordinary pair evaluation path.
 
 Optional Highway implementations are available as ``SimdCoulombPotentialKernel<Real>``
 in ``kernels/simd/coulomb_potential.hpp`` and ``SimdCartesianMultipoleKernel<M, D, Real>``,
@@ -625,28 +658,28 @@ targets with sizeless vector types.
 
    libewald::SimdSymmetricMultipoleKernel<5, 0, double> kernel(alpha, 32);
    // Pass kernel to evaluate_real_space_into or a host PreparedPlan as usual.
-   auto gradient = kernel.spatial_derivative<1>(); // retains SIMD batching
+   auto gradient = kernel.spatial_derivative<1>(); // retains SIMD tiling
    libewald::SpatialDerivativeBundle<decltype(kernel), 2> bundle(kernel);
-   // Passing bundle selects joint SIMD batching automatically on the host.
+   // Passing bundle selects joint SIMD tiling automatically on the host.
 
 Individual derivative kernels and ``SpatialDerivativeBundle`` both support
-real-space batching. A SIMD multipole
+real-space tiling. A SIMD multipole
 bundle shares radial derivatives, coordinate powers and source conversion across
 orders, then contracts and writes one order at a time. Scalar tails also share
 preparation. The bundle preserves its usual canonical derivative layout.
 
-Custom kernels opt into joint derivative batching through
-``BatchedRealSpaceDerivativesKernel<Kernel, MaxOrder>``:
+Custom kernels opt into joint derivative tiling through
+``RealSpaceDerivativeTileKernel<Kernel, MaxOrder>``:
 
 .. code-block:: cpp
 
    template <std::size_t MaxOrder, class Output>
-   void evaluate_real_space_derivatives_batch(
+   void evaluate_real_space_derivatives_tile(
        CoordinateConstFieldView displacements,
        SourceConstFieldView sources,
        Output output) const;
 
-The kernel also supplies ``preferred_real_space_batch_size()``. For each native
+The kernel also supplies ``preferred_real_space_tile_size()``. For each native
 result component of each order from zero through ``MaxOrder``, it obtains a
 writable ``std::span<Real>`` with
 ``output.template operator()<Order>(component)``. A nonempty span covers all
@@ -654,9 +687,9 @@ input pairs. An empty span omits a redundant Cartesian permutation. The kernel
 overwrites each requested component and must not retain the callback or spans.
 This capability is independent of Highway, the multipole representation, and
 the kernel's choice of shared preparation. The bundle exposes the ordinary
-batch interface only when its base kernel provides this joint capability.
+tile interface only when its base kernel provides this joint capability.
 
-The multipole constructors accept ``(alpha, batch_size = 32, options = {})``.
+The multipole constructors accept ``(alpha, tile_size = 32, options = {})``.
 
 The screened radial law uses a direct vector approximation of ``erfc`` for
 nonnegative arguments, based on Cody's rational Chebyshev coefficients and
@@ -666,21 +699,25 @@ measured separately from speed. Partial final vectors use scalar pair evaluation
 and never read inactive pairs.
 
 The capability is independent of multipoles and does not require SIMD internally.
-Custom kernels can implement the same batch method with scalar loops or another
-vector library. The batch API exposes only scalar component views.
+Custom kernels can implement the same tile method with scalar loops or another
+vector library. The tile API exposes only scalar component views.
 
-Scalar and batched traversal share the same periodic-image selection. Cell
+Scalar and tiled traversal share the same periodic-image selection. Cell
 coordinate transforms use direct fixed-index 3x3 matrix-vector products.
 Cutoff filtering compares squared distance directly against squared cutoff.
 
 
-Optional host reciprocal batches
+Optional reciprocal batches
 -------------------------------
 
 Prepared reciprocal maps can opt into ``BatchedReciprocalOperator`` from
 ``core/reciprocal_batch.hpp``. This capability belongs to the prepared map:
 the kernel selects it by returning that map from ``prepare_reciprocal_space``.
 It does not require the kernel to describe its formula to the evaluator.
+The current ``PreparedPlan`` implementation invokes this hook on the host;
+the contract is a mode-batch abstraction rather than a GPU tile interface.
+Device support would use the same mathematical batching, but would need
+device-callable mode views and device-owned prepared coefficients.
 
 .. code-block:: cpp
 

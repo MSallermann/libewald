@@ -5,7 +5,7 @@
  * Requires Highway. No dependency
  * on this header is introduced by the ordinary kernels or evaluators.
  */
-#include <libewald/core/kernel_batch.hpp>
+#include <libewald/core/real_space_tile.hpp>
 #include <libewald/detail/simd/erfc.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
 #include <libewald/kernels/simd/reciprocal.hpp>
@@ -24,18 +24,15 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
 {
     using Base = CoulombPotentialKernel<Real>;
     using Tag  = hwy::HWY_NAMESPACE::ScalableTag<Real>;
-    std::size_t batch_size_;
+    std::size_t tile_size_;
 
    public:
-    explicit SimdCoulombPotentialKernel(Real alpha, std::size_t batch_size = 32)
-        : Base(alpha), batch_size_(batch_size)
+    explicit SimdCoulombPotentialKernel(Real alpha, std::size_t tile_size = 32)
+        : Base(alpha), tile_size_(tile_size)
     {
-        if (batch_size == 0) throw std::invalid_argument("Real-space batch size must be positive");
+        if (tile_size == 0) throw std::invalid_argument("Real-space tile size must be positive");
     }
-    [[nodiscard]] std::size_t preferred_real_space_batch_size() const noexcept
-    {
-        return batch_size_;
-    }
+    [[nodiscard]] std::size_t preferred_real_space_tile_size() const noexcept { return tile_size_; }
     [[nodiscard]] static std::size_t vector_width() noexcept
     {
         return hwy::HWY_NAMESPACE::Lanes(Tag{});
@@ -51,10 +48,13 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
             {source, {scalar.real, scalar.imaginary}});
     }
 
-    void evaluate_real_space_batch(TensorFieldView<const Real, 3> displacements,
-                                   TensorFieldView<const Real>    sources,
-                                   TensorFieldView<Real>          results) const
+    void evaluate_real_space_tile(const RealSpaceTile<typename Base::coordinate_type,
+                                                      typename Base::source_type,
+                                                      typename Base::result_type>& tile) const
     {
+        const auto displacements = tile.displacements;
+        const auto sources       = tile.sources;
+        const auto results       = tile.results;
         assert(displacements.size() == sources.size() && sources.size() == results.size());
         const auto x   = displacements.component(0);
         const auto y   = displacements.component(1);
@@ -87,6 +87,6 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
         }
     }
 };
-static_assert(BatchedRealSpaceKernel<SimdCoulombPotentialKernel<double>>);
-static_assert(BatchedRealSpaceKernel<SimdCoulombPotentialKernel<float>>);
+static_assert(RealSpaceTileKernel<SimdCoulombPotentialKernel<double>>);
+static_assert(RealSpaceTileKernel<SimdCoulombPotentialKernel<float>>);
 }  // namespace libewald

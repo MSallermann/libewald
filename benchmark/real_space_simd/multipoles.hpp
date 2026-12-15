@@ -16,21 +16,21 @@ namespace real_space_simd
 using namespace libewald;
 
 template <class Kernel>
-struct ScalarBatch : Kernel
+struct ScalarTile : Kernel
 {
+    using Tile = RealSpaceTile<typename Kernel::coordinate_type,
+                               typename Kernel::source_type,
+                               typename Kernel::result_type>;
     using Kernel::Kernel;
-    std::size_t preferred_real_space_batch_size() const noexcept { return 32; }
-    void        evaluate_real_space_batch(
-        detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type> r,
-        detail::const_field_view_for_tensor_t<typename Kernel::source_type>     q,
-        detail::field_view_for_tensor_t<typename Kernel::result_type>           out) const
+    std::size_t preferred_real_space_tile_size() const noexcept { return 32; }
+    void        evaluate_real_space_tile(const Tile& tile) const
     {
-        const auto components = detail::simd::component_spans(out);
-        for (std::size_t i = 0; i < r.size(); ++i)
+        const auto components = detail::simd::component_spans(tile.results);
+        for (std::size_t i = 0; i < tile.size(); ++i)
         {
             typename Kernel::coordinate_type position;
-            for (std::size_t a = 0; a < 3; ++a) position(a) = r(i, a);
-            const auto value = this->evaluate_real_space(position, q[i]);
+            for (std::size_t a = 0; a < 3; ++a) position(a) = tile.displacements(i, a);
+            const auto value = this->evaluate_real_space(position, tile.sources[i]);
             for (std::size_t c = 0; c < components.size(); ++c) components[c][i] = value.data()[c];
         }
     }
@@ -56,12 +56,12 @@ double relative_error(const Field& actual, const Field& reference)
 template <class Scalar, class Simd>
 void run(const char* representation, std::size_t count, std::size_t threads)
 {
-    using Real                                          = typename Scalar::scalar_type;
-    constexpr std::size_t                    batch_size = 32;
+    using Real                                         = typename Scalar::scalar_type;
+    constexpr std::size_t                    tile_size = 32;
     const Real                               alpha = Real(.7), cutoff = Real(3);
     const Scalar                             scalar_kernel(alpha);
-    const ScalarBatch<Scalar>                batch_kernel(alpha);
-    const Simd                               simd_kernel(alpha, batch_size);
+    const ScalarTile<Scalar>                 tile_kernel(alpha);
+    const Simd                               simd_kernel(alpha, tile_size);
     const OpenMPExecutor                     executor(threads);
     typename PeriodicCell<Real>::matrix_type lattice;
     const Real                               side = std::cbrt(Real(count) / Real(.5));
@@ -70,7 +70,7 @@ void run(const char* representation, std::size_t count, std::size_t threads)
     TensorField<Real, 3>                                     positions(count);
     detail::field_for_tensor_t<typename Scalar::source_type> sources(count);
     using Field = detail::field_for_tensor_t<typename Scalar::result_type>;
-    Field                                scalar(count), batched(count), vectorized(count);
+    Field                                scalar(count), tiled(count), vectorized(count);
     std::mt19937                         generator(2026);
     std::uniform_real_distribution<Real> uniform(Real(0), Real(1));
     for (std::size_t i = 0; i < count; ++i)
@@ -112,18 +112,18 @@ void run(const char* representation, std::size_t count, std::size_t threads)
                     3);
             }
         const std::array errors{
-            0., relative_error(batched, scalar), relative_error(vectorized, scalar)};
+            0., relative_error(tiled, scalar), relative_error(vectorized, scalar)};
         const double tolerance = std::is_same_v<Real, float> ? 2e-5 : 5e-14;
         if (errors[1] > tolerance || errors[2] > tolerance)
             throw std::runtime_error("SIMD differs from scalar reference");
-        constexpr std::array names{"scalar", "batch_scalar", "batch_simd"};
+        constexpr std::array names{"scalar", "tile_scalar", "tile_simd"};
         for (std::size_t method = 0; method < 3; ++method)
         {
             auto& samples = times[method];
             std::sort(samples.begin(), samples.end());
             std::cout << (std::is_same_v<Real, float> ? "float" : "double") << ',' << representation
                       << ',' << Scalar::multipole_order << ',' << Scalar::derivative_order << ','
-                      << stage << ',' << count << ',' << batch_size << ',' << threads << ','
+                      << stage << ',' << count << ',' << tile_size << ',' << threads << ','
                       << Simd::vector_width() << ',' << names[method] << ','
                       << samples[samples.size() / 2] << ',' << errors[method] << '\n';
         }
@@ -131,15 +131,15 @@ void run(const char* representation, std::size_t count, std::size_t threads)
     measure(
         "traversal",
         [&] { traversal(scalar_kernel, scalar); },
-        [&] { traversal(batch_kernel, batched); },
+        [&] { traversal(tile_kernel, tiled); },
         [&] { traversal(simd_kernel, vectorized); });
 
-    detail::RealSpaceBatchField<typename Scalar::coordinate_type> packed_r(count);
-    detail::RealSpaceBatchField<typename Scalar::source_type>     packed_q(count);
-    detail::RealSpaceBatchField<typename Scalar::result_type>     packed_out(count);
-    auto                                                          r   = packed_r.view(count);
-    auto                                                          q   = packed_q.view(count);
-    auto                                                          out = packed_out.view(count);
+    detail::RealSpaceTileField<typename Scalar::coordinate_type> packed_r(count);
+    detail::RealSpaceTileField<typename Scalar::source_type>     packed_q(count);
+    detail::RealSpaceTileField<typename Scalar::result_type>     packed_out(count);
+    auto                                                         r   = packed_r.view(count);
+    auto                                                         q   = packed_q.view(count);
+    auto                                                         out = packed_out.view(count);
     const auto q_components   = detail::simd::component_spans(q);
     const auto out_components = detail::simd::component_spans(out);
     for (std::size_t i = 0; i < count; ++i)
@@ -159,12 +159,13 @@ void run(const char* representation, std::size_t count, std::size_t threads)
                 scalar[i].data()[c] = value.data()[c];
         }
     };
-    const auto pairs_batch = [&](const auto& kernel, auto& result)
+    const auto pairs_tile = [&](const auto& kernel, auto& result)
     {
-        for (std::size_t first = 0; first < count; first += batch_size)
+        for (std::size_t first = 0; first < count; first += tile_size)
         {
-            const auto active = std::min(batch_size, count - first);
-            kernel.evaluate_real_space_batch(
+            const auto active = std::min(tile_size, count - first);
+            detail::evaluate_real_space_tile(
+                kernel,
                 detail::const_field_view_for_tensor_t<typename Scalar::coordinate_type>(
                     r.data() + first, active, r.strides()),
                 detail::const_field_view_for_tensor_t<typename Scalar::source_type>(
@@ -179,8 +180,8 @@ void run(const char* representation, std::size_t count, std::size_t threads)
     measure(
         "packed_pairs",
         pairs_scalar,
-        [&] { pairs_batch(batch_kernel, batched); },
-        [&] { pairs_batch(simd_kernel, vectorized); });
+        [&] { pairs_tile(tile_kernel, tiled); },
+        [&] { pairs_tile(simd_kernel, vectorized); });
 }
 
 template <std::size_t Rank>

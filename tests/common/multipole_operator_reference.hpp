@@ -149,8 +149,7 @@ LIBEWALD_HOST_DEVICE auto pack_symmetric_operator(const Full& full)
     using Real   = typename std::remove_cvref_t<Full>::value_type;
     using Result = PackedSymmetricOperator<FieldRank, SourceRank, Real>;
     Result                result{};
-    constexpr std::size_t full_source_size =
-        libewald::detail::CartesianTensor<SourceRank, Real>::size;
+    constexpr std::size_t full_source_size = libewald::CartesianTensor<SourceRank, Real>::size;
     for (std::size_t output = 0; output < symmetric_component_count<FieldRank>; ++output)
         for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
         {
@@ -192,9 +191,8 @@ LIBEWALD_HOST_DEVICE auto pack_tesseral_operator(const Full& full)
     using Real   = typename std::remove_cvref_t<Full>::value_type;
     using Result = TesseralOperator<FieldRank, SourceRank, Real>;
     Result                result{};
-    constexpr std::size_t basis_count = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
-    constexpr std::size_t full_source_size =
-        libewald::detail::CartesianTensor<SourceRank, Real>::size;
+    constexpr std::size_t basis_count      = SourceRank == 0 ? 1 : 2 * SourceRank + 1;
+    constexpr std::size_t full_source_size = libewald::CartesianTensor<SourceRank, Real>::size;
     for (std::size_t output = 0; output < symmetric_component_count<FieldRank>; ++output)
         for (std::size_t packed = 0; packed < symmetric_component_count<SourceRank>; ++packed)
         {
