@@ -32,7 +32,19 @@ python examples/prepared_plan.py
 
 This compiles the bindings and built-in kernels. It does not require you to
 build or run the test suite. For development, install with `-e '.[test]'` and
-run `python -m pytest`.
+run `python -m pytest`. The default build is intentionally small: it uses the
+symmetric representation, CPU double precision, CUDA single precision, and
+derivative orders through one. To run the full Python feature matrix, enable
+the optional Cartesian and CPU single-precision extensions and derivative
+order two while installing:
+
+```sh
+CMAKE_ARGS="-DLIBEWALD_BUILD_C_API_CARTESIAN=ON \
+  -DLIBEWALD_BUILD_C_API_CPU_FLOAT32=ON \
+  -DLIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=2" \
+  python -m pip install -e '.[test]'
+python -m pytest
+```
 
 ## C++ and C installation
 

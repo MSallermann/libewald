@@ -409,7 +409,7 @@ struct BuildVerletRow
     Positions              positions;
     const Tensor<Real, 3>* translations;
     std::size_t            translation_count;
-    Real                   cutoff;
+    Real                   cutoff_squared;
     std::size_t*           counts;
     const std::size_t*     offsets;
     NeighborImage*         images;
@@ -429,7 +429,7 @@ struct BuildVerletRow
                 auto vector = centered;
                 for (std::size_t axis = 0; axis < 3; ++axis)
                     vector(axis) += translations[image](axis);
-                if (vector_norm(vector) <= cutoff)
+                if (squared_norm(vector) <= cutoff_squared)
                 {
                     if constexpr (Fill) images[output] = {source, image};
                     ++output;
@@ -458,14 +458,14 @@ struct CheckVerletMovement
     PeriodicCell<Real>             cell;
     Positions                      positions;
     TensorFieldView<const Real, 3> reference;
-    Real                           limit;
+    Real                           limit_squared;
     unsigned*                      flags;
     LIBEWALD_HOST_DEVICE void      operator()(std::size_t particle) const
     {
         Tensor<Real, 3> displacement;
         for (std::size_t axis = 0; axis < 3; ++axis)
             displacement(axis) = positions(particle, axis) - reference(particle, axis);
-        flags[particle] = vector_norm(centered_displacement(cell, displacement)) > limit;
+        flags[particle] = squared_norm(centered_displacement(cell, displacement)) > limit_squared;
     }
 };
 }  // namespace detail
@@ -541,30 +541,30 @@ class VerletNeighborList
                              detail::CopyReferencePosition<Real, decltype(borrowed)>{
                                  borrowed, TensorFieldView<Real, 3>(reference.data(), count)},
                              executor);
-        Algorithms::for_each(
-            count,
-            detail::BuildVerletRow<false, Real, decltype(borrowed)>{cell,
-                                                                    borrowed,
-                                                                    translations.data(),
-                                                                    translations.size(),
-                                                                    candidate_cutoff,
-                                                                    counts.data(),
-                                                                    nullptr,
-                                                                    nullptr},
-            executor);
+        Algorithms::for_each(count,
+                             detail::BuildVerletRow<false, Real, decltype(borrowed)>{
+                                 cell,
+                                 borrowed,
+                                 translations.data(),
+                                 translations.size(),
+                                 candidate_cutoff * candidate_cutoff,
+                                 counts.data(),
+                                 nullptr,
+                                 nullptr},
+                             executor);
         const auto index_count = Algorithms::scan(counts, offsets, executor);
         auto       images      = Memory::template allocate<NeighborImage>(index_count, executor);
-        Algorithms::for_each(
-            count,
-            detail::BuildVerletRow<true, Real, decltype(borrowed)>{cell,
-                                                                   borrowed,
-                                                                   translations.data(),
-                                                                   translations.size(),
-                                                                   candidate_cutoff,
-                                                                   nullptr,
-                                                                   offsets.data(),
-                                                                   images.data()},
-            executor);
+        Algorithms::for_each(count,
+                             detail::BuildVerletRow<true, Real, decltype(borrowed)>{
+                                 cell,
+                                 borrowed,
+                                 translations.data(),
+                                 translations.size(),
+                                 candidate_cutoff * candidate_cutoff,
+                                 nullptr,
+                                 offsets.data(),
+                                 images.data()},
+                             executor);
         typename Algorithms::MovementCheck movement(count, executor);
         Algorithms::synchronize(executor);
         // Commit only after all preparation succeeds; old views are now invalidated.
@@ -606,7 +606,7 @@ class VerletNeighborList
                                  cell,
                                  borrowed,
                                  TensorFieldView<const Real, 3>(reference_.data(), count_),
-                                 Real{0.5} * skin_,
+                                 Real{0.25} * skin_ * skin_,
                                  movement_->flags.data()},
                              executor);
         return Algorithms::any_flag(*movement_, executor);

@@ -12,17 +12,31 @@ ew_status cuda_symmetric_kernel(double         alpha,
                                 unsigned       flags,
                                 ew_kernel**    out)
 {
-    return precision == EW_FLOAT32
-               ? bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
-                                           float,
-                                           libewald::CudaExecutor,
-                                           bridge::maximum_builtin_multipole_order,
-                                           bridge::maximum_builtin_derivative_order>(
-                     alpha, order, derivative, flags, out)
-               : bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
-                                           double,
-                                           libewald::CudaExecutor,
-                                           bridge::maximum_builtin_multipole_order,
-                                           bridge::maximum_builtin_derivative_order>(
-                     alpha, order, derivative, flags, out);
+    if (precision == EW_FLOAT32)
+    {
+#if LIBEWALD_C_API_CUDA_FLOAT32
+        return bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
+                                         float,
+                                         libewald::CudaExecutor,
+                                         bridge::maximum_builtin_multipole_order,
+                                         bridge::maximum_builtin_derivative_order>(
+            alpha, order, derivative, flags, out);
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CUDA float32 built-in kernels are disabled");
+#endif
+    }
+    if (precision == EW_FLOAT64)
+    {
+#if LIBEWALD_C_API_CUDA_FLOAT64
+        return bridge::multipole_builtin<libewald::SymmetricMultipoleKernel,
+                                         double,
+                                         libewald::CudaExecutor,
+                                         bridge::maximum_builtin_multipole_order,
+                                         bridge::maximum_builtin_derivative_order>(
+            alpha, order, derivative, flags, out);
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CUDA float64 built-in kernels are disabled");
+#endif
+    }
+    return ew_report_error(EW_INVALID_ARGUMENT, "Invalid scalar type");
 }

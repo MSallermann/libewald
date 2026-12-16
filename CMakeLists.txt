@@ -10,9 +10,17 @@ option(LIBEWALD_BUILD_C_API
 option(LIBEWALD_BUILD_C_API_KERNELS
     "Build optional built-in kernel extensions for the C ABI" ON)
 option(LIBEWALD_BUILD_C_API_SCALAR "Build Coulomb and Yukawa C API extensions" ON)
-option(LIBEWALD_BUILD_C_API_CARTESIAN "Build Cartesian multipole C API extension" ON)
+option(LIBEWALD_BUILD_C_API_CARTESIAN "Build Cartesian multipole C API extension" OFF)
 option(LIBEWALD_BUILD_C_API_SYMMETRIC "Build symmetric Cartesian multipole C API extension" ON)
 option(LIBEWALD_BUILD_C_API_TESSERAL "Build tesseral multipole C API extension" ON)
+option(LIBEWALD_BUILD_C_API_CPU_FLOAT32
+    "Compile float32 implementations for the CPU C API extensions" OFF)
+option(LIBEWALD_BUILD_C_API_CPU_FLOAT64
+    "Compile float64 implementations for the CPU C API extensions" ON)
+option(LIBEWALD_BUILD_C_API_CUDA_FLOAT32
+    "Compile float32 implementations for the CUDA C API extensions" ON)
+option(LIBEWALD_BUILD_C_API_CUDA_FLOAT64
+    "Compile float64 implementations for the CUDA C API extensions" OFF)
 option(LIBEWALD_BUILD_DOCS "Build the API documentation" OFF)
 option(LIBEWALD_BUILD_BENCHMARKS "Build C++ performance benchmarks" OFF)
 option(LIBEWALD_BUILD_SIMD_BENCHMARK
@@ -43,10 +51,18 @@ set(LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER 4 CACHE STRING
 if(NOT LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER must be a nonnegative integer")
 endif()
-set(LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 2 CACHE STRING
+set(LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1 CACHE STRING
     "Maximum spatial derivative order compiled into the built-in multipole extensions")
 if(NOT LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER MATCHES "^[0-9]+$")
     message(FATAL_ERROR "LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER must be a nonnegative integer")
+endif()
+if(LIBEWALD_BUILD_C_API AND LIBEWALD_BUILD_C_API_KERNELS AND
+   NOT LIBEWALD_BUILD_C_API_CPU_FLOAT32 AND NOT LIBEWALD_BUILD_C_API_CPU_FLOAT64)
+    message(FATAL_ERROR "At least one CPU C API precision must be enabled")
+endif()
+if(LIBEWALD_BUILD_C_API AND LIBEWALD_BUILD_C_API_KERNELS AND LIBEWALD_ENABLE_CUDA_C_API AND
+   NOT LIBEWALD_BUILD_C_API_CUDA_FLOAT32 AND NOT LIBEWALD_BUILD_C_API_CUDA_FLOAT64)
+    message(FATAL_ERROR "At least one CUDA C API precision must be enabled")
 endif()
 include(CTest)
 include(GNUInstallDirs)
@@ -159,7 +175,11 @@ if(LIBEWALD_BUILD_C_API)
                 $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
             target_compile_definitions(${target} PRIVATE
                 LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
-                LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER})
+                LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=${LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER}
+                LIBEWALD_C_API_CPU_FLOAT32=$<BOOL:${LIBEWALD_BUILD_C_API_CPU_FLOAT32}>
+                LIBEWALD_C_API_CPU_FLOAT64=$<BOOL:${LIBEWALD_BUILD_C_API_CPU_FLOAT64}>
+                LIBEWALD_C_API_CUDA_FLOAT32=$<BOOL:${LIBEWALD_BUILD_C_API_CUDA_FLOAT32}>
+                LIBEWALD_C_API_CUDA_FLOAT64=$<BOOL:${LIBEWALD_BUILD_C_API_CUDA_FLOAT64}>)
             set_target_properties(${target} PROPERTIES
                 POSITION_INDEPENDENT_CODE ON
                 VERSION ${PROJECT_VERSION}

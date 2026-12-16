@@ -12,17 +12,31 @@ ew_status cpu_cartesian_kernel(double         alpha,
                                unsigned       flags,
                                ew_kernel**    out)
 {
-    return precision == EW_FLOAT32
-               ? bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
-                                           float,
-                                           libewald::OpenMPExecutor,
-                                           bridge::maximum_builtin_multipole_order,
-                                           bridge::maximum_builtin_derivative_order>(
-                     alpha, order, derivative, flags, out)
-               : bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
-                                           double,
-                                           libewald::OpenMPExecutor,
-                                           bridge::maximum_builtin_multipole_order,
-                                           bridge::maximum_builtin_derivative_order>(
-                     alpha, order, derivative, flags, out);
+    if (precision == EW_FLOAT32)
+    {
+#if LIBEWALD_C_API_CPU_FLOAT32
+        return bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
+                                         float,
+                                         libewald::OpenMPExecutor,
+                                         bridge::maximum_builtin_multipole_order,
+                                         bridge::maximum_builtin_derivative_order>(
+            alpha, order, derivative, flags, out);
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CPU float32 built-in kernels are disabled");
+#endif
+    }
+    if (precision == EW_FLOAT64)
+    {
+#if LIBEWALD_C_API_CPU_FLOAT64
+        return bridge::multipole_builtin<libewald::CartesianMultipoleKernel,
+                                         double,
+                                         libewald::OpenMPExecutor,
+                                         bridge::maximum_builtin_multipole_order,
+                                         bridge::maximum_builtin_derivative_order>(
+            alpha, order, derivative, flags, out);
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CPU float64 built-in kernels are disabled");
+#endif
+    }
+    return ew_report_error(EW_INVALID_ARGUMENT, "Invalid scalar type");
 }

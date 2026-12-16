@@ -209,7 +209,7 @@ The mixed charge--dipole examples ``examples/dipole_observables.cpp`` and
 strain fields. They use a neutral triclinic system, fixed Cartesian dipoles,
 and both conducting and vacuum spherical boundaries. With the potential
 :math:`\phi^q` from ``CoulombPotentialKernel`` and electric fields
-:math:`E^q,E^\mu` from the default Cartesian ``MultipoleKernel`` representation, the energy is
+:math:`E^q,E^\mu` from the default packed-symmetric ``MultipoleKernel`` representation, the energy is
 
 .. math::
 

@@ -76,7 +76,7 @@ converting between them removes trace information.
 * ``YukawaChargeKernel(alpha, kappa)``: scalar screened potential. Supply
   ``YukawaZeroModeContext(total_charge, volume)``.
 * ``MultipoleKernel(alpha, multipole_order=1, derivative_order=0,
-  representation="cartesian")``: select the full Cartesian, packed symmetric,
+  representation="symmetric")``: select the full Cartesian, packed symmetric,
   or real tesseral representation. Cartesian sources have shape
   ``(3,) * multipole_order``; packed symmetric sources have
   ``binomial(l + 2, 2)`` components; tesseral sources have ``2*l + 1``
@@ -84,12 +84,13 @@ converting between them removes trace information.
   through the configured maximum (4 by default; set
   ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake). The maximum spatial
   derivative order is controlled independently with
-  ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` in CMake (2 by default).
+  ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` in CMake (1 by default).
   Cartesian kernels return full arrays with shape
   ``(3,) * derivative_order``. Symmetric and tesseral kernels return
   packed symmetric Cartesian results with ``binomial(derivative_order + 2, 2)``
   components for positive orders. Order zero is a scalar potential; orders
-  one and two return its gradient (3 components) and Hessian (6 components).
+  one and two return its gradient (3 components) and Hessian (6 components)
+  when those derivative orders are compiled.
   The electric field is minus the potential gradient. Tesseral describes the source representation, not the
   result representation. Query ``kernel.result_shape`` when allocating outputs.
   Supply ``MultipoleZeroModeContext`` for
@@ -97,7 +98,8 @@ converting between them removes trace information.
   sources and ``dipoles.sum(axis=0)`` for dipoles.
 
 All factories accept ``dtype=np.float32`` or ``np.float64`` and
-``backend="openmp"`` or ``"cuda"``. Context precision must match the kernel.
+``backend="openmp"`` or ``"cuda"``. If omitted, dtype defaults to float64 for
+OpenMP and float32 for CUDA. Context precision must match the kernel.
 Multipoles accept ``convention="physical_potential"`` (default) or
 ``"raw_derivative"`` for the source sign. Independently, set
 ``result_convention="electric_field"`` to return E at derivative order 1,

@@ -80,6 +80,7 @@ std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>& cell,
                                      Visitor                   visitor)
 {
     validate_grid_covers_cutoff(cell, grid, cutoff);
+    const Real        cutoff_squared = cutoff * cutoff;
     std::vector<Real> corrections(grid.point_count(), Real{0});
     for (std::size_t x = 0; x < grid.x; ++x)
         for (std::size_t y = 0; y < grid.y; ++y)
@@ -88,7 +89,7 @@ std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>& cell,
                 const auto f = grid_frequency(grid, x, y, z);
                 if (f.x == 0 && f.y == 0 && f.z == 0) continue;
                 const auto k = integer_combination(cell.reciprocal_lattice(), f.x, f.y, f.z);
-                if (vector_norm(k) > cutoff) continue;
+                if (squared_norm(k) > cutoff_squared) continue;
                 const auto window     = interpolation.fourier_window(f, grid);
                 const Real correction = Real{1} / (window * window);
                 if (!std::isfinite(window) || !std::isfinite(correction) || correction <= Real{0})

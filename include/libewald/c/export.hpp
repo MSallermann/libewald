@@ -11,7 +11,7 @@
 #ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
 // Keep direct inclusion useful outside a CMake-generated build.  The CMake
 // value controls how many runtime-selectable bundle instantiations are emitted.
-#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 2
+#define LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER 1
 #endif
 
 namespace libewald::c_api

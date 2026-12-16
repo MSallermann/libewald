@@ -31,6 +31,21 @@ ew_status cuda_scalar_kernel(unsigned       kind,
                                                           static_cast<Real>(kappa));
             });
     };
-    return precision == EW_FLOAT32 ? make.template operator()<float>()
-                                   : make.template operator()<double>();
+    if (precision == EW_FLOAT32)
+    {
+#if LIBEWALD_C_API_CUDA_FLOAT32
+        return make.template operator()<float>();
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CUDA float32 built-in kernels are disabled");
+#endif
+    }
+    if (precision == EW_FLOAT64)
+    {
+#if LIBEWALD_C_API_CUDA_FLOAT64
+        return make.template operator()<double>();
+#else
+        return ew_report_error(EW_UNSUPPORTED, "CUDA float64 built-in kernels are disabled");
+#endif
+    }
+    return ew_report_error(EW_INVALID_ARGUMENT, "Invalid scalar type");
 }

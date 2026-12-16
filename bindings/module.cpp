@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef LIBEWALD_PYTHON_HAS_SCALAR
@@ -56,6 +57,12 @@ ew_backend backend(const std::string& value)
     if (value == "openmp") return EW_OPENMP;
     if (value == "cuda") return EW_CUDA;
     throw py::value_error("backend must be 'openmp' or 'cuda'");
+}
+py::object default_dtype(py::object value, const std::string& backend_name)
+{
+    if (!value.is_none()) return value;
+    return backend_name == "cuda" ? py::object(py::dtype::of<float>())
+                                  : py::object(py::dtype::of<double>());
 }
 ew_scalar_type precision(const py::object& value)
 {
@@ -328,7 +335,8 @@ struct VerletNeighbors
     VerletNeighbors(const py::object& scalar, const std::string& name)
     {
         ew_neighbor_list* result = nullptr;
-        check(ew_neighbor_list_create(precision(scalar), backend(name), &result));
+        check(ew_neighbor_list_create(
+            precision(default_dtype(scalar, name)), backend(name), &result));
         handle = {result, ew_neighbor_list_destroy};
     }
     void rebuild(const py::object& lattice,
@@ -656,6 +664,7 @@ std::shared_ptr<Kernel> make_multipole(MultipoleFactory   factory,
                                        const std::string& convention,
                                        const std::string& result_convention)
 {
+    scalar = default_dtype(std::move(scalar), backend_name);
     if (convention != "physical_potential" && convention != "raw_derivative")
         throw py::value_error("unknown multipole convention");
     if (result_convention != "potential_derivative" && result_convention != "electric_field")
@@ -781,8 +790,8 @@ PYBIND11_MODULE(_core, m)
         py::arg("multipole_order")  = 1,
         py::arg("derivative_order") = 0,
         py::kw_only(),
-        py::arg("representation")    = "cartesian",
-        py::arg("dtype")             = "float64",
+        py::arg("representation")    = "symmetric",
+        py::arg("dtype")             = py::none(),
         py::arg("backend")           = "openmp",
         py::arg("strain")            = false,
         py::arg("convention")        = "physical_potential",
@@ -795,6 +804,7 @@ PYBIND11_MODULE(_core, m)
         "CoulombPotentialKernel",
         [](double alpha, py::object scalar, const std::string& name, bool strain)
         {
+            scalar = default_dtype(std::move(scalar), name);
 #if !LIBEWALD_PYTHON_HAS_SCALAR
             unsupported("The scalar C API extension is disabled");
 #else
@@ -812,13 +822,14 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("alpha"),
         py::kw_only(),
-        py::arg("dtype")   = "float64",
+        py::arg("dtype")   = py::none(),
         py::arg("backend") = "openmp",
         py::arg("strain")  = false);
     m.def(
         "YukawaChargeKernel",
         [](double alpha, double kappa, py::object scalar, const std::string& name, bool strain)
         {
+            scalar = default_dtype(std::move(scalar), name);
 #if !LIBEWALD_PYTHON_HAS_SCALAR
             unsupported("The scalar C API extension is disabled");
 #else
@@ -837,7 +848,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("alpha"),
         py::arg("kappa"),
         py::kw_only(),
-        py::arg("dtype")   = "float64",
+        py::arg("dtype")   = py::none(),
         py::arg("backend") = "openmp",
         py::arg("strain")  = false);
     m.def(
@@ -900,7 +911,7 @@ PYBIND11_MODULE(_core, m)
     py::class_<VerletNeighbors>(m, "VerletNeighborList")
         .def(py::init<const py::object&, const std::string&>(),
              py::kw_only(),
-             py::arg("dtype")   = "float64",
+             py::arg("dtype")   = py::none(),
              py::arg("backend") = "openmp")
         .def("rebuild",
              &VerletNeighbors::rebuild,

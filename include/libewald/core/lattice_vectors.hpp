@@ -63,12 +63,14 @@ inline std::int64_t checked_floor(Real value)
     return static_cast<std::int64_t>(rounded);
 }
 
-/// @brief Return the Euclidean norm of a three-dimensional vector.
+/// @brief Return the squared Euclidean norm of a three-dimensional vector.
+///
+/// This is intended for comparisons against a squared cutoff. The caller must
+/// keep the vector components in a range where squaring does not overflow.
 template <std::floating_point Real>
-LIBEWALD_HOST_DEVICE inline Real vector_norm(const Tensor<Real, 3>& vector) noexcept
+LIBEWALD_HOST_DEVICE inline Real squared_norm(const Tensor<Real, 3>& vector) noexcept
 {
-    // The two-argument overload is also available in device code.
-    return std::hypot(std::hypot(vector(0), vector(1)), vector(2));
+    return vector(0) * vector(0) + vector(1) * vector(1) + vector(2) * vector(2);
 }
 
 /// @brief Form a Cartesian vector from integer coefficients and matrix columns.
@@ -124,6 +126,7 @@ inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
                                        const Callback&            callback)
 {
     detail::validate_cutoff(cutoff);
+    const Real cutoff_squared = cutoff * cutoff;
 
     const auto centered            = detail::centered_displacement(cell, displacement);
     const auto fractional_centered = cell.cartesian_to_fractional(centered);
@@ -151,7 +154,7 @@ inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
                 {
                     vector(component) += centered(component);
                 }
-                if (detail::vector_norm(vector) <= cutoff)
+                if (detail::squared_norm(vector) <= cutoff_squared)
                 {
                     callback(vector);
                 }
@@ -240,6 +243,7 @@ template <std::floating_point Real>
     const PeriodicCell<Real>& cell, std::type_identity_t<Real> cutoff)
 {
     detail::validate_cutoff(cutoff);
+    const Real cutoff_squared = cutoff * cutoff;
 
     std::array<std::int64_t, 3> bounds{};
     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -264,7 +268,7 @@ template <std::floating_point Real>
                 }
                 auto vector = detail::integer_combination(
                     cell.reciprocal_lattice(), index_0, index_1, index_2);
-                if (detail::vector_norm(vector) <= cutoff)
+                if (detail::squared_norm(vector) <= cutoff_squared)
                 {
                     result.push_back(vector);
                 }

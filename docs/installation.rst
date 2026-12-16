@@ -46,10 +46,12 @@ For development, use ``python -m pip install -e '.[test]'`` and run
 ``python -m pytest``. Reinstall after changing C++ code. A normal installation
 is preferable when you only want to use the library.
 
-The Python build compiles the C interface and built-in kernel libraries.
-Multipole source ranks through four are enabled by default, which makes the
-build considerably larger than the native C++ library alone. For an application
-that only needs charges and dipoles, a smaller build is possible:
+The Python build compiles the C interface and enabled built-in kernel libraries.
+Multipole source ranks through four are enabled by default. Cartesian
+multipole extensions are disabled by default; the Python factory defaults to
+the packed symmetric representation. CPU extensions default to double
+precision and CUDA extensions to single precision. For an application that
+only needs charges and dipoles, a smaller build is possible:
 
 .. code-block:: console
 
@@ -58,6 +60,8 @@ that only needs charges and dipoles, a smaller build is possible:
 This limits the available compiled factories; it is not an accuracy setting.
 Requesting an unavailable rank or derivative order raises
 ``NotImplementedError``. See :doc:`python` for the supported kernel factories.
+The full Python test matrix additionally enables the Cartesian extension,
+CPU float32, and derivative order two with CMake options of the same names.
 
 C++: install a CMake package
 ----------------------------

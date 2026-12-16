@@ -44,13 +44,21 @@ Preparation and evaluation
    ``<libewald/c/kernels/scalar.h>`` for the scalar extension and
    ``<libewald/c/kernels/multipole.h>`` for multipole extensions. Link the
    corresponding extension library with ``libewald_c``. These extensions provide
-   Coulomb, Yukawa, and the three built-in multipole representations through
+   Coulomb, Yukawa, and the enabled built-in multipole representations through
    the configured maximum source order. The default maximum is 4; set
    ``LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER`` in CMake to change it. The default
-   maximum spatial derivative order is 2; set
+   maximum spatial derivative order is 1; set
    ``LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER`` to compile additional derivative
-   orders. Multipole order zero returns the potential; order one its gradient
-   (the negative electric field), and order two its Hessian. All supported orders are available in float or double precision.
+   orders. By default, CPU extensions compile double precision and CUDA
+   extensions compile single precision. Enable the corresponding
+   ``LIBEWALD_BUILD_C_API_CPU_FLOAT32``,
+   ``LIBEWALD_BUILD_C_API_CPU_FLOAT64``,
+   ``LIBEWALD_BUILD_C_API_CUDA_FLOAT32``, or
+   ``LIBEWALD_BUILD_C_API_CUDA_FLOAT64`` option to select another precision.
+   Multipole order zero returns the potential; order one its gradient
+   (the negative electric field), and higher orders its higher derivatives when
+   compiled. Precision availability depends on the selected CPU and CUDA
+   precision options.
    A kernel that provides spatial derivatives can be transformed with
    ``ew_kernel_spatial_derivative_bundle_create``. The requested order is
    selected at runtime from the derivative orders compiled into that kernel;
