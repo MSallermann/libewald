@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <libewald/core/boundary.hpp>
 #include <libewald/core/cartesian.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/linear_operator.hpp>
@@ -321,6 +322,40 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
         }
         result.data()[component] = value;
     }
+}
+
+template <std::size_t MultipoleOrder,
+          std::size_t DerivativeOrder,
+          class Result,
+          std::floating_point Real>
+LIBEWALD_HOST_DEVICE void write_slab_boundary_term(Real                                  prefactor,
+                                                   const MultipoleZeroModeContext<Real>& context,
+                                                   const BoundaryGeometry<Real>&         geometry,
+                                                   const Tensor<Real, 3>&                position,
+                                                   detail::kernel_output_t<Result> output) noexcept
+{
+    Result result;
+    if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
+    {
+        if (geometry.condition == BoundaryCondition::slab)
+        {
+            Real normal_dipole   = Real{0};
+            Real normal_position = Real{0};
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                normal_dipole += context.total_dipole(axis) * geometry.normal(axis);
+                normal_position += position(axis) * geometry.normal(axis);
+            }
+            const Real sign        = prefactor * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
+            const Real coefficient = sign * Real{4} * std::numbers::pi_v<Real> / geometry.volume;
+            if constexpr (DerivativeOrder == 0)
+                result.data()[0] = coefficient * normal_dipole * normal_position;
+            else
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    result.data()[axis] = coefficient * normal_dipole * geometry.normal(axis);
+        }
+    }
+    libewald::detail::write_kernel_output(output, result);
 }
 }  // namespace detail
 
@@ -727,6 +762,21 @@ class CartesianMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept
     {
         return DerivativeOrder != 0 || MultipoleOrder > 1;
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool boundary_term_is_uniform() const noexcept
+    {
+        return DerivativeOrder != 0 || MultipoleOrder > 1;
+    }
+
+    LIBEWALD_HOST_DEVICE void boundary_term(
+        const zero_mode_context_type&                  context,
+        const BoundaryGeometry<Real>&                  geometry,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        detail::write_slab_boundary_term<MultipoleOrder, DerivativeOrder, result_type>(
+            prefactor_, context, geometry, position, output);
     }
 
     /// Source extents exposed through the shared static/runtime kernel interface.

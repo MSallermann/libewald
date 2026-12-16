@@ -325,6 +325,21 @@ class SymmetricMultipoleKernel
         return DerivativeOrder != 0 || MultipoleOrder > 1;
     }
 
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool boundary_term_is_uniform() const noexcept
+    {
+        return DerivativeOrder != 0 || MultipoleOrder > 1;
+    }
+
+    LIBEWALD_HOST_DEVICE void boundary_term(
+        const zero_mode_context_type&                  context,
+        const BoundaryGeometry<Real>&                  geometry,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        detail::write_slab_boundary_term<MultipoleOrder, DerivativeOrder, result_type>(
+            prefactor_, context, geometry, position, output);
+    }
+
     /// Source extents exposed through the shared static/runtime kernel interface.
     [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto source_shape() const noexcept
     {

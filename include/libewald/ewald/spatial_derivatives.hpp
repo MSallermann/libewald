@@ -32,6 +32,7 @@
 #include <array>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/boundary.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/real_space_tile.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
@@ -295,6 +296,27 @@ struct derivative_kernel_selector<
 /// Selected kernel type for Order additional derivatives of Kernel.
 template <class Kernel, std::size_t Order>
 using derivative_kernel_t = typename derivative_kernel_selector<Kernel, Order>::type;
+
+/** @brief Check whether one derivative kernel supplies the optional boundary hook. */
+template <class Kernel>
+concept BoundaryProvider =
+    requires(const Kernel&                                                         kernel,
+             const BoundaryGeometry<typename Kernel::coordinate_type::value_type>& geometry,
+             const typename Kernel::zero_mode_context_type&                        context,
+             const typename Kernel::coordinate_type&                               position,
+             detail::kernel_output_t<typename Kernel::result_type>                 output) {
+        { kernel.boundary_term_is_uniform() } noexcept -> std::same_as<bool>;
+        {
+            kernel.boundary_term(context, geometry, position, output)
+        } noexcept -> std::same_as<void>;
+    };
+
+/** @brief Check the boundary-hook availability of every bundle derivative. */
+template <class Kernel, std::size_t... Orders>
+consteval bool boundary_provider_sequence(std::index_sequence<Orders...>) noexcept
+{
+    return (BoundaryProvider<derivative_kernel_t<Kernel, Orders>> && ...);
+}
 
 /** @brief Check that a kernel advertises and can construct a derivative kernel.
  * @tparam Kernel Kernel being checked.
@@ -797,6 +819,34 @@ class SpatialDerivativeBundle
         return result;
     }
 
+    template <std::size_t Order>
+    LIBEWALD_HOST_DEVICE void boundary_one(const zero_mode_context_type&        context,
+                                           const BoundaryGeometry<scalar_type>& geometry,
+                                           const coordinate_type&               position,
+                                           result_type& result) const noexcept
+    {
+        const auto                             kernel = derivative_kernel<Order>();
+        typename decltype(kernel)::result_type value;
+        kernel.boundary_term(context, geometry, position, detail::kernel_output(value));
+        spatial_derivative_detail::pack_derivative<
+            result_type,
+            MaxDerivativeOrder,
+            Order,
+            spatial_derivative_detail::symmetric_rank<Kernel>>(result, value);
+    }
+
+    template <std::size_t... Order>
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
+    boundary_impl(const zero_mode_context_type&        context,
+                  const BoundaryGeometry<scalar_type>& geometry,
+                  const coordinate_type&               position,
+                  std::index_sequence<Order...>) const noexcept
+    {
+        result_type result{};
+        (boundary_one<Order>(context, geometry, position, result), ...);
+        return result;
+    }
+
     [[nodiscard]] LIBEWALD_HOST_DEVICE static result_type expand_reciprocal_field(
         const base_result_type&                       value,
         const std::array<scalar_type, channel_count>& factors) noexcept
@@ -1051,9 +1101,9 @@ class SpatialDerivativeBundle
         return PreparedSelf{self_impl(orders{})};
     }
 
-    /** @brief Boundary response for every spatial derivative in the bundle.
+    /** @brief Zero-mode response for every spatial derivative in the bundle.
      *
-     * Each derivative kernel evaluates its complete boundary result at the same
+     * Each derivative kernel evaluates its complete zero-mode result at the same
      * target position. The results are packed with the same offsets as ordinary
      * field derivatives; no additional source contraction is applied.
      * @param context Global source and boundary data required by the base kernel.
@@ -1067,6 +1117,31 @@ class SpatialDerivativeBundle
     {
         libewald::detail::write_kernel_output(output, zero_mode_impl(context, orders{}, position));
         return;
+    }
+
+    /** @brief Boundary response for every spatial derivative in the bundle.
+     *
+     * The bundle delegates the boundary response to each derivative kernel
+     * and packs the results using the same layout as real-space, self, zero,
+     * and reciprocal contributions. The method is available only when every
+     * derivative kernel supplies the optional boundary hook.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE bool boundary_term_is_uniform() const noexcept
+        requires(spatial_derivative_detail::boundary_provider_sequence<Kernel>(orders{}))
+    {
+        return [&]<std::size_t... Order>(std::index_sequence<Order...>)
+        { return (derivative_kernel<Order>().boundary_term_is_uniform() && ...); }(orders{});
+    }
+
+    LIBEWALD_HOST_DEVICE void boundary_term(
+        const zero_mode_context_type&                  context,
+        const BoundaryGeometry<scalar_type>&           geometry,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
+        requires(spatial_derivative_detail::boundary_provider_sequence<Kernel>(orders{}))
+    {
+        libewald::detail::write_kernel_output(output,
+                                              boundary_impl(context, geometry, position, orders{}));
     }
 };
 

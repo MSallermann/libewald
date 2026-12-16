@@ -185,7 +185,8 @@ class ImportedKernel final
         a.sources   = describe(s);
         a.output    = describe(out.field);
         a.neighbors = describe(n, describe(e));
-        if (stage == EwaldStage::zero_mode) a.context = context(out.context);
+        if (stage == EwaldStage::zero_mode || stage == EwaldStage::boundary)
+            a.context = context(out.context);
         a.stage = static_cast<ew_stage>(stage);
         a.write = static_cast<ew_write_mode>(write);
         call(EW_K_LOCAL, a, &g, e);

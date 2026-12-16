@@ -532,6 +532,7 @@ if(BUILD_TESTING)
         add_test(NAME libewald_custom_c_kernel COMMAND example_prepared_fields)
     endif()
     add_executable(test_ewald
+        tests/cpp/test_boundary.cpp
         tests/cpp/test_coulomb_kernel.cpp
         tests/cpp/test_coulomb_field_kernel.cpp
         tests/cpp/test_dipole_dipole_kernel.cpp

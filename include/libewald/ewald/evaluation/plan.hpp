@@ -131,7 +131,14 @@ class PreparedPlan
               const auto&                                               prototypes,
               const Executor&                                           e,
               std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {})
-            : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window))
+            : geometry(cell,
+                       cutoffs,
+                       grid,
+                       interpolation,
+                       mesh,
+                       cutoffs.boundary,
+                       e,
+                       std::move(window))
         {
             for (const auto& kernel : prototypes)
                 kernels.push_back(kernel->prepare(geometry, mesh, e));
@@ -226,7 +233,9 @@ class PreparedPlan
                  Interpolation                                                  interpolation,
                  const Executor&                                                e)
         requires(!std::same_as<Backend, NoFft>)
-        : cutoffs_{parameters.real_space_cutoff, parameters.reciprocal_space_cutoff},
+        : cutoffs_{parameters.real_space_cutoff,
+                   parameters.reciprocal_space_cutoff,
+                   parameters.boundary},
           grid_(parameters.grid),
           interpolation_(std::move(interpolation))
     {
@@ -352,7 +361,7 @@ class PreparedPlan
                        EwaldStage                         stage = EwaldStage::complete,
                        WriteMode                          write = WriteMode::overwrite) const
     {
-        if (stage > EwaldStage::zero_mode || write > WriteMode::add)
+        if (stage > EwaldStage::boundary || write > WriteMode::add)
             throw std::invalid_argument("Invalid evaluation stage or write mode");
         (void)positions.template as<3>();
         if (positions.size() != sources.size() || outputs.size() != field_count())
@@ -371,7 +380,8 @@ class PreparedPlan
             if (outputs[i].field.size() != positions.size() ||
                 !std::ranges::equal(outputs[i].field.shape(), k.result_shape()))
                 throw std::invalid_argument("Output tensor shape does not match the kernel");
-            if (stage == EwaldStage::complete || stage == EwaldStage::zero_mode)
+            if (stage == EwaldStage::complete || stage == EwaldStage::zero_mode ||
+                stage == EwaldStage::boundary)
                 k.validate_context(outputs[i].context);
             work.scratch[i]->validate(e);
         }
@@ -433,6 +443,8 @@ class PreparedPlan
                 local(EwaldStage::real_space, WriteMode::add);
                 local(EwaldStage::self, WriteMode::add);
                 local(EwaldStage::zero_mode, WriteMode::add);
+                if (state_->geometry.boundary.condition == BoundaryCondition::slab)
+                    local(EwaldStage::boundary, WriteMode::add);
             }
         }
         else

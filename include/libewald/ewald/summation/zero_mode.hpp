@@ -67,6 +67,32 @@ struct ZeroModeAtPositions
                 result.data()[offsets[c]] = value.data()[c];
     }
 };
+
+template <class Kernel, class Positions, class Results, class Executor, bool Add = false>
+struct BoundaryAtPositions
+{
+    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
+    typename ExecutionMemory<Executor>::template Capture<typename Kernel::zero_mode_context_type>
+                                              context;
+    BoundaryGeometry<kernel_scalar_t<Kernel>> geometry;
+    Positions                                 positions;
+    Results                                   results;
+
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
+    {
+        typename Kernel::coordinate_type position;
+        for (std::size_t a = 0; a < 3; ++a) position(a) = positions[particle](a);
+        typename Kernel::result_type value;
+        kernel.boundary_term(context, geometry, position, kernel_output(value));
+        auto       result  = results[particle];
+        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
+        for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
+            if constexpr (Add)
+                result.data()[offsets[c]] += value.data()[c];
+            else
+                result.data()[offsets[c]] = value.data()[c];
+    }
+};
 }  // namespace detail
 
 /** @brief Evaluate the boundary contribution at each target position.

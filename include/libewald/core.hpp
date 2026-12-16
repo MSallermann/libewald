@@ -9,6 +9,7 @@
  * mesh algorithms, built-in kernels, or the C ABI.
  */
 
+#include <libewald/core/boundary.hpp>
 #include <libewald/core/cartesian.hpp>
 #include <libewald/core/device.hpp>
 #include <libewald/core/kernel.hpp>

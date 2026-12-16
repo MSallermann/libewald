@@ -156,6 +156,17 @@ context, including the zero-mode strain response when supported. A true result
 allows evaluation once and broadcasting; false requests per-target evaluation.
 Shapes and uniformity are instance queries, not global assumptions.
 
+Boundary corrections are exposed by a separate optional hook:
+``boundary_term_is_uniform()`` and
+``boundary_term(context, geometry, position, output)``. The latter receives
+the prepared ``BoundaryGeometry`` (including the triclinic slab normal) and
+must overwrite its result. A slab plan requires this hook; ordinary periodic
+plans remain valid for kernels that do not provide it. The built-in Coulomb and
+multipole kernels implement the fast 3D-vacuum slab correction. A
+``SpatialDerivativeBundle`` forwards and packs this hook when every derivative
+kernel in the bundle provides it, preserving the bundle's ordinary or
+fully-symmetric result layout.
+
 For an integrable long-range kernel, the zero mode includes
 
 .. math::

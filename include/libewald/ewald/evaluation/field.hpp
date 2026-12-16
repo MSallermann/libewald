@@ -11,6 +11,18 @@
 
 namespace libewald
 {
+namespace detail
+{
+template <class T>
+inline constexpr bool allows_empty_context = []
+{
+    if constexpr (requires { T::empty_context_allowed; })
+        return static_cast<bool>(T::empty_context_allowed);
+    else
+        return false;
+}();
+}  // namespace detail
+
 /** @brief Select the complete sum or one independently evaluable contribution. */
 enum class EwaldStage : std::uint8_t
 {
@@ -18,7 +30,8 @@ enum class EwaldStage : std::uint8_t
     real_space,
     reciprocal_space,
     self,
-    zero_mode
+    zero_mode,
+    boundary
 };
 /** @brief Whether an evaluation replaces or accumulates into its outputs. */
 enum class WriteMode : std::uint8_t
@@ -145,14 +158,15 @@ class ContextView
     template <class T>
         requires(std::is_lvalue_reference_v<T&&> &&
                  !std::same_as<std::remove_cvref_t<T>, ContextView>)
-    ContextView(T&& value) : data_(&value), type_(typeid(T))
+    ContextView(T&& value) : data_(&value), type_(typeid(std::remove_cvref_t<T>))
     {
     }
     /// @brief Recover the exact context type or reject an incompatible binding.
     template <class T>
     const T& as() const
     {
-        if constexpr (std::is_empty_v<T> && std::is_default_constructible_v<T>)
+        if constexpr ((std::is_empty_v<T> && std::is_default_constructible_v<T>) ||
+                      detail::allows_empty_context<T>)
         {
             static const T empty{};
             if (!data_) return empty;
@@ -172,7 +186,7 @@ template <class Real>
 struct FieldOutput
 {
     FieldView<Real> field;    ///< Borrowed writable storage, owned shape metadata.
-    ContextView     context;  ///< Borrowed boundary data, needed for complete/zero evaluations.
+    ContextView     context;  ///< Borrowed context, needed for complete/zero/boundary evaluations.
 };
 namespace detail
 {

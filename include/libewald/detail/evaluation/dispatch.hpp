@@ -16,6 +16,7 @@
 #include <libewald/ewald/summation/concepts.hpp>
 #include <libewald/execution/algorithms.hpp>
 #include <memory>
+#include <stdexcept>
 #include <variant>
 namespace libewald
 {
@@ -35,6 +36,7 @@ struct GeometryView
     std::span<const Real>   host_corrections;
     std::span<const Vector> wavevectors, translations;
     std::span<const Real>   corrections;
+    BoundaryGeometry<Real>  boundary;
 };
 template <class Real, class Executor, class Interpolation>
 struct Geometry : GeometryView<Real, Interpolation>
@@ -52,9 +54,19 @@ struct Geometry : GeometryView<Real, Interpolation>
              GridShape                                                           grid,
              Interpolation                                                       interpolation,
              bool                                                                mesh,
+             BoundaryParameters<Real>                                             boundary,
              const Executor&                                                     e,
              std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {})
-        : Base{cell, cutoffs.real_space, grid, std::move(interpolation), {}, {}, {}, {}, {}},
+        : Base{cell,
+               cutoffs.real_space,
+               grid,
+               std::move(interpolation),
+               {},
+               {},
+               {},
+               {},
+               {},
+               detail::prepare_boundary_geometry(cell, boundary)},
           window(std::move(cached_window))
     {
         libewald::detail::validate_cutoff(cutoffs.real_space);
@@ -214,6 +226,10 @@ class KernelModel final
     std::unique_ptr<KernelInterface<Real, Executor, Interpolation>> prepare(
         const G& geometry, bool mesh, const Executor& executor) const override
     {
+        if (geometry.boundary.condition == BoundaryCondition::slab &&
+            !BoundarySummationKernel<Kernel>)
+            throw std::invalid_argument(
+                "The selected kernel does not provide a slab boundary hook");
         auto result = std::make_unique<KernelModel>(kernel_);
         result->prepare_storage(geometry, mesh, executor);
         return result;
@@ -507,6 +523,34 @@ class KernelModel final
                         r.size(),
                         libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
                             value, r});
+                }
+            }
+            else if (stage == EwaldStage::boundary)
+            {
+                if constexpr (BoundarySummationKernel<Kernel>)
+                {
+                    const auto& context =
+                        output.context.template as<typename Kernel::zero_mode_context_type>();
+                    if (!kernel_.boundary_term_is_uniform())
+                        e.for_each(r.size(),
+                                   libewald::detail::BoundaryAtPositions<Kernel,
+                                                                         decltype(p),
+                                                                         decltype(r),
+                                                                         Executor,
+                                                                         Add>{
+                                       kernel_, context, g.boundary, p, r});
+                    else
+                    {
+                        Result value;
+                        kernel_.boundary_term(context,
+                                              g.boundary,
+                                              typename Kernel::coordinate_type{},
+                                              libewald::detail::kernel_output(value));
+                        e.for_each(
+                            r.size(),
+                            libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
+                                value, r});
+                    }
                 }
             }
         };

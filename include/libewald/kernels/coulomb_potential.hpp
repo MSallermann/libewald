@@ -9,6 +9,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/boundary.hpp>
 #include <libewald/core/kernel.hpp>
 #include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
@@ -51,14 +52,24 @@ class CoulombPotentialKernel
     /// Scalar electrostatic potential.
     using result_type = Tensor<Real>;
 
+    /// Scalar Coulomb kernels use the charge dipole as their slab moment.
+    static constexpr std::size_t multipole_order  = 0;
+    static constexpr std::size_t derivative_order = 0;
+
     /**
-     * @brief Context for the omitted Coulomb zero mode.
+     * @brief Context for the omitted zero mode and optional slab correction.
      *
-     * No runtime data is needed because this kernel fixes the average potential
-     * to zero. Charge neutrality is a system-level precondition.
+     * The periodic zero mode still fixes the average potential to zero.
+     * ``total_dipole`` is consumed only when a slab boundary is selected;
+     * charge neutrality remains a system-level precondition.
      */
     struct zero_mode_context_type
     {
+        /// The C bridge historically allowed a null context for this kernel.
+        static constexpr bool empty_context_allowed = true;
+        Tensor<Real, 3>       total_dipole{};    ///< Total charge-distribution dipole.
+        Real                  volume = Real{1};  ///< Retained for context compatibility.
+        Real external_permittivity   = Real{1};  ///< Reserved for boundary extensions.
     };
 
     /**
@@ -206,6 +217,40 @@ class CoulombPotentialKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool zero_mode_is_uniform() const noexcept
     {
         return true;
+    }
+
+    /**
+     * @brief Yeh--Berkowitz-style slab correction for the scalar potential.
+     *
+     * The plan still evaluates the ordinary 3D periodic Ewald sum. This hook
+     * adds the leading open-normal correction for a vacuum-separated slab;
+     * it is not the exact mixed-space 2D Ewald solver.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr bool boundary_term_is_uniform() const noexcept
+    {
+        return false;
+    }
+
+    LIBEWALD_HOST_DEVICE void boundary_term(
+        const zero_mode_context_type&                  context,
+        const BoundaryGeometry<Real>&                  geometry,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
+    {
+        result_type result;
+        if (geometry.condition == BoundaryCondition::slab)
+        {
+            Real normal_dipole   = Real{0};
+            Real normal_position = Real{0};
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                normal_dipole += context.total_dipole(axis) * geometry.normal(axis);
+                normal_position += position(axis) * geometry.normal(axis);
+            }
+            result() = Real{4} * std::numbers::pi_v<Real> * normal_dipole * normal_position /
+                       geometry.volume;
+        }
+        libewald::detail::write_kernel_output(output, result);
     }
 
     /// Source extents; compile-time values exposed through the shared kernel interface.

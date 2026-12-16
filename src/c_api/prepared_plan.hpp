@@ -182,7 +182,8 @@ class PreparedPlan final : public ew_plan
             const auto* c = out[i].context;
             work->contexts[i] =
                 c ? ContextPayload{c->schema.c_str(), c->data, c->size} : ContextPayload{};
-            work->outputs[i].field = bind<R>(out[i].field, shapes_[i], work->strides[i + 2], x);
+            work->outputs[i].context = ContextView(work->contexts[i]);
+            work->outputs[i].field   = bind<R>(out[i].field, shapes_[i], work->strides[i + 2], x);
         }
         EvaluationNeighbors rows = AllPairsNeighborList(positions.size());
         if (stage == EW_COMPLETE || stage == EW_REAL_SPACE)

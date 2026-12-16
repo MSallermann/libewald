@@ -209,7 +209,8 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
             impl.context_type = context_schema;
             impl.context_size = sizeof(C);
             impl.context_alignment = alignof(C);
-            impl.empty_context     = std::is_empty_v<C> && std::is_default_constructible_v<C>;
+            impl.empty_context     = (std::is_empty_v<C> && std::is_default_constructible_v<C>) ||
+                                     libewald::detail::allows_empty_context<C>;
             impl.object            = static_cast<typename X::Interface*>(object.get());
             impl.invoke            = &X::invoke;
             impl.destroy_object    = [](void* p) { delete static_cast<typename X::Interface*>(p); };

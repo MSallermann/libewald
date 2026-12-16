@@ -12,6 +12,14 @@ The ``PreparedPlan::evaluate_into`` entry point is documented in
 Prepared evaluation
 -------------------
 
+.. doxygenenum:: libewald::BoundaryCondition
+
+.. doxygenstruct:: libewald::BoundaryGeometry
+   :members:
+
+.. doxygenstruct:: libewald::BoundaryParameters
+   :members:
+
 .. doxygenstruct:: libewald::EwaldCutoffs
    :members:
 
