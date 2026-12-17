@@ -19,6 +19,26 @@ policy to prepare PME. The same output and neighbor-list descriptors are used
 by both paths. Select an individual contribution with ``EwaldStage`` when
 validating or composing a calculation.
 
+Automatic vacuum padding
+-------------------------
+
+``pad_slab`` can construct a padded cell from the occupied particle interval
+along the slab normal. It adds at least the requested distance on each side,
+preserves triclinic in-plane skew, and returns translated copies of the
+positions:
+
+.. code-block:: cpp
+
+   auto padded = libewald::pad_slab(cell, positions, 12.0);
+   libewald::PreparedPlan plan(padded.cell, cutoffs, kernels, executor);
+   plan.evaluate_into(padded.positions.view(), sources, outputs, workspace,
+                      neighbors, executor);
+
+The input cell is never shrunk and the input positions are not modified. The
+returned cell and positions must be used together. The padding helper only
+chooses the 3D periodic geometry; it does not change the boundary condition
+of the Ewald calculation.
+
 The plan does not resize caller-owned fields or allocate evaluation scratch.
 CUDA work is queued on the supplied executor and requires explicit
 ``synchronize`` before host access.

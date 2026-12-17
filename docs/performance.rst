@@ -7,8 +7,11 @@ structure factors, while PME shares source assignment and the forward FFT.
 
 Evaluation writes into caller-owned fields and does not resize them or allocate
 evaluation scratch. Each concurrent evaluation needs its own workspace and
-output storage. After ``update_cell``, finish outstanding work, rebuild the
-neighbor list, and create a fresh workspace.
+output storage. Finish outstanding work before ``update_cell`` and rebuild the
+neighbor list afterwards. Use ``plan.update_cell(cell, workspace, executor)``
+to refresh cell-dependent operators while retaining FFT plans and FFT buffers.
+Other workspaces and borrowed spectra become stale. The two-argument overload
+updates only the plan and requires a fresh workspace.
 
 ``OpenMPExecutor`` and ``CudaExecutor`` use the same numerical stages. CUDA
 submits work to the supplied stream; synchronize before reading device results

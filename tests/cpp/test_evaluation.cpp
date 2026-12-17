@@ -90,6 +90,32 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
                       e);
     auto         mw = mesh.make_workspace(e);
     mesh.evaluate_into(pos, src, outputs, mw, rows, e);
+    auto        stale_workspace  = mesh.make_workspace(e);
+    const auto* spectrum_storage = mesh.source_spectrum(mw).coefficients.data();
+    a(0, 0) *= R{1.03};
+    a(1, 1) *= R{0.98};
+    const PeriodicCell<R> changed_cell(a);
+    context.volume = changed_cell.volume();
+    mesh.update_cell(changed_cell, mw, e);
+    REQUIRE_THROWS_AS(mesh.source_spectrum(mw), std::invalid_argument);
+    REQUIRE_THROWS_AS(mesh.evaluate_into(pos, src, outputs, stale_workspace, rows, e),
+                      std::invalid_argument);
+    mesh.evaluate_into(pos, src, outputs, mw, rows, e);
+    REQUIRE(mesh.source_spectrum(mw).coefficients.data() == spectrum_storage);
+    reference                       = composed;
+    const auto   reference_gradient = g;
+    const auto   reference_strain   = d;
+    PreparedPlan fresh(changed_cell,
+                       ParticleMeshParameters<R>{{12, 12, 12}, R{2}, R{3}},
+                       kernels,
+                       FftwBackend<R>(2),
+                       DynamicBSplineInterpolation<R>(4),
+                       e);
+    auto         fresh_workspace = fresh.make_workspace(e);
+    fresh.evaluate_into(pos, src, outputs, fresh_workspace, rows, e);
+    same<R>(composed, reference);
+    same<R>(g, reference_gradient);
+    same<R>(d, reference_strain);
     mesh.evaluate_into(pos, src, outputs, mw, rows, e, EwaldStage::real_space);
     for (auto stage : {EwaldStage::reciprocal_space, EwaldStage::self, EwaldStage::zero_mode})
         mesh.evaluate_into(pos, src, outputs, mw, rows, e, stage, WriteMode::add);

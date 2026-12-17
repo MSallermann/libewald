@@ -50,6 +50,16 @@ PeriodicCell
 .. doxygenclass:: libewald::PeriodicCell
    :members:
 
+.. doxygenfile:: core/tensor_operations.hpp
+
+Slab geometry helpers
+---------------------
+
+.. doxygenstruct:: libewald::SlabPaddingResult
+   :members:
+
+.. doxygenfunction:: libewald::pad_slab
+
 Lattice-vector generation
 -------------------------
 

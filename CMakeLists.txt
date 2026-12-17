@@ -105,20 +105,32 @@ if(LIBEWALD_ENABLE_FFTW)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
     pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
-    find_package(Threads REQUIRED)
-    find_library(FFTW3_THREADS_LIBRARY
-        NAMES fftw3_threads
-        HINTS ${FFTW3_LIBRARY_DIRS})
-    find_library(FFTW3F_THREADS_LIBRARY
-        NAMES fftw3f_threads
-        HINTS ${FFTW3F_LIBRARY_DIRS})
-    if(NOT FFTW3_THREADS_LIBRARY OR NOT FFTW3F_THREADS_LIBRARY)
-        message(FATAL_ERROR
-            "LIBEWALD_ENABLE_FFTW requires both FFTW pthreads libraries (libfftw3_threads, libfftw3f_threads)")
+    if(LIBEWALD_ENABLE_OPENMP)
+        find_library(FFTW3_OMP_LIBRARY NAMES fftw3_omp HINTS ${FFTW3_LIBRARY_DIRS})
+        find_library(FFTW3F_OMP_LIBRARY NAMES fftw3f_omp HINTS ${FFTW3F_LIBRARY_DIRS})
+        if(NOT FFTW3_OMP_LIBRARY OR NOT FFTW3F_OMP_LIBRARY)
+            message(FATAL_ERROR
+                "OpenMP FFTW requires libfftw3_omp and libfftw3f_omp")
+        endif()
+        set(LIBEWALD_FFTW_THREAD_LIBRARIES ${FFTW3_OMP_LIBRARY} ${FFTW3F_OMP_LIBRARY})
+    else()
+        find_package(Threads REQUIRED)
+        find_library(FFTW3_THREADS_LIBRARY
+            NAMES fftw3_threads
+            HINTS ${FFTW3_LIBRARY_DIRS})
+        find_library(FFTW3F_THREADS_LIBRARY
+            NAMES fftw3f_threads
+            HINTS ${FFTW3F_LIBRARY_DIRS})
+        if(NOT FFTW3_THREADS_LIBRARY OR NOT FFTW3F_THREADS_LIBRARY)
+            message(FATAL_ERROR
+                "LIBEWALD_ENABLE_FFTW requires both FFTW pthreads libraries (libfftw3_threads, libfftw3f_threads)")
+        endif()
+        set(LIBEWALD_FFTW_THREAD_LIBRARIES
+            ${FFTW3_THREADS_LIBRARY} ${FFTW3F_THREADS_LIBRARY} Threads::Threads)
     endif()
     target_sources(ewald PRIVATE src/backends/fftw.cpp)
     target_link_libraries(ewald PUBLIC PkgConfig::FFTW3 PkgConfig::FFTW3F
-        ${FFTW3_THREADS_LIBRARY} ${FFTW3F_THREADS_LIBRARY} Threads::Threads)
+        ${LIBEWALD_FFTW_THREAD_LIBRARIES})
     target_compile_definitions(ewald PUBLIC LIBEWALD_HAS_FFTW=1)
 endif()
 
@@ -542,6 +554,7 @@ if(BUILD_TESTING)
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
+        tests/cpp/test_slab_padding.cpp
         tests/cpp/test_self_correction.cpp
         tests/cpp/test_tensor.cpp
         tests/cpp/test_tensor_contraction.cpp

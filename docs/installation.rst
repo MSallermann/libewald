@@ -16,7 +16,9 @@ The default CPU build requires:
 * A C++20 compiler and CMake 3.18 or newer.
 * An OpenMP implementation supported by that compiler.
 * FFTW 3 development files for both single and double precision, including
-  both pthreads libraries, and ``pkg-config`` to locate them.
+  both OpenMP libraries (``libfftw3_omp`` and ``libfftw3f_omp``), and
+  ``pkg-config`` to locate them. Builds with ``LIBEWALD_ENABLE_OPENMP=OFF``
+  use the pthreads variants (``libfftw3_threads`` and ``libfftw3f_threads``).
 
 Install these dependencies using your system or environment package manager.
 CMake reports which dependency it cannot find. If dependencies are installed

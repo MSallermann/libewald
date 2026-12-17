@@ -171,7 +171,8 @@ class PreparedPlan
 
    public:
     /** @brief Mutable scratch for one evaluation; no particle-sized storage.
-     * Retains its preparation state. After update_cell(), create a new workspace;
+     * Retains its preparation state. Pass it to update_cell() to reuse FFT storage,
+     * or create a new workspace after updating only the plan;
      * a stale workspace is rejected before any output is written. CUDA buffers
      * must not be destroyed while queued work is outstanding.
      */
@@ -298,6 +299,29 @@ class PreparedPlan
         auto state = std::make_shared<State>(
             cell, cutoffs_, grid_, interpolation_, bool(mesh_), prototypes_, e);
         state_ = std::move(state);
+    }
+    /** @brief Replace cell-dependent data and refresh one workspace, retaining FFT storage.
+     * Other workspaces become stale. Rebuild neighbors before the next evaluation;
+     * previously borrowed spectra are invalidated. Finish work on other streams first.
+     */
+    void update_cell(PeriodicCell<Real> cell, Workspace& work, const Executor& e)
+    {
+        if (work.state != state_ || work.mesh != mesh_)
+            throw std::invalid_argument("Cell update requires the current plan workspace");
+        state_->validate(e);
+        if constexpr (!std::same_as<Backend, NoFft>)
+            if (mesh_) mesh_->validate(e);
+        e.synchronize();
+        auto state = std::make_shared<State>(
+            cell, cutoffs_, grid_, interpolation_, bool(mesh_), prototypes_, e);
+        std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
+        for (const auto& kernel : state->kernels)
+            scratch.push_back(
+                kernel->make_scratch(state->geometry, bool(mesh_), scratch.empty(), e));
+        state_              = std::move(state);
+        work.state          = state_;
+        work.scratch        = std::move(scratch);
+        work.spectrum_ready = false;
     }
     /** @brief Evaluate a selected contribution without allocations or synchronization.
      * All bindings and workspace state are checked before output writes. Contexts
