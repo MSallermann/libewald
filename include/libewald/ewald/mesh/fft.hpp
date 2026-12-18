@@ -1,7 +1,7 @@
 #pragma once
 
 /** @file ewald/mesh/fft.hpp
- * @brief Backend-independent complex views and reusable three-dimensional FFTs.
+ * @brief Backend-independent spatial/spectral views and reusable three-dimensional FFTs.
  */
 #include <concepts>
 #include <cstddef>
@@ -14,11 +14,64 @@
 
 namespace libewald
 {
-/** @brief Direction of an unnormalized complex FFT. */
+/** @brief Direction of an unnormalized FFT. */
 enum class FftDirection : std::uint8_t
 {
     forward,   ///< Negative exponential sign.
     backward,  ///< Positive exponential sign.
+};
+
+/** @brief In-place transform storage convention.
+ * real uses padded real rows of 2*(z/2+1) scalars and a contiguous
+ * x*y*(z/2+1) complex half-spectrum per component. C2R requires Hermitian
+ * coefficients, including the boundary planes. Both directions are unnormalized.
+ */
+enum class FftTransform : std::uint8_t
+{
+    complex,
+    real,
+};
+
+/// @brief Stored spectral dimensions; the physical grid remains unchanged.
+[[nodiscard]] inline GridShape spectral_grid(GridShape grid, FftTransform transform)
+{
+    if (transform == FftTransform::real) grid.z = grid.z / 2 + 1;
+    return grid;
+}
+
+/** @brief Real spatial values in a padded real or interleaved complex allocation.
+ * Logical indices exclude padding and are component-major. No data is copied.
+ */
+template <class Real>
+class SpatialView
+{
+   public:
+    using value_type = std::remove_const_t<Real>;
+    SpatialView(Real* data, GridShape grid, std::size_t components, FftTransform transform)
+        : data_(data),
+          count_(grid.point_count() * components),
+          z_(grid.z),
+          pitch_(transform == FftTransform::real ? 2 * (grid.z / 2 + 1) : 2 * grid.z),
+          stride_(transform == FftTransform::real ? 1 : 2)
+    {
+    }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t size() const noexcept { return count_; }
+    /// @brief Scalar stride between adjacent spatial values within one z row.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t value_stride() const noexcept { return stride_; }
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real&       real(std::size_t i) const noexcept
+    {
+        if (stride_ == 2) return data_[2 * i];
+        return data_[(i / z_) * pitch_ + (i % z_)];
+    }
+    LIBEWALD_HOST_DEVICE void clear(std::size_t i) const noexcept
+    {
+        real(i) = 0;
+        if (stride_ == 2) data_[2 * i + 1] = 0;
+    }
+
+   private:
+    Real*       data_;
+    std::size_t count_, z_, pitch_, stride_;
 };
 
 /** @brief Borrowed interleaved complex storage in the executor's memory space.
@@ -81,6 +134,8 @@ concept FftBackend = std::movable<Backend> && requires {
 /** @brief FFT adapter usable by an explicit executor.
  * Scratch bytes belong to the caller; zero bytes are permitted. Plans report
  * their requirement before evaluation. Both directions are unnormalized.
+ * Native real plans expose transform() returning FftTransform::real; legacy
+ * plans without this accessor retain the full-complex storage convention.
  */
 template <class Backend, class Executor>
 concept FftBackendFor = FftBackend<Backend> && ExecutionPolicy<Executor> &&

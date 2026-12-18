@@ -72,7 +72,7 @@ void check_pair(const CudaExecutor& executor)
 
 // A nonseparable, operator-free kernel goes through both complete direct and
 // PME plans. Its prepared map has no default constructor and is uploaded by value.
-void check_plans(const CudaExecutor& gpu)
+void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform::complex)
 {
     using R      = float;
     using Kernel = test_support::CoupledYukawa<R>;
@@ -127,8 +127,12 @@ void check_plans(const CudaExecutor& gpu)
     const ParticleMeshParameters<R> parameters{{12, 12, 12}, 2, 3};
     PreparedPlan                    mesh_cpu(
         cell, parameters, cpu_kernels, FftwBackend<R>(2), DynamicBSplineInterpolation<R>(4), cpu);
-    PreparedPlan mesh_gpu(
-        cell, parameters, gpu_kernels, CufftBackend<R>{}, DynamicBSplineInterpolation<R>(4), gpu);
+    PreparedPlan mesh_gpu(cell,
+                          parameters,
+                          gpu_kernels,
+                          CufftBackend<R>{transform},
+                          DynamicBSplineInterpolation<R>(4),
+                          gpu);
     compare(mesh_cpu, mesh_gpu);
     // Exercise shared reciprocal storage and device clear/add tasks independently
     // of the ordinary PME path. Two identical contributions must double the field.
@@ -161,8 +165,69 @@ void check_plans(const CudaExecutor& gpu)
     mesh_gpu.update_cell(changed_cell, gpu);
     compare(mesh_cpu, mesh_gpu);
 }
+template <class Real>
+void check_real_fft(const CudaExecutor& gpu)
+{
+    const CufftBackend<Real> real(FftTransform::real), complex;
+    for (const GridShape shape : {GridShape{5, 6, 7}, GridShape{6, 5, 8}, GridShape{1, 2, 1}})
+    {
+        const auto count = 3 * shape.point_count();
+        const auto half  = spectral_grid(shape, FftTransform::real);
+        auto       rf    = real.make_plan(shape, 3, FftDirection::forward, gpu);
+        auto       rb    = real.make_plan(shape, 3, FftDirection::backward, gpu);
+        auto       cf    = complex.make_plan(shape, 3, FftDirection::forward, gpu);
+        auto       cb    = complex.make_plan(shape, 3, FftDirection::backward, gpu);
+        if (rf.required_buffer_size() != 3 * half.point_count())
+            throw std::runtime_error("Incorrect native real FFT allocation");
+        auto              actual   = real.make_buffer(rf.required_buffer_size(), gpu);
+        auto              expected = complex.make_buffer(count, gpu);
+        std::vector<Real> a(2 * actual.size()), b(2 * count);
+        SpatialView<Real> spatial(a.data(), shape, 3, FftTransform::real);
+        for (std::size_t i = 0; i < count; ++i)
+            b[2 * i] = spatial.real(i) = Real(std::cos(.17 * double(i)));
+        check(cudaMemcpy(
+            actual.view().data(), a.data(), a.size() * sizeof(Real), cudaMemcpyHostToDevice));
+        check(cudaMemcpy(
+            expected.view().data(), b.data(), b.size() * sizeof(Real), cudaMemcpyHostToDevice));
+        CudaBuffer<std::byte> scratch(std::max({rf.workspace_size(),
+                                                rb.workspace_size(),
+                                                cf.workspace_size(),
+                                                cb.workspace_size()}),
+                                      gpu);
+        const auto            compare = [&](bool spectral)
+        {
+            gpu.synchronize();
+            check(cudaMemcpy(
+                a.data(), actual.view().data(), a.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+            check(cudaMemcpy(
+                b.data(), expected.view().data(), b.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+            const double tolerance     = std::same_as<Real, float> ? 2e-3 : 1e-10;
+            const auto   require_close = [&](Real x, Real y)
+            {
+                if (!std::isfinite(x) || std::abs(x - y) > tolerance)
+                    throw std::runtime_error("Native real cuFFT/complex FFT mismatch");
+            };
+            if (spectral)
+                for (std::size_t i = 0; i < actual.size(); ++i)
+                {
+                    const auto full = (i / half.z) * shape.z + i % half.z;
+                    require_close(a[2 * i], b[2 * full]);
+                    require_close(a[2 * i + 1], b[2 * full + 1]);
+                }
+            else
+                for (std::size_t i = 0; i < count; ++i) require_close(spatial.real(i), b[2 * i]);
+        };
+        rf.execute(actual, {scratch.data(), scratch.size()}, gpu);
+        cf.execute(expected, {scratch.data(), scratch.size()}, gpu);
+        compare(true);
+        rb.execute(actual, {scratch.data(), scratch.size()}, gpu);
+        cb.execute(expected, {scratch.data(), scratch.size()}, gpu);
+        compare(false);
+    }
+}
+
 template <class Kernel>
-void check_strain_preparation(const CudaExecutor& gpu)
+void check_strain_preparation(const CudaExecutor& gpu, FftTransform kind = FftTransform::complex)
 {
     using Real = detail::kernel_scalar_t<Kernel>;
     const OpenMPExecutor cpu(2);
@@ -178,18 +243,21 @@ void check_strain_preparation(const CudaExecutor& gpu)
     PreparedReciprocalStrain<Kernel, OpenMPExecutor, decltype(interpolation)> reference(
         cell, parameters, kernel, weights, interpolation, cpu);
     PreparedReciprocalStrain<Kernel, CudaExecutor, decltype(interpolation)> prepared(
-        cell, parameters, kernel, weights, interpolation, gpu);
+        cell, parameters, kernel, weights, interpolation, gpu, kind);
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{8};
     const PeriodicCell<Real> changed_cell(lattice);
     prepared.update_cell(changed_cell, gpu);
     reference = decltype(reference)(changed_cell, parameters, kernel, weights, interpolation, cpu);
-    const auto         count = parameters.grid.point_count() * 3;
-    std::vector<Real>  coefficients(2 * count, Real{0.3});
-    CudaBuffer<Real>   device_coefficients(std::span<const Real>(coefficients), gpu);
+    const auto        count = parameters.grid.point_count() * 3;
+    std::vector<Real> coefficients(2 * count);
+    for (std::size_t i = 0; i < count; ++i) coefficients[2 * i] = Real{0.3};
+    const auto         stored = spectral_grid(parameters.grid, kind).point_count() * 3;
+    CudaBuffer<Real>   device_coefficients(std::span<const Real>(coefficients.data(), 2 * stored),
+                                           gpu);
     MeshSpectrum<Real> host_spectrum{
         {coefficients.data(), count}, changed_cell, parameters.grid, 3};
     MeshSpectrum<Real> device_spectrum{
-        {device_coefficients.data(), count}, changed_cell, parameters.grid, 3};
+        {device_coefficients.data(), stored}, changed_cell, parameters.grid, 3, kind};
     auto                           host_work   = reference.make_workspace(cpu);
     auto                           device_work = prepared.make_workspace(gpu);
     Tensor<Real, 3, 3>             expected{};
@@ -217,8 +285,13 @@ int main()
         check_pair<libewald::SymmetricMultipoleKernel<5, 0, float>>(gpu);
         check_pair<libewald::TesseralMultipoleKernel<5, 0, float>>(gpu);
         check_plans(gpu);
+        check_plans(gpu, libewald::FftTransform::real);
+        check_real_fft<float>(gpu);
+        check_real_fft<double>(gpu);
         check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu);
         check_strain_preparation<CartesianMultipoleKernel<1, 1, float>>(gpu);
+        check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu, FftTransform::real);
+        check_strain_preparation<CartesianMultipoleKernel<1, 1, float>>(gpu, FftTransform::real);
         std::puts(
             "Required kernel API: rank-five float pairs and operator-free direct/PME plans passed");
     }

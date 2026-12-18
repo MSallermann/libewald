@@ -48,8 +48,13 @@ struct ClearMesh
     View                      mesh;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
     {
-        mesh.real(i)      = 0;
-        mesh.imaginary(i) = 0;
+        if constexpr (requires { mesh.clear(i); })
+            mesh.clear(i);
+        else
+        {
+            mesh.real(i)      = 0;
+            mesh.imaginary(i) = 0;
+        }
     }
 };
 

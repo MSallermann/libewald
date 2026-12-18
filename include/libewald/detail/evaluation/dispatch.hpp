@@ -28,10 +28,12 @@ template <class Real, class Interpolation>
 struct GeometryView
 {
     using Vector = Tensor<Real, 3>;
-    PeriodicCell<Real>      cell;
-    Real                    cutoff;
-    GridShape               grid;
-    Interpolation           interpolation;
+    PeriodicCell<Real> cell;
+    Real               cutoff;
+    GridShape          grid;
+    Interpolation      interpolation;
+    FftTransform       transform = FftTransform::complex;
+    std::size_t spectral_points() const { return spectral_grid(grid, transform).point_count(); }
     std::span<const Vector> host_wavevectors;
     std::span<const Real>   host_corrections;
     std::span<const Vector> wavevectors, translations;
@@ -54,8 +56,18 @@ struct Geometry : GeometryView<Real, Interpolation>
              Interpolation                                                       interpolation,
              bool                                                                mesh,
              const Executor&                                                     e,
-             std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {})
-        : Base{cell, cutoffs.real_space, grid, std::move(interpolation), {}, {}, {}, {}, {}},
+             std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {},
+             FftTransform transform = FftTransform::complex)
+        : Base{cell,
+               cutoffs.real_space,
+               grid,
+               std::move(interpolation),
+               transform,
+               {},
+               {},
+               {},
+               {},
+               {}},
           window(std::move(cached_window))
     {
         libewald::detail::validate_cutoff(cutoffs.real_space);
@@ -70,8 +82,8 @@ struct Geometry : GeometryView<Real, Interpolation>
         {
             if (!window)
                 window = std::make_shared<const libewald::detail::MeshWindow<Real, Executor>>(
-                    grid, this->interpolation, e);
-            host_k.resize(grid.point_count());
+                    grid, this->interpolation, e, transform);
+            host_k.resize(this->spectral_points());
             host_c   = libewald::detail::prepare_mesh_modes(cell,
                                                             grid,
                                                             cutoffs.reciprocal_space,
@@ -139,14 +151,14 @@ struct KernelInterface
     virtual void                               scatter(const G&,
                                                        const FieldView<const Real>&,
                                                        const FieldView<const Real>&,
-                                                       ComplexView<Real>,
+                                                       SpatialView<Real>,
                                                        const Executor&) const                 = 0;
     virtual void modes(const G&, ComplexView<Real>, ComplexView<Real>, const Executor&) const = 0;
     virtual const std::type_info& reciprocal_output_layout() const                            = 0;
     virtual void                  gather(const G&,
                                          const FieldView<const Real>&,
                                          const FieldView<Real>&,
-                                         ComplexView<Real>,
+                                         SpatialView<Real>,
                                          WriteMode,
                                          const Executor&) const                               = 0;
     virtual void                  local(const G&,
@@ -379,7 +391,7 @@ class KernelModel final
     void scatter(const G&                     g,
                  const FieldView<const Real>& positions,
                  const FieldView<const Real>& sources,
-                 ComplexView<Real>            input,
+                 SpatialView<Real>            input,
                  const Executor&              e) const override
     {
         const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
@@ -400,7 +412,7 @@ class KernelModel final
         {
             if (reciprocal_.batch)
             {
-                const auto count = g.grid.point_count();
+                const auto count = g.spectral_points();
                 const auto pitch = static_cast<std::ptrdiff_t>(2 * count);
                 TensorFieldView<const Real, 2, Source::size> in(input.data(), count, {2, 1, pitch});
                 TensorFieldView<Real, 2, Result::size> out(output.data(), count, {2, 1, pitch});
@@ -417,10 +429,10 @@ class KernelModel final
         }
         using Channels =
             libewald::detail::ModeChannels<Kernel, Executor, libewald::detail::EndModeChannels>;
-        e.for_each(g.grid.point_count(),
+        e.for_each(g.spectral_points(),
                    libewald::detail::
                        ApplyMeshModes<Source, Channels, ComplexView<Real>, ComplexView<Real>>{
-                           g.grid.point_count(),
+                           g.spectral_points(),
                            g.corrections.data(),
                            Real{1} / g.cell.volume(),
                            {kernel_, operators_.data(), 0, {}},
@@ -430,7 +442,7 @@ class KernelModel final
     void gather(const G&                     g,
                 const FieldView<const Real>& positions,
                 const FieldView<Real>&       output,
-                ComplexView<Real>            mesh,
+                SpatialView<Real>            mesh,
                 WriteMode                    write,
                 const Executor&              e) const override
     {
@@ -446,7 +458,7 @@ class KernelModel final
                            libewald::detail::GatherParticles<Interpolation,
                                                              decltype(p),
                                                              decltype(r),
-                                                             ComplexView<Real>,
+                                                             SpatialView<Real>,
                                                              Executor,
                                                              Add>{
                                g.interpolation, g.cell, g.grid, g.grid.point_count(), p, r, mesh});

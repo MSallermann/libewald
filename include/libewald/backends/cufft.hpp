@@ -24,7 +24,7 @@ inline void check_cufft(cufftResult result)
 }
 }  // namespace detail
 
-/** @brief Batched in-place complex FFT adapter for CudaExecutor.
+/** @brief Batched complex or real FFT adapter for CudaExecutor.
  * Plans bind the supplied stream and scratch on each execution. No stream is
  * retained by libewald. Preparation may allocate and synchronize; execution
  * enqueues work without allocating. Finish queued uses before destroying plans.
@@ -36,6 +36,14 @@ class CufftBackend
 
    public:
     using scalar_type = Real;  ///< Transform precision.
+    /// @brief Select complex transforms or native in-place R2C/C2R storage.
+    explicit CufftBackend(FftTransform transform = FftTransform::complex) : transform_(transform)
+    {
+        if (transform != FftTransform::complex && transform != FftTransform::real)
+            throw std::invalid_argument("Invalid FFT transform kind");
+    }
+    /// @brief Return the selected transform implementation.
+    [[nodiscard]] FftTransform transform() const noexcept { return transform_; }
     /** @brief Owning device complex buffer with interleaved scalar storage. */
     class ComplexBuffer
     {
@@ -104,13 +112,18 @@ class CufftBackend
         Plan(GridShape           shape,
              std::size_t         batch,
              FftDirection        direction,
-             const CudaExecutor& executor)
+             const CudaExecutor& executor,
+             FftTransform        transform = FftTransform::complex)
             : shape_(shape),
               batch_(batch),
               points_(shape.point_count()),
               direction_(direction),
+              transform_(transform),
               state_(std::make_unique<State>(executor.device()))
         {
+            if ((transform != FftTransform::complex && transform != FftTransform::real) ||
+                (direction != FftDirection::forward && direction != FftDirection::backward))
+                throw std::invalid_argument("Invalid FFT transform kind or direction");
             if (batch == 0) throw std::invalid_argument("FFT batch size must be positive");
             if (shape.x > INT_MAX || shape.y > INT_MAX || shape.z > INT_MAX || points_ > INT_MAX ||
                 batch > INT_MAX || points_ > std::numeric_limits<std::size_t>::max() / batch)
@@ -120,16 +133,40 @@ class CufftBackend
             detail::check_cufft(cufftSetAutoAllocation(state_->handle, 0));
             int dimensions[3]{
                 static_cast<int>(shape.x), static_cast<int>(shape.y), static_cast<int>(shape.z)};
-            constexpr auto type = std::same_as<Real, float> ? CUFFT_C2C : CUFFT_Z2Z;
+            auto       type        = std::same_as<Real, float> ? CUFFT_C2C : CUFFT_Z2Z;
+            const auto half_grid   = spectral_grid(shape, FftTransform::real);
+            const auto half_points = half_grid.point_count();
+            const auto half_z      = half_grid.z;
+            int        real_embed[3]{dimensions[0], dimensions[1], dimensions[2]};
+            int        complex_embed[3]{dimensions[0], dimensions[1], dimensions[2]};
+            int        input_distance  = static_cast<int>(points_);
+            int        output_distance = input_distance;
+            int*       input_embed     = nullptr;
+            int*       output_embed    = nullptr;
+            if (transform == FftTransform::real)
+            {
+                if (half_points > INT_MAX / 2 || half_z > INT_MAX / 2)
+                    throw std::length_error(
+                        "Padded real FFT dimensions exceed the cuFFT integer interface");
+                real_embed[2]      = static_cast<int>(2 * half_z);
+                complex_embed[2]   = static_cast<int>(half_z);
+                const bool forward = direction == FftDirection::forward;
+                type               = forward ? (std::same_as<Real, float> ? CUFFT_R2C : CUFFT_D2Z)
+                                             : (std::same_as<Real, float> ? CUFFT_C2R : CUFFT_Z2D);
+                input_embed        = forward ? real_embed : complex_embed;
+                output_embed       = forward ? complex_embed : real_embed;
+                input_distance     = static_cast<int>(half_points * (forward ? 2 : 1));
+                output_distance    = static_cast<int>(half_points * (forward ? 1 : 2));
+            }
             detail::check_cufft(cufftMakePlanMany(state_->handle,
                                                   3,
                                                   dimensions,
-                                                  nullptr,
+                                                  input_embed,
                                                   1,
-                                                  static_cast<int>(points_),
-                                                  nullptr,
+                                                  input_distance,
+                                                  output_embed,
                                                   1,
-                                                  static_cast<int>(points_),
+                                                  output_distance,
                                                   type,
                                                   static_cast<int>(batch),
                                                   &scratch_bytes_));
@@ -139,9 +176,14 @@ class CufftBackend
         /// @brief Number of component grids transformed together.
         [[nodiscard]] std::size_t batch_size() const noexcept { return batch_; }
         /// @brief Required number of complex values.
-        [[nodiscard]] std::size_t required_buffer_size() const noexcept { return points_ * batch_; }
+        [[nodiscard]] std::size_t required_buffer_size() const noexcept
+        {
+            return spectral_grid(shape_, transform_).point_count() * batch_;
+        }
         /// @brief Required caller-owned device scratch in bytes.
         [[nodiscard]] std::size_t workspace_size() const noexcept { return scratch_bytes_; }
+        /// @brief Storage convention used by this plan.
+        [[nodiscard]] FftTransform transform() const noexcept { return transform_; }
         /// @brief Reject an executor on a different device before submitting work.
         void validate(const CudaExecutor& executor) const
         {
@@ -160,12 +202,34 @@ class CufftBackend
         {
             validate(executor);
             buffer.validate(executor);
-            if (buffer.size() != required_buffer_size() || scratch.size() < scratch_bytes_)
+            if (buffer.size() != required_buffer_size() || scratch.size() < workspace_size())
                 throw std::invalid_argument("FFT buffer or scratch size does not match the plan");
             const detail::CudaDeviceScope scope(executor.device());
             const std::lock_guard         lock(state_->submission);
             detail::check_cufft(cufftSetStream(state_->handle, executor.stream()));
             detail::check_cufft(cufftSetWorkArea(state_->handle, scratch.data()));
+            if (transform_ == FftTransform::real)
+            {
+                auto* data    = buffer.view().data();
+                auto* complex = reinterpret_cast<std::conditional_t<std::same_as<Real, float>,
+                                                                    cufftComplex,
+                                                                    cufftDoubleComplex>*>(data);
+                if (direction_ == FftDirection::forward)
+                {
+                    if constexpr (std::same_as<Real, float>)
+                        detail::check_cufft(cufftExecR2C(state_->handle, data, complex));
+                    else
+                        detail::check_cufft(cufftExecD2Z(state_->handle, data, complex));
+                }
+                else
+                {
+                    if constexpr (std::same_as<Real, float>)
+                        detail::check_cufft(cufftExecC2R(state_->handle, complex, data));
+                    else
+                        detail::check_cufft(cufftExecZ2D(state_->handle, complex, data));
+                }
+                return;
+            }
             const int sign = direction_ == FftDirection::forward ? CUFFT_FORWARD : CUFFT_INVERSE;
             if constexpr (std::same_as<Real, float>)
             {
@@ -183,6 +247,7 @@ class CufftBackend
         GridShape              shape_;
         std::size_t            batch_, points_, scratch_bytes_ = 0;
         FftDirection           direction_;
+        FftTransform           transform_;
         std::unique_ptr<State> state_;
     };
     using buffer_type = ComplexBuffer;  ///< Device complex allocation.
@@ -199,8 +264,11 @@ class CufftBackend
                                       FftDirection        direction,
                                       const CudaExecutor& executor) const
     {
-        return plan_type(shape, batch, direction, executor);
+        return plan_type(shape, batch, direction, executor, transform_);
     }
+
+   private:
+    FftTransform transform_ = FftTransform::complex;
 };
 #ifdef __CUDACC__
 static_assert(FftBackendFor<CufftBackend<>, CudaExecutor>);

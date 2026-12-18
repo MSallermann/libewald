@@ -44,6 +44,14 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
             hn::LoadInterleaved2(d, mesh.data() + 2 * first, real, imaginary);
             return real;
         }
+        else if constexpr (std::same_as<std::remove_cvref_t<Mesh>, SpatialView<Real>> ||
+                           std::same_as<std::remove_cvref_t<Mesh>, SpatialView<const Real>>)
+        {
+            if (mesh.value_stride() == 1) return hn::LoadU(d, &mesh.real(first));
+            hn::Vec<Tag> real, imaginary;
+            hn::LoadInterleaved2(d, &mesh.real(first), real, imaginary);
+            return real;
+        }
         else
         {
             std::array<Real, capacity> values;

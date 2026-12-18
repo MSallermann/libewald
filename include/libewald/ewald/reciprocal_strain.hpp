@@ -78,7 +78,7 @@ struct ReciprocalStrainReduction
     const std::size_t*                                               points;
     const Real*                                                      scales;
     std::size_t                                                      count, grid_points;
-    ComplexView<const Real>                                          source, target;
+    MeshSpectrum<Real>                                               source, target;
     value_type*                                                      partial;
     static constexpr std::size_t                                     block_size = 64;
 
@@ -266,14 +266,17 @@ class PreparedReciprocalStrain
      * The component count is representation-dependent: it is taken from the
      * reciprocal-strain traits for the source and from the selected target
      * type for the target.  Coefficients are stored component-major, with one
-     * complete mesh grid per component.  The cell check prevents combining
+     * full or half spectral grid per component.  The cell check prevents combining
      * Fourier coefficients generated for different reciprocal wavevectors.
      */
     void validate_spectrum(const MeshSpectrum<Real>& spectrum, std::size_t components) const
     {
         if (spectrum.components != components || spectrum.grid.x != grid_.x ||
             spectrum.grid.y != grid_.y || spectrum.grid.z != grid_.z ||
-            spectrum.coefficients.size() != components * grid_.point_count())
+            (spectrum.transform != FftTransform::complex &&
+             spectrum.transform != FftTransform::real) ||
+            spectrum.coefficients.size() !=
+                components * spectral_grid(grid_, spectrum.transform).point_count())
             throw std::invalid_argument("Reciprocal strain spectrum layout mismatch");
         for (std::size_t c = 0; c < 9; ++c)
             if (spectrum.cell.lattice().data()[c] != cell_.lattice().data()[c])
@@ -338,15 +341,24 @@ class PreparedReciprocalStrain
      * @param interpolation Assignment/window policy used to compute the mesh
      *        correction for each active mode.
      * @param e Executor where prepared buffers are allocated.
+     * @param transform Prepare all modes, or only the half-spectrum with conjugate
+     *        multiplicities. The latter requires Hermitian spectra/operators.
      */
     PreparedReciprocalStrain(PeriodicCell<Real>           cell,
                              ParticleMeshParameters<Real> parameters,
                              Kernel                       kernel,
                              Weights                      weights,
                              Interpolation                interpolation,
-                             const Executor&              e)
-        : PreparedReciprocalStrain(
-              cell, parameters, std::move(kernel), weights, std::move(interpolation), e, {})
+                             const Executor&              e,
+                             FftTransform                 transform = FftTransform::complex)
+        : PreparedReciprocalStrain(cell,
+                                   parameters,
+                                   std::move(kernel),
+                                   weights,
+                                   std::move(interpolation),
+                                   e,
+                                   {},
+                                   transform)
     {
     }
 
@@ -357,9 +369,15 @@ class PreparedReciprocalStrain
     {
         Memory::validate(operators_, e);
         e.synchronize();
-        auto updated = PreparedReciprocalStrain(
-            cell, parameters_, derivative_.kernel(), weights_, interpolation_, e, window_);
-        *this = std::move(updated);
+        auto updated = PreparedReciprocalStrain(cell,
+                                                parameters_,
+                                                derivative_.kernel(),
+                                                weights_,
+                                                interpolation_,
+                                                e,
+                                                window_,
+                                                window_->transform);
+        *this        = std::move(updated);
     }
 
    private:
@@ -369,7 +387,8 @@ class PreparedReciprocalStrain
                              Weights                      weights,
                              Interpolation                interpolation,
                              const Executor&              e,
-                             std::shared_ptr<const detail::MeshWindow<Real, Executor>> window)
+                             std::shared_ptr<const detail::MeshWindow<Real, Executor>> window,
+                             FftTransform                                              transform)
         : cell_(cell),
           grid_(parameters.grid),
           derivative_(std::move(kernel)),
@@ -380,7 +399,7 @@ class PreparedReciprocalStrain
     {
         if (!window_)
             window_ = std::make_shared<const detail::MeshWindow<Real, Executor>>(
-                grid_, interpolation_, e);
+                grid_, interpolation_, e, transform);
         std::vector<Tensor<Real, 3>> wavevectors;
         std::vector<std::size_t>     points;
         const auto corrections = detail::prepare_mesh_modes(cell_,
@@ -404,6 +423,16 @@ class PreparedReciprocalStrain
         std::vector<Real> scales(points.size());
         for (std::size_t index = 0; index < points.size(); ++index)
             scales[index] = corrections[points[index]] / cell_.volume();
+        if (transform == FftTransform::real)
+        {
+            const auto half_z = grid_.z / 2 + 1;
+            for (std::size_t i = 0; i < points.size(); ++i)
+            {
+                const auto z = points[i] % half_z;
+                if (z != 0 && !(grid_.z % 2 == 0 && z == grid_.z / 2)) scales[i] *= Real{2};
+                points[i] = (points[i] / half_z) * grid_.z + z;
+            }
+        }
         if constexpr (HostExecutionPolicy<Executor>)
             detail::prepare_modes(
                 points.size(),
@@ -457,10 +486,9 @@ class PreparedReciprocalStrain
      * are known.
      */
     /**
-     * @param source Source spectrum, component-major and containing one full
-     *        complex mesh per `Traits::source_type` component.
-     * @param target Target spectrum, component-major and containing one full
-     *        complex mesh per `Traits::target_type` component.
+     * @param source Component-major full or half spectrum per source component.
+     * @param target Component-major full or half spectrum per target component.
+     *        Its storage layout may differ from the source layout.
      * @param output Destination for the nine raw reciprocal strain derivatives
      *        in row-major `(a,b)` order.
      * @param work Workspace returned by make_workspace for this preparation.
@@ -490,8 +518,8 @@ class PreparedReciprocalStrain
                           scales_.data(),
                           points_.size(),
                           grid_.point_count(),
-                          source.coefficients,
-                          target.coefficients,
+                          source,
+                          target,
                           work.partial.data()});
         e.reduce_sum(
             1, work.partial.size(), detail::SumStrainBlocks<Real>{work.partial.data(), output});

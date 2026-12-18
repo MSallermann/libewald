@@ -11,6 +11,7 @@
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/detail/mesh/prepare.hpp>
+#include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <limits>
@@ -76,14 +77,14 @@ inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
 template <class Real, class Executor, class Interpolation>
 struct PrepareMeshWindow
 {
-    GridShape                                                           grid;
+    GridShape                                                           grid, stored;
     typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
     Real*                                                               corrections;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
     {
         const auto frequency = grid_frequency(
-            grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
+            grid, index / (stored.y * stored.z), (index / stored.z) % stored.y, index % stored.z);
         const Real window     = interpolation.fourier_window(frequency, grid);
         const Real correction = Real{1} / (window * window);
         corrections[index] =
@@ -97,16 +98,21 @@ template <class Real, class Executor>
 struct MeshWindow
 {
     typename ExecutionMemory<Executor>::template Buffer<Real> corrections;
+    FftTransform                                              transform;
 
     template <class Interpolation>
-    MeshWindow(GridShape grid, const Interpolation& interpolation, const Executor& executor)
-        : corrections(
-              ExecutionMemory<Executor>::template allocate<Real>(grid.point_count(), executor))
+    MeshWindow(GridShape            grid,
+               const Interpolation& interpolation,
+               const Executor&      executor,
+               FftTransform         kind = FftTransform::complex)
+        : corrections(ExecutionMemory<Executor>::template allocate<Real>(
+              spectral_grid(grid, kind).point_count(), executor)),
+          transform(kind)
     {
-        prepare_modes(grid.point_count(),
+        prepare_modes(corrections.size(),
                       executor,
                       PrepareMeshWindow<Real, Executor, Interpolation>{
-                          grid, interpolation, corrections.data()});
+                          grid, spectral_grid(grid, kind), interpolation, corrections.data()});
     }
 };
 
@@ -114,7 +120,7 @@ struct MeshWindow
 template <class Real>
 struct SelectMeshModes
 {
-    GridShape          grid;
+    GridShape          grid, stored;
     Tensor<Real, 3, 3> reciprocal;
     Real               cutoff_squared;
     const Real*        window;
@@ -124,7 +130,7 @@ struct SelectMeshModes
     LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
     {
         const auto frequency = grid_frequency(
-            grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
+            grid, index / (stored.y * stored.z), (index / stored.z) % stored.y, index % stored.z);
         if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0) return;
         const auto wavevector =
             integer_combination(reciprocal, frequency.x, frequency.y, frequency.z);
@@ -162,12 +168,14 @@ std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>&         cell,
     validate_grid_covers_cutoff(cell, grid, cutoff);
     using Memory = ExecutionMemory<Executor>;
     Memory::validate(window.corrections, executor);
-    auto device_corrections = Memory::template allocate<Real>(grid.point_count(), executor);
-    auto device_wavevectors =
-        Memory::template allocate<Tensor<Real, 3>>(grid.point_count(), executor);
-    prepare_modes(grid.point_count(),
+    const auto stored             = spectral_grid(grid, window.transform);
+    const auto count              = stored.point_count();
+    auto       device_corrections = Memory::template allocate<Real>(count, executor);
+    auto       device_wavevectors = Memory::template allocate<Tensor<Real, 3>>(count, executor);
+    prepare_modes(count,
                   executor,
                   SelectMeshModes<Real>{grid,
+                                        stored,
                                         cell.reciprocal_lattice(),
                                         cutoff * cutoff,
                                         window.corrections.data(),

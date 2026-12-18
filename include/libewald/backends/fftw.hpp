@@ -25,15 +25,19 @@ class FftwBackend
     /**
      * @brief Construct an FFTW backend.
      * @param thread_count Number of worker threads used by new FFTW plans.
+     * @param transform Select complex DFTs or native in-place R2C/C2R transforms.
      *
      * FFTW plan execution uses the thread count captured during plan creation.
      * The default is one thread. A backend can be shared by plans with the
      * same configured count; plan construction remains serialized internally.
      */
-    explicit FftwBackend(std::size_t thread_count = 1);
+    explicit FftwBackend(std::size_t  thread_count = 1,
+                         FftTransform transform    = FftTransform::complex);
 
     /// @brief Return the number of threads captured by newly created plans.
     [[nodiscard]] std::size_t thread_count() const noexcept { return thread_count_; }
+    /// @brief Return the selected complex or real transform implementation.
+    [[nodiscard]] FftTransform transform() const noexcept { return transform_; }
 
     class Plan;
 
@@ -86,7 +90,7 @@ class FftwBackend
         std::size_t size_ = 0;
     };
 
-    /** @brief Reusable in-place batched three-dimensional FFTW plan. */
+    /** @brief Reusable batched 3D FFTW plan with native in-place storage. */
     class Plan
     {
        public:
@@ -94,7 +98,8 @@ class FftwBackend
         Plan(GridShape    shape,
              std::size_t  batch_size,
              FftDirection direction,
-             std::size_t  thread_count = 1);
+             std::size_t  thread_count = 1,
+             FftTransform transform    = FftTransform::complex);
         ~Plan();
 
         Plan(const Plan&)            = delete;
@@ -111,7 +116,7 @@ class FftwBackend
         /// @brief Return the required number of complex buffer values.
         [[nodiscard]] std::size_t required_buffer_size() const noexcept
         {
-            return point_count_ * batch_size_;
+            return spectral_grid(shape_, transform_).point_count() * batch_size_;
         }
 
         /**
@@ -121,10 +126,17 @@ class FftwBackend
         template <HostExecutionPolicy Executor>
         void execute(ComplexBuffer& buffer, std::span<std::byte>, const Executor&) const
         {
-            execute_impl(buffer);
+            if (buffer.size() != required_buffer_size())
+                throw std::invalid_argument("FFT buffer size does not match the plan");
+            if (transform_ == FftTransform::real)
+                execute_real_impl(buffer.data_);
+            else
+                execute_impl(buffer);
         }
-        /// @brief FFTW needs no caller-provided transform scratch.
+        /// @brief FFTW requires no caller-owned work area.
         [[nodiscard]] std::size_t workspace_size() const noexcept { return 0; }
+        /// @brief Storage convention used by this plan.
+        [[nodiscard]] FftTransform transform() const noexcept { return transform_; }
         /// @brief FFTW plans are usable with either host executor.
         template <HostExecutionPolicy Executor>
         void validate(const Executor&) const noexcept
@@ -132,12 +144,15 @@ class FftwBackend
         }
 
        private:
-        void        execute_impl(ComplexBuffer& buffer) const;
-        GridShape   shape_{};
-        std::size_t batch_size_   = 0;
-        std::size_t point_count_  = 0;
-        std::size_t thread_count_ = 1;
-        void*       plan_         = nullptr;
+        void         execute_impl(ComplexBuffer& buffer) const;
+        void         execute_real_impl(Real* data) const;
+        GridShape    shape_{};
+        std::size_t  batch_size_   = 0;
+        std::size_t  point_count_  = 0;
+        std::size_t  thread_count_ = 1;
+        void*        plan_         = nullptr;
+        FftTransform transform_    = FftTransform::complex;
+        FftDirection direction_    = FftDirection::forward;
     };
 
     using buffer_type = ComplexBuffer;  ///< Host-accessible complex storage type.
@@ -156,11 +171,12 @@ class FftwBackend
                                       FftDirection direction,
                                       const Executor&) const
     {
-        return plan_type(shape, batch_size, direction, thread_count_);
+        return plan_type(shape, batch_size, direction, thread_count_, transform_);
     }
 
    private:
-    std::size_t thread_count_ = 1;
+    std::size_t  thread_count_ = 1;
+    FftTransform transform_    = FftTransform::complex;
 };
 
 static_assert(FftBackendFor<FftwBackend<>, OpenMPExecutor>);

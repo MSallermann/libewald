@@ -79,6 +79,13 @@ struct Mesh
           backward(backend.make_plan(grid, results, FftDirection::backward, e))
     {
     }
+    FftTransform transform() const
+    {
+        if constexpr (requires { forward.transform(); })
+            return forward.transform();
+        else
+            return FftTransform::complex;
+    }
     void validate(const Executor& e) const
     {
         forward.validate(e);
@@ -132,8 +139,9 @@ class PreparedPlan
               bool                                                      mesh,
               const auto&                                               prototypes,
               const Executor&                                           e,
-              std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {})
-            : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window))
+              std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {},
+              FftTransform transform = FftTransform::complex)
+            : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window), transform)
         {
             for (const auto& kernel : prototypes)
                 kernels.push_back(kernel->prepare(geometry, mesh, e));
@@ -301,16 +309,18 @@ class PreparedPlan
             work.accumulating = false;
             binding_->mesh->backward.execute(
                 work.spectrum, {work.scratch.data(), work.scratch.size()}, e);
-            const auto points = state.geometry.grid.point_count();
+            const auto points = state.geometry.spectral_points();
             for (std::size_t i = 0; i < outputs.size(); ++i)
-                state.kernels[i]->gather(
-                    state.geometry,
-                    positions,
-                    outputs[i].field,
-                    work.spectrum.view().subview(binding_->offsets[i] * points,
-                                                 state.kernels[i]->result_components() * points),
-                    write,
-                    e);
+                state.kernels[i]->gather(state.geometry,
+                                         positions,
+                                         outputs[i].field,
+                                         SpatialView<Real>(work.spectrum.view().data() +
+                                                               2 * binding_->offsets[i] * points,
+                                                           state.geometry.grid,
+                                                           state.kernels[i]->result_components(),
+                                                           state.geometry.transform),
+                                         write,
+                                         e);
         }
     };
 
@@ -343,8 +353,8 @@ class PreparedPlan
             const auto& a = cell().lattice();
             const auto& b = other.cell().lattice();
             if (!other.mesh_ || grid_.x != other.grid_.x || grid_.y != other.grid_.y ||
-                grid_.z != other.grid_.z || !interpolation_matches ||
-                !std::equal(a.data(), a.data() + 9, b.data()) ||
+                grid_.z != other.grid_.z || mesh_->transform() != other.mesh_->transform() ||
+                !interpolation_matches || !std::equal(a.data(), a.data() + 9, b.data()) ||
                 field_count() != other.field_count())
                 throw std::invalid_argument("Incompatible reciprocal accumulation geometry");
             for (std::size_t i = 0; i < field_count(); ++i)
@@ -379,7 +389,7 @@ class PreparedPlan
             throw std::invalid_argument("Plan is unbound or accumulator was not cleared");
         sum.validate(e);
         assign_source_spectrum(positions, sources, work, e);
-        const auto points = grid_.point_count();
+        const auto points = state_->geometry.spectral_points();
         auto&      output = work.fft->result_grid();
         for (std::size_t i = 0; i < field_count(); ++i)
             state_->kernels[i]->modes(
@@ -424,9 +434,16 @@ class PreparedPlan
                 throw std::length_error("Source tensor size overflows");
             sources *= n;
         }
-        state_ =
-            std::make_shared<State>(cell, cutoffs_, grid_, interpolation_, true, prototypes_, e);
-        mesh_ = std::make_shared<Mesh>(grid_, sources, results, std::move(backend), e);
+        mesh_  = std::make_shared<Mesh>(grid_, sources, results, std::move(backend), e);
+        state_ = std::make_shared<State>(cell,
+                                         cutoffs_,
+                                         grid_,
+                                         interpolation_,
+                                         true,
+                                         prototypes_,
+                                         e,
+                                         nullptr,
+                                         mesh_->transform());
     }
     /// @brief Allocate independent scratch outside the evaluation loop.
     Workspace make_workspace(const Executor& e) const { return Workspace(*this, e); }
@@ -442,7 +459,7 @@ class PreparedPlan
         if (!mesh_ || work.state != state_ || work.mesh != mesh_ || !work.spectrum_ready)
             throw std::invalid_argument("No current source spectrum in this workspace");
         const auto& buffer = std::as_const(work.fft->source_grid());
-        return {buffer.view(), cell(), grid_, mesh_->forward.batch_size()};
+        return {buffer.view(), cell(), grid_, mesh_->forward.batch_size(), mesh_->transform()};
     }
 
     /** @brief Assign and forward-transform sources without evaluating fields.
@@ -466,7 +483,13 @@ class PreparedPlan
         mesh_->validate(e);
         work.fft->validate(e);
         auto& input = work.fft->source_grid();
-        state_->kernels[0]->scatter(state_->geometry, positions, sources, input.view(), e);
+        state_->kernels[0]->scatter(
+            state_->geometry,
+            positions,
+            sources,
+            SpatialView<Real>(
+                input.view().data(), grid_, mesh_->forward.batch_size(), mesh_->transform()),
+            e);
         mesh_->forward.execute(input, work.fft->fft_scratch(), e);
         work.spectrum_ready = true;
     }
@@ -490,7 +513,8 @@ class PreparedPlan
                                              bool(mesh_),
                                              prototypes_,
                                              e,
-                                             state_->geometry.window);
+                                             state_->geometry.window,
+                                             state_->geometry.transform);
         state_     = std::move(state);
     }
     /** @brief Replace cell-dependent data and refresh one workspace, retaining FFT storage.
@@ -512,7 +536,8 @@ class PreparedPlan
                                              bool(mesh_),
                                              prototypes_,
                                              e,
-                                             state_->geometry.window);
+                                             state_->geometry.window,
+                                             state_->geometry.transform);
         std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
         for (const auto& kernel : state->kernels)
             scratch.push_back(
@@ -593,10 +618,17 @@ class PreparedPlan
                     const auto slice  = [&](std::size_t i)
                     {
                         return output.view().subview(
-                            offsets_[i] * grid_.point_count(),
-                            state_->kernels[i]->result_components() * grid_.point_count());
+                            offsets_[i] * g.spectral_points(),
+                            state_->kernels[i]->result_components() * g.spectral_points());
                     };
-                    state_->kernels[0]->scatter(g, positions, sources, input.view(), e);
+                    state_->kernels[0]->scatter(g,
+                                                positions,
+                                                sources,
+                                                SpatialView<Real>(input.view().data(),
+                                                                  grid_,
+                                                                  mesh_->forward.batch_size(),
+                                                                  mesh_->transform()),
+                                                e);
                     mesh_->forward.execute(input, work.fft->fft_scratch(), e);
                     work.spectrum_ready = true;
                     for (std::size_t i = 0; i < field_count(); ++i)
@@ -604,7 +636,15 @@ class PreparedPlan
                     mesh_->backward.execute(output, work.fft->fft_scratch(), e);
                     for (std::size_t i = 0; i < field_count(); ++i)
                         state_->kernels[i]->gather(
-                            g, positions, outputs[i].field, slice(i), write, e);
+                            g,
+                            positions,
+                            outputs[i].field,
+                            SpatialView<Real>(slice(i).data(),
+                                              grid_,
+                                              state_->kernels[i]->result_components(),
+                                              mesh_->transform()),
+                            write,
+                            e);
                 }
             if (!mesh_)
             {

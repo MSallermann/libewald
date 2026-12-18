@@ -37,6 +37,10 @@ struct FftwApi<float>
     static constexpr auto plan_many          = fftwf_plan_many_dft;
     static constexpr auto destroy            = fftwf_destroy_plan;
     static constexpr auto execute            = fftwf_execute_dft;
+    static constexpr auto plan_r2c           = fftwf_plan_many_dft_r2c;
+    static constexpr auto plan_c2r           = fftwf_plan_many_dft_c2r;
+    static constexpr auto execute_r2c        = fftwf_execute_dft_r2c;
+    static constexpr auto execute_c2r        = fftwf_execute_dft_c2r;
 };
 template <>
 struct FftwApi<double>
@@ -50,6 +54,10 @@ struct FftwApi<double>
     static constexpr auto plan_many          = fftw_plan_many_dft;
     static constexpr auto destroy            = fftw_destroy_plan;
     static constexpr auto execute            = fftw_execute_dft;
+    static constexpr auto plan_r2c           = fftw_plan_many_dft_r2c;
+    static constexpr auto plan_c2r           = fftw_plan_many_dft_c2r;
+    static constexpr auto execute_r2c        = fftw_execute_dft_r2c;
+    static constexpr auto execute_c2r        = fftw_execute_dft_c2r;
 };
 
 template <std::floating_point Real>
@@ -80,8 +88,11 @@ auto as_fftw_complex(Real* data) noexcept
 }  // namespace
 
 template <std::floating_point Real>
-FftwBackend<Real>::FftwBackend(std::size_t thread_count) : thread_count_(thread_count)
+FftwBackend<Real>::FftwBackend(std::size_t thread_count, FftTransform transform)
+    : thread_count_(thread_count), transform_(transform)
 {
+    if (transform != FftTransform::complex && transform != FftTransform::real)
+        throw std::invalid_argument("Invalid FFT transform kind");
     if (thread_count_ == 0 || thread_count_ > static_cast<std::size_t>(INT_MAX))
     {
         throw std::invalid_argument("FFTW thread count must be between 1 and INT_MAX");
@@ -163,12 +174,18 @@ template <std::floating_point Real>
 FftwBackend<Real>::Plan::Plan(GridShape    shape,
                               std::size_t  batch_size,
                               FftDirection direction,
-                              std::size_t  thread_count)
+                              std::size_t  thread_count,
+                              FftTransform transform)
     : shape_(shape),
       batch_size_(batch_size),
       point_count_(shape.point_count()),
-      thread_count_(thread_count)
+      thread_count_(thread_count),
+      transform_(transform),
+      direction_(direction)
 {
+    if ((transform != FftTransform::complex && transform != FftTransform::real) ||
+        (direction != FftDirection::forward && direction != FftDirection::backward))
+        throw std::invalid_argument("Invalid FFT transform kind or direction");
     if (batch_size_ == 0)
     {
         throw std::invalid_argument("FFT batch size must be positive");
@@ -187,6 +204,14 @@ FftwBackend<Real>::Plan::Plan(GridShape    shape,
         throw std::length_error("FFT batch storage exceeds size_t");
     }
 
+    const auto half_grid   = spectral_grid(shape, FftTransform::real);
+    const auto half_points = half_grid.point_count();
+    const auto half_z      = half_grid.z;
+    if (transform == FftTransform::real)
+    {
+        if (half_points > INT_MAX / 2 || half_z > INT_MAX / 2)
+            throw std::length_error("Padded real FFT dimensions exceed the FFTW integer interface");
+    }
     ComplexBuffer planning_buffer(required_buffer_size());
     const int     dimensions[3]{
         static_cast<int>(shape_.x),
@@ -200,19 +225,54 @@ FftwBackend<Real>::Plan::Plan(GridShape    shape,
     const std::lock_guard lock(fftw_planner_mutex());
     initialize_fftw_threads<Real>();
     FftwApi<Real>::plan_with_threads(static_cast<int>(thread_count_));
-    plan_ = FftwApi<Real>::plan_many(3,
-                                     dimensions,
-                                     static_cast<int>(batch_size_),
-                                     as_fftw_complex(planning_buffer.data_),
-                                     nullptr,
-                                     1,
-                                     static_cast<int>(point_count_),
-                                     as_fftw_complex(planning_buffer.data_),
-                                     nullptr,
-                                     1,
-                                     static_cast<int>(point_count_),
-                                     sign,
-                                     FFTW_ESTIMATE);
+    if (transform == FftTransform::real)
+    {
+        auto*     data = planning_buffer.data_;
+        const int real_embed[3]{dimensions[0], dimensions[1], static_cast<int>(2 * half_z)};
+        const int complex_embed[3]{dimensions[0], dimensions[1], static_cast<int>(half_z)};
+        const int real_distance    = static_cast<int>(2 * half_points);
+        const int complex_distance = static_cast<int>(half_points);
+        if (direction == FftDirection::forward)
+            plan_ = FftwApi<Real>::plan_r2c(3,
+                                            dimensions,
+                                            static_cast<int>(batch_size),
+                                            data,
+                                            real_embed,
+                                            1,
+                                            real_distance,
+                                            as_fftw_complex(data),
+                                            complex_embed,
+                                            1,
+                                            complex_distance,
+                                            FFTW_ESTIMATE);
+        else
+            plan_ = FftwApi<Real>::plan_c2r(3,
+                                            dimensions,
+                                            static_cast<int>(batch_size),
+                                            as_fftw_complex(data),
+                                            complex_embed,
+                                            1,
+                                            complex_distance,
+                                            data,
+                                            real_embed,
+                                            1,
+                                            real_distance,
+                                            FFTW_ESTIMATE);
+    }
+    else
+        plan_ = FftwApi<Real>::plan_many(3,
+                                         dimensions,
+                                         static_cast<int>(batch_size_),
+                                         as_fftw_complex(planning_buffer.data_),
+                                         nullptr,
+                                         1,
+                                         static_cast<int>(point_count_),
+                                         as_fftw_complex(planning_buffer.data_),
+                                         nullptr,
+                                         1,
+                                         static_cast<int>(point_count_),
+                                         sign,
+                                         FFTW_ESTIMATE);
     if (plan_ == nullptr)
     {
         throw std::runtime_error("FFTW could not create a three-dimensional plan");
@@ -235,7 +295,9 @@ FftwBackend<Real>::Plan::Plan(Plan&& other) noexcept
       batch_size_(std::exchange(other.batch_size_, 0)),
       point_count_(std::exchange(other.point_count_, 0)),
       thread_count_(std::exchange(other.thread_count_, 1)),
-      plan_(std::exchange(other.plan_, nullptr))
+      plan_(std::exchange(other.plan_, nullptr)),
+      transform_(other.transform_),
+      direction_(other.direction_)
 {
 }
 
@@ -254,6 +316,8 @@ typename FftwBackend<Real>::Plan& FftwBackend<Real>::Plan::operator=(Plan&& othe
         point_count_  = std::exchange(other.point_count_, 0);
         thread_count_ = std::exchange(other.thread_count_, 1);
         plan_         = std::exchange(other.plan_, nullptr);
+        transform_    = other.transform_;
+        direction_    = other.direction_;
     }
     return *this;
 }
@@ -267,6 +331,15 @@ void FftwBackend<Real>::Plan::execute_impl(ComplexBuffer& buffer) const
     }
     FftwApi<Real>::execute(
         as_fftw_plan<Real>(plan_), as_fftw_complex(buffer.data_), as_fftw_complex(buffer.data_));
+}
+
+template <std::floating_point Real>
+void FftwBackend<Real>::Plan::execute_real_impl(Real* data) const
+{
+    if (direction_ == FftDirection::forward)
+        FftwApi<Real>::execute_r2c(as_fftw_plan<Real>(plan_), data, as_fftw_complex(data));
+    else
+        FftwApi<Real>::execute_c2r(as_fftw_plan<Real>(plan_), as_fftw_complex(data), data);
 }
 
 template class FftwBackend<float>;
