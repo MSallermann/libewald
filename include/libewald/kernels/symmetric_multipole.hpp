@@ -95,6 +95,38 @@ class SymmetricMultipoleKernel
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
 
+    /// Exact-type opt-in to scalar-potential reciprocal accumulation.
+    using reciprocal_potential_kernel = SymmetricMultipoleKernel;
+
+    /// Source contraction into the potential, before any target derivatives.
+    [[nodiscard]] auto reciprocal_potential() const noexcept
+    {
+        auto options              = options_;
+        options.result_convention = MultipoleResultConvention::potential_derivative;
+        return SymmetricMultipoleKernel<MultipoleOrder, 0, Real>(alpha_, options);
+    }
+
+    /// Common output sign required when sharing a potential expansion.
+    [[nodiscard]] Real potential_expansion_sign() const noexcept
+    {
+        return options_.result_convention == MultipoleResultConvention::electric_field ? Real{-1}
+                                                                                       : Real{1};
+    }
+
+    /// Pure (i k)^D factors, with no source or radial contribution.
+    [[nodiscard]] SplitComplexOperator<result_type> potential_expansion(
+        const coordinate_type& k) const noexcept
+    {
+        SplitComplexOperator<result_type> result{};
+        constexpr auto                    phase = DerivativeOrder % 4;
+        auto&                             field = phase % 2 == 0 ? result.real : result.imaginary;
+        const auto sign = potential_expansion_sign() * (phase < 2 ? Real{1} : Real{-1});
+        for (std::size_t c = 0; c < result_type::size; ++c)
+            field.data()[c] =
+                sign * multipole::detail::reciprocal_monomial<DerivativeOrder>(k, c)[0];
+        return result;
+    }
+
     /// Runtime conventions inherited by every additional derivative.
     [[nodiscard]] LIBEWALD_HOST_DEVICE MultipoleOptions options() const noexcept
     {

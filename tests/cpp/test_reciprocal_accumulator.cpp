@@ -75,10 +75,17 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
                     DynamicBSplineInterpolation<double>(order),
                     e);
     };
-    auto dipole     = make(Dipole(SymmetricMultipoleKernel<1, 1>(.8)), parameters);
-    auto quadrupole = make(Quadrupole(SymmetricMultipoleKernel<2, 1>(.8)), parameters);
-    auto dw         = dipole.make_workspace(e);
-    auto qw         = quadrupole.make_workspace(e);
+    const auto             convention = GENERATE(MultipoleResultConvention::potential_derivative,
+                                                 MultipoleResultConvention::electric_field);
+    const MultipoleOptions options{MultipoleKernelConvention::physical_potential, convention};
+    auto dipole = make(Dipole(SymmetricMultipoleKernel<1, 1>(.8, options)), parameters);
+    // Different splitting parameters and cutoffs must remain source-specific.
+    auto other_parameters                    = parameters;
+    other_parameters.reciprocal_space_cutoff = 3.2;
+    auto quadrupole =
+        make(Quadrupole(SymmetricMultipoleKernel<2, 1>(.9, options)), other_parameters);
+    auto                   dw = dipole.make_workspace(e);
+    auto                   qw = quadrupole.make_workspace(e);
     TensorField<double, 3> positions(2), dipoles(2);
     TensorField<double, 6> quadrupoles(2);
     positions(1, 0)   = 1.2;
@@ -106,7 +113,9 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
                              e,
                              EwaldStage::reciprocal_space,
                              WriteMode::add);
-    auto sum = dipole.make_reciprocal_accumulator({std::cref(quadrupole)});
+    const bool factored = GENERATE(false, true);
+    auto sum = factored ? dipole.make_factored_reciprocal_accumulator({std::cref(quadrupole)}, e)
+                        : dipole.make_reciprocal_accumulator({std::cref(quadrupole)});
     auto sw  = sum.make_workspace(e);
     REQUIRE_THROWS_AS(dipole.accumulate_reciprocal(positions.view(), dipoles.view(), dw, sw, e),
                       std::invalid_argument);
@@ -190,11 +199,14 @@ TEST_CASE("Reciprocal accumulation preserves distinct output fields", "[reciproc
     const PeriodicCell<double>           cell(lattice);
     const ParticleMeshParameters<double> parameters{{6, 7, 8}, 2, 3};
     std::vector<FieldKernel<>> kernels{CoulombPotentialKernel<>(.7), CoulombPotentialKernel<>(1.0)};
-    const auto                 kind = GENERATE(FftTransform::complex, FftTransform::real);
-    PreparedPlan               plan(
+    const bool                 factored = GENERATE(false, true);
+    if (factored) kernels = {SymmetricMultipoleKernel<0>(.7), SymmetricMultipoleKernel<0>(1.0)};
+    const auto   kind = GENERATE(FftTransform::complex, FftTransform::real);
+    PreparedPlan plan(
         cell, parameters, kernels, FftwBackend<>(1, kind), DynamicBSplineInterpolation<>(5), e);
     auto                   work = plan.make_workspace(e);
-    auto                   sum  = plan.make_reciprocal_accumulator();
+    auto                   sum  = factored ? plan.make_factored_reciprocal_accumulator({}, e)
+                                           : plan.make_reciprocal_accumulator();
     auto                   sw   = sum.make_workspace(e);
     TensorField<double, 3> positions(2), empty_positions(0);
     TensorField<double>    sources(2), empty_sources(0), a(2), b(2), reference_a(2), reference_b(2);
@@ -259,7 +271,7 @@ TEST_CASE("Real transforms preserve multipole bundles, spectra and reciprocal vi
         };
         auto complex = make(FftTransform::complex), real = make(FftTransform::real);
         auto cw = complex.make_workspace(e), rw = real.make_workspace(e);
-        auto sum = real.make_reciprocal_accumulator();
+        auto sum = real.make_factored_reciprocal_accumulator({}, e);
         auto sw  = sum.make_workspace(e);
         TensorField<double, 55> expected(2), actual(2);
         std::array              reference{FieldOutput<double>{expected.view()}};

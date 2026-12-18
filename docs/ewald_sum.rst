@@ -50,6 +50,30 @@ An optional final ``scale`` argument to ``accumulate_reciprocal`` weights the
 output contribution, without scaling the retained source spectrum. This supports
 different multipole normalization factors when combining source ranks.
 
+For symmetric multipole kernels and their derivative bundles, sum the scalar
+potential first to avoid expanding the output derivatives for every source rank:
+
+.. code-block:: cpp
+
+   auto sum = dipole_plan.make_factored_reciprocal_accumulator(
+       {std::cref(quadrupole_plan)}, executor);
+
+The clear, accumulate and evaluate calls are unchanged. This path contracts each
+source into one complex potential coefficient per mode and output field, sums
+the weighted potentials, then expands the common field/derivative spectra once.
+It supports both complex and native real transforms on FFTW and cuFFT. Source
+transforms and the final inverse batch are unchanged. Preparation stores a common
+expansion and scalar source operators; existing plan workspaces remain usable for
+ordinary evaluation.
+
+Custom kernels opt in with an exact-type ``reciprocal_potential_kernel`` alias,
+``reciprocal_potential()`` returning a scalar-result kernel, and
+``potential_expansion(k)`` returning the complex output factors. Those factors
+must depend only on wavevector, output layout and ``potential_expansion_sign()``;
+all source-dependent and radial factors belong in the scalar kernel. A shared
+output layout and sign must therefore promise identical expansions. Unsupported
+kernels remain usable with the ordinary accumulator above.
+
 Binding checks the cell, grid, interpolation and each output's shape and layout.
 Stateful interpolation policies must support equality comparison. Kernel
 ``result_layout`` types identify component ordering; a kernel may instead declare

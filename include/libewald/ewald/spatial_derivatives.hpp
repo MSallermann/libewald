@@ -696,6 +696,8 @@ class SpatialDerivativeBundle
     using coordinate_type  = typename Kernel::coordinate_type;
     using source_type      = typename Kernel::source_type;
     using base_result_type = typename Kernel::result_type;
+    /// Exact-type opt-in; the base kernel must also support scalar potentials.
+    using reciprocal_potential_kernel = SpatialDerivativeBundle;
     /// Number of derivative slots (F, x, y, z, ...), not total stored values.
     /// Use result_type::size for storage size, especially for symmetric results.
     static constexpr std::size_t channel_count =
@@ -979,10 +981,8 @@ class SpatialDerivativeBundle
      * Applying the base map once shares all source work, independently of
      * whether that map is dense, separable, or a custom representation.
      */
-    struct PreparedReciprocal
+    struct PreparedExpansion
     {
-        decltype(std::declval<Kernel>().prepare_reciprocal_space(
-            std::declval<coordinate_type>()))  base;
         std::array<scalar_type, channel_count> real_factors{};
         std::array<scalar_type, channel_count> imaginary_factors{};
 
@@ -1000,17 +1000,48 @@ class SpatialDerivativeBundle
             }
             return {real, imaginary};
         }
+    };
+
+    struct PreparedReciprocal : PreparedExpansion
+    {
+        decltype(std::declval<Kernel>().prepare_reciprocal_space(
+            std::declval<coordinate_type>())) base;
         template <class Source>
         [[nodiscard]] LIBEWALD_HOST_DEVICE SplitComplexOperator<result_type> apply(
             const Source& sr, const Source& si) const
         {
-            return expand(base.apply(sr, si));
+            return this->expand(base.apply(sr, si));
         }
     };
 
-    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    /// Preserve the source kernel's scalar potential and output convention.
+    [[nodiscard]] auto reciprocal_potential() const
+        requires requires {
+            typename Kernel::reciprocal_potential_kernel;
+        } && std::same_as<Kernel, typename Kernel::reciprocal_potential_kernel>
     {
-        PreparedReciprocal result{kernel_.prepare_reciprocal_space(k)};
+        return kernel_.reciprocal_potential();
+    }
+
+    [[nodiscard]] scalar_type potential_expansion_sign() const
+        requires requires(const Kernel& kernel) { kernel.potential_expansion_sign(); }
+    {
+        return kernel_.potential_expansion_sign();
+    }
+
+    /// Expand one potential coefficient into the complete derivative bundle.
+    [[nodiscard]] SplitComplexOperator<result_type> potential_expansion(
+        const coordinate_type& k) const
+        requires requires(const Kernel& kernel) { kernel.potential_expansion(k); }
+    {
+        return prepare_reciprocal_expansion(k).expand(kernel_.potential_expansion(k));
+    }
+
+    /// Prepare only the source-independent derivative expansion, without a kernel contraction.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE PreparedExpansion
+    prepare_reciprocal_expansion(const coordinate_type& k) const
+    {
+        PreparedExpansion result{};
         for (std::size_t channel = 0; channel < channel_count; ++channel)
         {
             const auto index =
@@ -1027,6 +1058,13 @@ class SpatialDerivativeBundle
             else
                 result.imaginary_factors[channel] = sign * factor;
         }
+        return result;
+    }
+
+    [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(const coordinate_type& k) const
+    {
+        PreparedReciprocal result{prepare_reciprocal_expansion(k),
+                                  kernel_.prepare_reciprocal_space(k)};
         // A separable backend can absorb derivative monomials into its field
         // factors once, preserving its tiled implementation and shared source.
         if constexpr (requires { result.base.with_field(result.expand(result.base.field)); })

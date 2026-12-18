@@ -130,6 +130,18 @@ struct KernelInterface
     virtual std::span<const std::size_t>       result_shape() const                           = 0;
     virtual std::size_t                        result_components() const                      = 0;
     virtual std::unique_ptr<KernelInterface>   prepare(const G&, bool, const Executor&) const = 0;
+    virtual Real                               potential_expansion_sign() const               = 0;
+    virtual std::unique_ptr<KernelInterface>   prepare_factored(const G&,
+                                                                bool,
+                                                                const Executor&) const        = 0;
+    virtual void                               potential_modes(const G&,
+                                                               ComplexView<Real>,
+                                                               ComplexView<Real>,
+                                                               const Executor&) const         = 0;
+    virtual void                               expand_potential(const G&,
+                                                                ComplexView<Real>,
+                                                                ComplexView<Real>,
+                                                                const Executor&) const        = 0;
     virtual std::unique_ptr<Scratch<Executor>> make_scratch(const G&,
                                                             bool,
                                                             bool,
@@ -189,8 +201,36 @@ class KernelModel final
     libewald::detail::ReciprocalBatchStorage<Operator, batch_reciprocal> reciprocal_;
     Kernel                                                               kernel_;
     typename Memory::template Buffer<Operator>                           operators_;
+    using Interface = KernelInterface<Real, Executor, Interpolation>;
+    std::unique_ptr<Interface>             potential_;
+    typename Memory::template Buffer<Real> expansion_;
+    static constexpr bool factorizable = requires(const Kernel& kernel, const Tensor<Real, 3>& k) {
+        typename Kernel::reciprocal_potential_kernel;
+        requires std::same_as<Kernel, typename Kernel::reciprocal_potential_kernel>;
+        kernel.reciprocal_potential();
+        kernel.potential_expansion(k);
+        kernel.potential_expansion_sign();
+    };
 
    public:
+    /// One scalar input per mode, expanded only after all source ranks are summed.
+    struct ExpandPotential
+    {
+        ComplexView<const Real>   factors;
+        ComplexView<Real>         input, output;
+        std::size_t               points;
+        LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
+        {
+            const Real real = input.real(i), imaginary = input.imaginary(i);
+            for (std::size_t c = 0; c < Result::size; ++c)
+            {
+                const Real fr                    = factors.real(c * points + i);
+                const Real fi                    = factors.imaginary(c * points + i);
+                output.real(c * points + i)      = fr * real - fi * imaginary;
+                output.imaginary(c * points + i) = fr * imaginary + fi * real;
+            }
+        }
+    };
     /** @brief Kernel-launch task; public because CUDA requires accessible task types. */
     struct PrepareOperators
     {
@@ -221,6 +261,69 @@ class KernelModel final
 
    public:
     explicit KernelModel(Kernel kernel) : kernel_(std::move(kernel)) {}
+    Real potential_expansion_sign() const override
+    {
+        if constexpr (factorizable)
+            return kernel_.potential_expansion_sign();
+        else
+            throw std::invalid_argument("Kernel does not support scalar-potential accumulation");
+    }
+    std::unique_ptr<Interface> prepare_factored(const G&        g,
+                                                bool            expand,
+                                                const Executor& e) const override
+    {
+        if constexpr (factorizable)
+        {
+            auto result    = std::make_unique<KernelModel>(kernel_);
+            auto potential = kernel_.reciprocal_potential();
+            static_assert(decltype(potential)::result_type::size == 1);
+            result->potential_ =
+                KernelModel<decltype(potential), Executor, Interpolation>(potential).prepare(
+                    g, true, e);
+            if (expand)
+            {
+                // Include every grid mode: other sources can have a larger cutoff.
+                const auto        points = g.spectral_points();
+                std::vector<Real> factors(2 * points * Result::size);
+                ComplexView<Real> field(factors.data(), points * Result::size);
+                const auto        stored = spectral_grid(g.grid, g.transform);
+                for (std::size_t i = 0; i < points; ++i)
+                {
+                    const auto f = grid_frequency(
+                        g.grid, i / (stored.y * stored.z), (i / stored.z) % stored.y, i % stored.z);
+                    const auto value = kernel_.potential_expansion(
+                        integer_combination(g.cell.reciprocal_lattice(), f.x, f.y, f.z));
+                    // Match mesh storage so adjacent CUDA lanes read adjacent factors.
+                    for (std::size_t c = 0; c < Result::size; ++c)
+                    {
+                        field.real(c * points + i)      = value.real.data()[c];
+                        field.imaginary(c * points + i) = value.imaginary.data()[c];
+                    }
+                }
+                result->expansion_ = Memory::upload(factors, e);
+            }
+            return result;
+        }
+        else
+            throw std::invalid_argument("Kernel does not support scalar-potential accumulation");
+    }
+    void potential_modes(const G&          g,
+                         ComplexView<Real> input,
+                         ComplexView<Real> output,
+                         const Executor&   e) const override
+    {
+        potential_->modes(g, input, output, e);
+    }
+    void expand_potential(const G&          g,
+                          ComplexView<Real> input,
+                          ComplexView<Real> output,
+                          const Executor&   e) const override
+    {
+        e.for_each(
+            g.spectral_points(),
+            ExpandPotential{
+                {expansion_.data(), expansion_.size() / 2}, input, output, g.spectral_points()});
+    }
     const Kernel&                kernel() const noexcept { return kernel_; }
     std::span<const std::size_t> source_shape() const override { return Source::extents; }
     std::span<const std::size_t> result_shape() const override { return Result::extents; }
@@ -245,6 +348,8 @@ class KernelModel final
     void validate(const Executor& executor) const override
     {
         Memory::validate(operators_, executor);
+        Memory::validate(expansion_, executor);
+        if (potential_) potential_->validate(executor);
     }
     void prepare_storage(const G& geometry, bool mesh, const Executor& executor)
     {

@@ -165,6 +165,68 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
     mesh_gpu.update_cell(changed_cell, gpu);
     compare(mesh_cpu, mesh_gpu);
 }
+void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform)
+{
+    using R      = float;
+    using Base   = SymmetricMultipoleKernel<4, 1, R>;
+    using Kernel = SpatialDerivativeBundle<Base, 4>;
+    const Kernel         kernel(Base(.7f,
+                                     {MultipoleKernelConvention::physical_potential,
+                                      MultipoleResultConvention::electric_field}));
+    const OpenMPExecutor cpu(2);
+    Tensor<R, 3, 3>      lattice{};
+    for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
+    const PeriodicCell<R>           cell(lattice);
+    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3};
+    PreparedPlan                    host(cell,
+                                         parameters,
+                                         std::vector<FieldKernel<R>>{kernel},
+                                         FftwBackend<R>(1),
+                                         DynamicBSplineInterpolation<R>(4),
+                                         cpu);
+    PreparedPlan                    device(cell,
+                                           parameters,
+                                           std::vector<FieldKernel<R, CudaExecutor>>{kernel},
+                                           CufftBackend<R>(transform),
+                                           DynamicBSplineInterpolation<R>(4),
+                                           gpu);
+    TensorField<R, 3>               positions(2);
+    positions(1, 0) = 1.2f;
+    positions(1, 1) = .4f;
+    TensorField<R, 15> sources(2);
+    for (std::size_t i = 0; i < 30; ++i) sources.data()[i] = .01f * (int(i % 7) - 3);
+    TensorField<R, 55>           expected(2);
+    CudaBuffer<R>                dp(std::span<const R>(positions.data(), 6), gpu);
+    CudaBuffer<R>                ds(std::span<const R>(sources.data(), 30), gpu), dr(110, gpu);
+    TensorFieldView<const R, 3>  p(dp.data(), 2);
+    TensorFieldView<const R, 15> s(ds.data(), 2);
+    TensorFieldView<R, 55>       r(dr.data(), 2);
+    std::array                   reference{FieldOutput<R>{expected.view()}};
+    std::array                   output{FieldOutput<R>{r}};
+    auto                         hw = host.make_workspace(cpu);
+    auto                         dw = device.make_workspace(gpu);
+    host.evaluate_into(positions.view(),
+                       sources.view(),
+                       reference,
+                       hw,
+                       AllPairsNeighborList(2),
+                       cpu,
+                       EwaldStage::reciprocal_space);
+    auto sum  = device.make_factored_reciprocal_accumulator({}, gpu);
+    auto work = sum.make_workspace(gpu);
+    sum.clear(work, gpu);
+    device.accumulate_reciprocal(p, s, dw, work, gpu, .7f);
+    device.accumulate_reciprocal(p, s, dw, work, gpu, -.2f);
+    sum.evaluate_into(p, output, work, gpu);
+    gpu.synchronize();
+    std::array<R, 110> actual;
+    check(cudaMemcpy(actual.data(), dr.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        if (!std::isfinite(actual[i]) || std::abs(actual[i] - .5f * expected.data()[i]) >
+                                             3e-5f * (1 + std::abs(expected.data()[i])))
+            throw std::runtime_error("CPU/CUDA scalar-potential accumulator mismatch");
+}
+
 template <class Real>
 void check_real_fft(const CudaExecutor& gpu)
 {
@@ -286,6 +348,8 @@ int main()
         check_pair<libewald::TesseralMultipoleKernel<5, 0, float>>(gpu);
         check_plans(gpu);
         check_plans(gpu, libewald::FftTransform::real);
+        check_potential_accumulator(gpu, FftTransform::complex);
+        check_potential_accumulator(gpu, FftTransform::real);
         check_real_fft<float>(gpu);
         check_real_fft<double>(gpu);
         check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu);

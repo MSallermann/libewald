@@ -140,11 +140,14 @@ class PreparedPlan
               const auto&                                               prototypes,
               const Executor&                                           e,
               std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {},
-              FftTransform transform = FftTransform::complex)
+              FftTransform transform = FftTransform::complex,
+              bool         factored  = false,
+              bool         expansion = false)
             : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window), transform)
         {
             for (const auto& kernel : prototypes)
-                kernels.push_back(kernel->prepare(geometry, mesh, e));
+                kernels.push_back(factored ? kernel->prepare_factored(geometry, expansion, e)
+                                           : kernel->prepare(geometry, mesh, e));
             geometry.release_host();
         }
         void validate(const Executor& e) const
@@ -229,6 +232,7 @@ class PreparedPlan
         struct Binding
         {
             std::vector<std::shared_ptr<const State>> states;
+            std::vector<std::shared_ptr<const State>> potentials;
             std::shared_ptr<Mesh>                     mesh;
             std::vector<std::size_t>                  offsets;
         };
@@ -246,12 +250,20 @@ class PreparedPlan
             friend class PreparedPlan;
             std::shared_ptr<const Binding>              binding;
             typename Backend::buffer_type               spectrum;
+            typename Backend::buffer_type               potential, temporary;
             typename Memory::template Buffer<std::byte> scratch;
             bool                                        accumulating = false;
             Workspace(std::shared_ptr<const Binding> b, const Executor& e)
                 : binding(std::move(b)),
                   spectrum(binding->mesh->backend.make_buffer(
                       binding->mesh->backward.required_buffer_size(), e)),
+                  potential(binding->mesh->backend.make_buffer(
+                      binding->potentials.empty()
+                          ? 0
+                          : binding->offsets.size() *
+                                binding->states.front()->geometry.spectral_points(),
+                      e)),
+                  temporary(binding->mesh->backend.make_buffer(potential.size(), e)),
                   scratch(Memory::template allocate<std::byte>(
                       binding->mesh->backward.workspace_size(), e))
             {
@@ -260,6 +272,11 @@ class PreparedPlan
             {
                 binding->mesh->validate(e);
                 spectrum.validate(e);
+                if (!binding->potentials.empty())
+                {
+                    potential.validate(e);
+                    temporary.validate(e);
+                }
                 Memory::validate(scratch, e);
             }
 
@@ -277,9 +294,9 @@ class PreparedPlan
             if (work.binding != binding_)
                 throw std::invalid_argument("Accumulator workspace mismatch");
             work.validate(e);
-            e.for_each(
-                work.spectrum.size(),
-                detail::AccumulateMeshSpectrum<Real, true>{work.spectrum.view(), {nullptr, 0}});
+            auto& target = binding_->potentials.empty() ? work.spectrum : work.potential;
+            e.for_each(target.size(),
+                       detail::AccumulateMeshSpectrum<Real, true>{target.view(), {nullptr, 0}});
             work.accumulating = true;
         }
         /** @brief Inverse-transform the sum once and gather to target positions.
@@ -306,6 +323,20 @@ class PreparedPlan
                     throw std::invalid_argument("Accumulator output shape mismatch");
             work.validate(e);
             state.validate(e);
+            if (!binding_->potentials.empty())
+            {
+                const auto& potential = *binding_->potentials.front();
+                potential.validate(e);
+                const auto points = state.geometry.spectral_points();
+                for (std::size_t i = 0; i < outputs.size(); ++i)
+                    potential.kernels[i]->expand_potential(
+                        potential.geometry,
+                        work.potential.view().subview(i * points, points),
+                        work.spectrum.view().subview(
+                            binding_->offsets[i] * points,
+                            state.kernels[i]->result_components() * points),
+                        e);
+            }
             work.accumulating = false;
             binding_->mesh->backward.execute(
                 work.spectrum, {work.scratch.data(), work.scratch.size()}, e);
@@ -368,10 +399,47 @@ class PreparedPlan
         return ReciprocalAccumulator(std::move(binding));
     }
 
+    /** @brief Sum scalar potentials before expanding the common output spectra.
+     * The kernels must explicitly support reciprocal_potential(), potential_expansion(k)
+     * and a common potential_expansion_sign(). Source FFTs are retained for virials.
+     * Preparation is cell-specific; rebind after updating a source plan's cell.
+     */
+    ReciprocalAccumulator make_factored_reciprocal_accumulator(
+        std::initializer_list<std::reference_wrapper<const PreparedPlan>> others,
+        const Executor&                                                   e) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        auto ordinary = make_reciprocal_accumulator(others);
+        auto binding =
+            std::make_shared<typename ReciprocalAccumulator::Binding>(*ordinary.binding_);
+        const auto append = [&](const PreparedPlan& p)
+        {
+            for (std::size_t i = 0; i < field_count(); ++i)
+                if (prototypes_[i]->potential_expansion_sign() !=
+                    p.prototypes_[i]->potential_expansion_sign())
+                    throw std::invalid_argument("Incompatible potential expansion conventions");
+            binding->potentials.push_back(std::make_shared<State>(p.cell(),
+                                                                  p.cutoffs_,
+                                                                  p.grid_,
+                                                                  p.interpolation_,
+                                                                  true,
+                                                                  p.prototypes_,
+                                                                  e,
+                                                                  p.state_->geometry.window,
+                                                                  p.mesh_->transform(),
+                                                                  true,
+                                                                  binding->potentials.empty()));
+        };
+        append(*this);
+        for (const PreparedPlan& p : others) append(p);
+        return ReciprocalAccumulator(std::move(binding));
+    }
+
     /** @brief Forward-transform this source and add its reciprocal field spectrum.
      * The source spectrum remains available for reciprocal virials. Uses the
-     * source workspace's result grid as temporary storage, preserving optimized
-     * batched kernel operators. No inverse transform or particle gather is run.
+     * source workspace's result grid as temporary storage for ordinary accumulators;
+     * factored accumulators use scalar potential scratch instead. Both preserve
+     * optimized batched kernel operators. No inverse transform or gather is run.
      * The optional scale weights the output contribution without modifying the
      * retained source spectrum (for example, source-rank normalization factors).
      */
@@ -390,7 +458,25 @@ class PreparedPlan
         sum.validate(e);
         assign_source_spectrum(positions, sources, work, e);
         const auto points = state_->geometry.spectral_points();
-        auto&      output = work.fft->result_grid();
+        if (!sum.binding->potentials.empty())
+        {
+            const auto index =
+                std::find(sum.binding->states.begin(), sum.binding->states.end(), state_) -
+                sum.binding->states.begin();
+            const auto& potential = *sum.binding->potentials[index];
+            potential.validate(e);
+            for (std::size_t i = 0; i < field_count(); ++i)
+                potential.kernels[i]->potential_modes(
+                    potential.geometry,
+                    work.fft->source_grid().view(),
+                    sum.temporary.view().subview(i * points, points),
+                    e);
+            e.for_each(sum.potential.size(),
+                       detail::AccumulateMeshSpectrum<Real, false>{
+                           sum.potential.view(), sum.temporary.view(), scale});
+            return;
+        }
+        auto& output = work.fft->result_grid();
         for (std::size_t i = 0; i < field_count(); ++i)
             state_->kernels[i]->modes(
                 state_->geometry,
