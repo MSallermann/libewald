@@ -54,7 +54,7 @@ struct Geometry : GeometryView<Real, Interpolation>
              GridShape                                                           grid,
              Interpolation                                                       interpolation,
              bool                                                                mesh,
-             BoundaryParameters<Real>                                             boundary,
+             BoundaryParameters<Real>                                            boundary,
              const Executor&                                                     e,
              std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {})
         : Base{cell,
@@ -97,6 +97,23 @@ struct Geometry : GeometryView<Real, Interpolation>
         this->wavevectors      = {device_k.data(), device_k.size()};
         this->translations     = {device_t.data(), device_t.size()};
         this->corrections      = {device_c.data(), device_c.size()};
+    }
+    Geometry(PeriodicCell<Real>                                                  cell,
+             EwaldCutoffs<Real>                                                  cutoffs,
+             GridShape                                                           grid,
+             Interpolation                                                       interpolation,
+             bool                                                                mesh,
+             const Executor&                                                     e,
+             std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {})
+        : Geometry(cell,
+                   cutoffs,
+                   grid,
+                   std::move(interpolation),
+                   mesh,
+                   cutoffs.boundary,
+                   e,
+                   std::move(cached_window))
+    {
     }
     void release_host()
     {
