@@ -16,7 +16,6 @@
 #include <libewald/core/neighbor_list.hpp>
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/real_space_tile.hpp>
-#include <libewald/core/slab_padding.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/symmetric_tensor.hpp>
 #include <libewald/core/tensor.hpp>
