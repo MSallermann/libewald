@@ -130,6 +130,30 @@ void check_plans(const CudaExecutor& gpu)
     PreparedPlan mesh_gpu(
         cell, parameters, gpu_kernels, CufftBackend<R>{}, DynamicBSplineInterpolation<R>(4), gpu);
     compare(mesh_cpu, mesh_gpu);
+    // Exercise shared reciprocal storage and device clear/add tasks independently
+    // of the ordinary PME path. Two identical contributions must double the field.
+    auto cpu_work = mesh_cpu.make_workspace(cpu);
+    auto gpu_work = mesh_gpu.make_workspace(gpu);
+    auto sum      = mesh_gpu.make_reciprocal_accumulator();
+    auto sum_work = sum.make_workspace(gpu);
+    mesh_cpu.evaluate_into(positions.view(),
+                           sources.view(),
+                           cpu_out,
+                           cpu_work,
+                           AllPairsNeighborList(2),
+                           cpu,
+                           EwaldStage::reciprocal_space);
+    sum.clear(sum_work, gpu);
+    mesh_gpu.accumulate_reciprocal(p, s, gpu_work, sum_work, gpu);
+    mesh_gpu.accumulate_reciprocal(p, s, gpu_work, sum_work, gpu);
+    sum.evaluate_into(p, gpu_out, sum_work, gpu);
+    gpu.synchronize();
+    std::array<R, 4> accumulated;
+    check(cudaMemcpy(accumulated.data(), dr.data(), sizeof(accumulated), cudaMemcpyDeviceToHost));
+    for (std::size_t c = 0; c < 4; ++c)
+        if (!std::isfinite(accumulated[c]) || std::abs(accumulated[c] - 2 * expected.data()[c]) >
+                                                  3e-5f * (1 + std::abs(2 * expected.data()[c])))
+            throw std::runtime_error("CPU/CUDA reciprocal accumulator mismatch");
     lattice(0, 0) = R{8};
     const PeriodicCell<R> changed_cell(lattice);
     context.volume = changed_cell.volume();

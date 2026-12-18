@@ -16,6 +16,7 @@
 #include <libewald/ewald/summation/concepts.hpp>
 #include <libewald/execution/algorithms.hpp>
 #include <memory>
+#include <typeinfo>
 #include <variant>
 namespace libewald
 {
@@ -141,20 +142,21 @@ struct KernelInterface
                                                        ComplexView<Real>,
                                                        const Executor&) const                 = 0;
     virtual void modes(const G&, ComplexView<Real>, ComplexView<Real>, const Executor&) const = 0;
-    virtual void gather(const G&,
-                        const FieldView<const Real>&,
-                        const FieldView<Real>&,
-                        ComplexView<Real>,
-                        WriteMode,
-                        const Executor&) const                                                = 0;
-    virtual void local(const G&,
-                       const FieldView<const Real>&,
-                       const FieldView<const Real>&,
-                       const FieldOutput<Real>&,
-                       const EvaluationNeighbors&,
-                       EwaldStage,
-                       WriteMode,
-                       const Executor&) const                                                 = 0;
+    virtual const std::type_info& reciprocal_output_layout() const                            = 0;
+    virtual void                  gather(const G&,
+                                         const FieldView<const Real>&,
+                                         const FieldView<Real>&,
+                                         ComplexView<Real>,
+                                         WriteMode,
+                                         const Executor&) const                               = 0;
+    virtual void                  local(const G&,
+                                        const FieldView<const Real>&,
+                                        const FieldView<const Real>&,
+                                        const FieldOutput<Real>&,
+                                        const EvaluationNeighbors&,
+                                        EwaldStage,
+                                        WriteMode,
+                                        const Executor&) const                                = 0;
 };
 template <class Kernel, class Executor, class Interpolation>
 class KernelModel final
@@ -211,6 +213,16 @@ class KernelModel final
     std::span<const std::size_t> source_shape() const override { return Source::extents; }
     std::span<const std::size_t> result_shape() const override { return Result::extents; }
     std::size_t                  result_components() const override { return Result::size; }
+    const std::type_info&        reciprocal_output_layout() const override
+    {
+        // A shared tag explicitly promises identical component meaning and ordering.
+        if constexpr (requires { typename Kernel::reciprocal_output_layout; })
+            return typeid(typename Kernel::reciprocal_output_layout);
+        else if constexpr (requires { typename Kernel::result_layout; })
+            return typeid(typename Kernel::result_layout);
+        else
+            return typeid(Kernel);
+    }
     std::unique_ptr<KernelInterface<Real, Executor, Interpolation>> prepare(
         const G& geometry, bool mesh, const Executor& executor) const override
     {

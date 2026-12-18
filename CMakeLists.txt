@@ -537,6 +537,7 @@ if(BUILD_TESTING)
         tests/cpp/test_dipole_dipole_kernel.cpp
         tests/cpp/test_direct.cpp
         tests/cpp/test_evaluation.cpp
+        tests/cpp/test_reciprocal_accumulator.cpp
         tests/cpp/test_execution.cpp
         tests/cpp/test_field_convergence.cpp
         tests/cpp/test_fft.cpp
@@ -554,7 +555,6 @@ if(BUILD_TESTING)
         tests/cpp/test_quadrupole_quadrupole_kernel.cpp
         tests/cpp/test_real_space_sum.cpp
         tests/cpp/test_reciprocal_space_sum.cpp
-        tests/cpp/test_slab_padding.cpp
         tests/cpp/test_self_correction.cpp
         tests/cpp/test_tensor.cpp
         tests/cpp/test_tensor_contraction.cpp

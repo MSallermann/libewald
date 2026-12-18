@@ -7,12 +7,33 @@
  * This is not an application-facing mesh API.
  */
 #include <libewald/detail/mesh/prepared_operator.hpp>
+#include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <libewald/execution/memory.hpp>
 
 namespace libewald::detail
 {
+/** @brief Clear or accumulate component-major reciprocal coefficients. */
+template <class Real, bool Clear>
+struct AccumulateMeshSpectrum
+{
+    ComplexView<Real>         destination, source;
+    Real                      scale = Real{1};
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
+    {
+        if constexpr (Clear)
+        {
+            destination.real(i)      = Real{0};
+            destination.imaginary(i) = Real{0};
+        }
+        else
+        {
+            destination.real(i) += scale * source.real(i);
+            destination.imaginary(i) += scale * source.imaginary(i);
+        }
+    }
+};
 template <class Interpolation, class Positions, class Sources, class Executor>
 struct ScatterParticles
 {

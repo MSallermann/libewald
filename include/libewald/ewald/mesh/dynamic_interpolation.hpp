@@ -21,6 +21,8 @@ struct DynamicBSplineInterpolation
     }
     /// @brief Return the selected spline order (degree plus one).
     [[nodiscard]] std::size_t order() const noexcept { return order_; }
+    /// @brief Whether two policies assign and gather with the same spline order.
+    bool operator==(const DynamicBSplineInterpolation&) const = default;
 
     /// @brief Identify the exact policy for optimized CPU gather dispatch.
     using dispatched_interpolation = DynamicBSplineInterpolation;

@@ -2,6 +2,8 @@
 /** @file ewald/evaluation/plan.hpp
  * @brief Runtime-sized field evaluation with shared reciprocal work.
  */
+#include <functional>
+#include <initializer_list>
 #include <libewald/detail/evaluation/dispatch.hpp>
 #include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
@@ -207,6 +209,190 @@ class PreparedPlan
         Workspace(const Workspace&)            = delete;
         Workspace& operator=(const Workspace&) = delete;
     };
+    /** @brief Bound PME plans sharing one inverse transform and gather.
+     * Bindings retain cell-specific plan states. Rebind after updating any cell.
+     * Source shapes may differ; output layouts, cell, grid and interpolation must
+     * match. Calls on a workspace must be ordered on the same executor/stream.
+     */
+    class ReciprocalAccumulator
+    {
+        friend class PreparedPlan;
+        using Memory = detail::ExecutionMemory<Executor>;
+        struct Binding
+        {
+            std::vector<std::shared_ptr<const State>> states;
+            std::shared_ptr<Mesh>                     mesh;
+            std::vector<std::size_t>                  offsets;
+        };
+        std::shared_ptr<const Binding> binding_;
+        explicit ReciprocalAccumulator(std::shared_ptr<const Binding> binding)
+            : binding_(std::move(binding))
+        {
+        }
+
+       public:
+        /** @brief Independent accumulation buffer; clear before each evaluation. */
+        class Workspace
+        {
+            friend class ReciprocalAccumulator;
+            friend class PreparedPlan;
+            std::shared_ptr<const Binding>              binding;
+            typename Backend::buffer_type               spectrum;
+            typename Memory::template Buffer<std::byte> scratch;
+            bool                                        accumulating = false;
+            Workspace(std::shared_ptr<const Binding> b, const Executor& e)
+                : binding(std::move(b)),
+                  spectrum(binding->mesh->backend.make_buffer(
+                      binding->mesh->backward.required_buffer_size(), e)),
+                  scratch(Memory::template allocate<std::byte>(
+                      binding->mesh->backward.workspace_size(), e))
+            {
+            }
+            void validate(const Executor& e) const
+            {
+                binding->mesh->validate(e);
+                spectrum.validate(e);
+                Memory::validate(scratch, e);
+            }
+
+           public:
+            Workspace(Workspace&&)                 = default;
+            Workspace& operator=(Workspace&&)      = default;
+            Workspace(const Workspace&)            = delete;
+            Workspace& operator=(const Workspace&) = delete;
+        };
+        /// @brief Allocate one shared output grid and inverse-transform scratch.
+        Workspace make_workspace(const Executor& e) const { return Workspace(binding_, e); }
+        /// @brief Start a new sum, including an empty sum if no sources are added.
+        void clear(Workspace& work, const Executor& e) const
+        {
+            if (work.binding != binding_)
+                throw std::invalid_argument("Accumulator workspace mismatch");
+            work.validate(e);
+            e.for_each(
+                work.spectrum.size(),
+                detail::AccumulateMeshSpectrum<Real, true>{work.spectrum.view(), {nullptr, 0}});
+            work.accumulating = true;
+        }
+        /** @brief Inverse-transform the sum once and gather to target positions.
+         * Contexts are unused. This consumes the accumulated spectrum; clear before
+         * adding more sources or evaluating again. All output shapes are checked
+         * before the inverse transform or any output write.
+         */
+        void evaluate_into(const FieldView<const Real>&       positions,
+                           std::span<const FieldOutput<Real>> outputs,
+                           Workspace&                         work,
+                           const Executor&                    e,
+                           WriteMode                          write = WriteMode::overwrite) const
+        {
+            if (work.binding != binding_ || !work.accumulating)
+                throw std::invalid_argument("Accumulator must be cleared before evaluation");
+            if (write > WriteMode::add) throw std::invalid_argument("Invalid write mode");
+            (void)positions.template as<3>();
+            const auto& state = *binding_->states.front();
+            if (outputs.size() != state.kernels.size())
+                throw std::invalid_argument("Accumulator output count mismatch");
+            for (std::size_t i = 0; i < outputs.size(); ++i)
+                if (outputs[i].field.size() != positions.size() ||
+                    !std::ranges::equal(outputs[i].field.shape(), state.kernels[i]->result_shape()))
+                    throw std::invalid_argument("Accumulator output shape mismatch");
+            work.validate(e);
+            state.validate(e);
+            work.accumulating = false;
+            binding_->mesh->backward.execute(
+                work.spectrum, {work.scratch.data(), work.scratch.size()}, e);
+            const auto points = state.geometry.grid.point_count();
+            for (std::size_t i = 0; i < outputs.size(); ++i)
+                state.kernels[i]->gather(
+                    state.geometry,
+                    positions,
+                    outputs[i].field,
+                    work.spectrum.view().subview(binding_->offsets[i] * points,
+                                                 state.kernels[i]->result_components() * points),
+                    write,
+                    e);
+        }
+    };
+
+    /** @brief Bind this plan and additional source plans to a shared inverse FFT.
+     * Stateful interpolation policies must support equality comparison; stateless
+     * policies are compatible by type. Kernels may declare reciprocal_output_layout
+     * as a common tag promising identical output semantics and ordering. Otherwise
+     * result_layout is used when available, or the concrete kernel type.
+     */
+    ReciprocalAccumulator make_reciprocal_accumulator(
+        std::initializer_list<std::reference_wrapper<const PreparedPlan>> others = {}) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        if (!mesh_) throw std::invalid_argument("Reciprocal accumulation requires PME");
+        auto binding     = std::make_shared<typename ReciprocalAccumulator::Binding>();
+        binding->mesh    = mesh_;
+        binding->offsets = offsets_;
+        binding->states.push_back(state_);
+        for (const PreparedPlan& other : others)
+        {
+            bool interpolation_matches = false;
+            if constexpr (requires {
+                              {
+                                  interpolation_ == other.interpolation_
+                              } -> std::convertible_to<bool>;
+                          })
+                interpolation_matches = interpolation_ == other.interpolation_;
+            else if constexpr (std::is_empty_v<Interpolation>)
+                interpolation_matches = true;
+            const auto& a = cell().lattice();
+            const auto& b = other.cell().lattice();
+            if (!other.mesh_ || grid_.x != other.grid_.x || grid_.y != other.grid_.y ||
+                grid_.z != other.grid_.z || !interpolation_matches ||
+                !std::equal(a.data(), a.data() + 9, b.data()) ||
+                field_count() != other.field_count())
+                throw std::invalid_argument("Incompatible reciprocal accumulation geometry");
+            for (std::size_t i = 0; i < field_count(); ++i)
+                if (state_->kernels[i]->reciprocal_output_layout() !=
+                        other.state_->kernels[i]->reciprocal_output_layout() ||
+                    !std::ranges::equal(state_->kernels[i]->result_shape(),
+                                        other.state_->kernels[i]->result_shape()))
+                    throw std::invalid_argument("Incompatible reciprocal output layout");
+            binding->states.push_back(other.state_);
+        }
+        return ReciprocalAccumulator(std::move(binding));
+    }
+
+    /** @brief Forward-transform this source and add its reciprocal field spectrum.
+     * The source spectrum remains available for reciprocal virials. Uses the
+     * source workspace's result grid as temporary storage, preserving optimized
+     * batched kernel operators. No inverse transform or particle gather is run.
+     * The optional scale weights the output contribution without modifying the
+     * retained source spectrum (for example, source-rank normalization factors).
+     */
+    void accumulate_reciprocal(const FieldView<const Real>&               positions,
+                               const FieldView<const Real>&               sources,
+                               Workspace&                                 work,
+                               typename ReciprocalAccumulator::Workspace& sum,
+                               const Executor&                            e,
+                               Real                                       scale = Real{1}) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        if (!sum.accumulating ||
+            std::find(sum.binding->states.begin(), sum.binding->states.end(), state_) ==
+                sum.binding->states.end())
+            throw std::invalid_argument("Plan is unbound or accumulator was not cleared");
+        sum.validate(e);
+        assign_source_spectrum(positions, sources, work, e);
+        const auto points = grid_.point_count();
+        auto&      output = work.fft->result_grid();
+        for (std::size_t i = 0; i < field_count(); ++i)
+            state_->kernels[i]->modes(
+                state_->geometry,
+                work.fft->source_grid().view(),
+                output.view().subview(offsets_[i] * points,
+                                      state_->kernels[i]->result_components() * points),
+                e);
+        e.for_each(
+            output.size(),
+            detail::AccumulateMeshSpectrum<Real, false>{sum.spectrum.view(), output.view(), scale});
+    }
+
     /// @brief Prepare direct Ewald for a runtime-sized kernel list.
     PreparedPlan(PeriodicCell<Real>                                             cell,
                  EwaldCutoffs<Real>                                             cutoffs,
