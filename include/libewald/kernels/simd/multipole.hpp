@@ -109,6 +109,33 @@ class MultipoleKernel : public Base
         const_field_view_for_tensor_t<typename Base::source_type> sources,
         Output                                                    output) const
     {
+        evaluate_derivatives_tile<MaxOrder, false>(displacements, sources, output, Real{});
+    }
+
+    /** @brief Evaluate erfc(alpha*r)/r - erfc(other_alpha*r)/r in one contraction.
+     * Both radial laws use this kernel's source and result conventions. Geometry,
+     * source packing and Cartesian differentiation are shared across the two laws.
+     * @pre other_alpha is positive.
+     */
+    template <std::size_t MaxOrder, class Output>
+    void evaluate_real_space_difference_derivatives_tile(
+        TensorFieldView<const Real, 3>                            displacements,
+        const_field_view_for_tensor_t<typename Base::source_type> sources,
+        Output                                                    output,
+        Real                                                      other_alpha) const
+    {
+        assert(other_alpha > Real{});
+        evaluate_derivatives_tile<MaxOrder, true>(displacements, sources, output, other_alpha);
+    }
+
+   private:
+    template <std::size_t MaxOrder, bool Difference, class Output>
+    void evaluate_derivatives_tile(
+        TensorFieldView<const Real, 3>                            displacements,
+        const_field_view_for_tensor_t<typename Base::source_type> sources,
+        Output                                                    output,
+        Real                                                      other_alpha) const
+    {
         assert(displacements.size() == sources.size());
         constexpr auto PreparedRank = R + MaxOrder;
         const auto     coordinates  = component_spans(displacements);
@@ -145,22 +172,33 @@ class MultipoleKernel : public Base
                 }
             }
             const auto radius         = hn::Sqrt(radius_squared);
-            const auto scaled         = hn::Mul(hn::Set(d, this->alpha()), radius);
-            const auto scaled_squared = hn::Mul(scaled, scaled);
-            const auto gaussian       = hn::Exp(d, hn::Neg(scaled_squared));
-            const auto screened       = erfc_nonnegative(d, scaled, gaussian);
-            radial.store(0, hn::Div(screened, radius));
-            auto gamma        = hn::Div(screened, inv_sqrtpi);
-            auto scaled_power = scaled;
-            auto radius_power = radius;
-            for (std::size_t n = 1; n <= PreparedRank; ++n)
+            const auto prepare_radial = [&](Real alpha, auto& destination)
             {
-                gamma        = hn::Add(hn::Mul(hn::Set(d, Real(n) - Real(0.5)), gamma),
-                                       hn::Mul(scaled_power, gaussian));
-                radius_power = hn::Mul(radius_power, radius_squared);
-                auto value   = hn::Div(hn::Mul(gamma, inv_sqrtpi), radius_power);
-                radial.store(n, n % 2 == 0 ? value : hn::Neg(value));
-                scaled_power = hn::Mul(scaled_power, scaled_squared);
+                const auto scaled         = hn::Mul(hn::Set(d, alpha), radius);
+                const auto scaled_squared = hn::Mul(scaled, scaled);
+                const auto gaussian       = hn::Exp(d, hn::Neg(scaled_squared));
+                const auto screened       = erfc_nonnegative(d, scaled, gaussian);
+                destination.store(0, hn::Div(screened, radius));
+                auto gamma        = hn::Div(screened, inv_sqrtpi);
+                auto scaled_power = scaled;
+                auto radius_power = radius;
+                for (std::size_t n = 1; n <= PreparedRank; ++n)
+                {
+                    gamma        = hn::Add(hn::Mul(hn::Set(d, Real(n) - Real(0.5)), gamma),
+                                           hn::Mul(scaled_power, gaussian));
+                    radius_power = hn::Mul(radius_power, radius_squared);
+                    auto value   = hn::Div(hn::Mul(gamma, inv_sqrtpi), radius_power);
+                    destination.store(n, n % 2 == 0 ? value : hn::Neg(value));
+                    scaled_power = hn::Mul(scaled_power, scaled_squared);
+                }
+            };
+            prepare_radial(this->alpha(), radial);
+            if constexpr (Difference)
+            {
+                VectorScratch<PreparedRank + 1, Tag> correction;
+                prepare_radial(other_alpha, correction);
+                for (std::size_t n = 0; n <= PreparedRank; ++n)
+                    radial.store(n, hn::Sub(radial.load(n), correction.load(n)));
             }
 
             VectorScratch<source_count, Tag> packed;
@@ -244,7 +282,16 @@ class MultipoleKernel : public Base
         {
             typename Base::coordinate_type r;
             for (std::size_t axis = 0; axis < 3; ++axis) r(axis) = coordinates[axis][pair];
-            const auto prepared = this->template prepare_real_space<MaxOrder>(r);
+            auto prepared = this->template prepare_real_space<MaxOrder>(r);
+            if constexpr (Difference)
+            {
+                Real radius_squared{};
+                for (std::size_t axis = 0; axis < 3; ++axis) radius_squared += r(axis) * r(axis);
+                const auto correction =
+                    libewald::detail::short_range_radial_derivatives<PreparedRank>(other_alpha,
+                                                                                   radius_squared);
+                for (std::size_t n = 0; n <= PreparedRank; ++n) prepared.radial[n] -= correction[n];
+            }
             const auto source   = this->prepare_real_space_source(sources[pair]);
             const auto contract = [&]<std::size_t Order>()
             {

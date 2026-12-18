@@ -691,6 +691,15 @@ tile interface only when its base kernel provides this joint capability.
 
 The multipole constructors accept ``(alpha, tile_size = 32, options = {})``.
 
+For a difference of two screened Coulomb laws, use
+``evaluate_real_space_difference_derivatives_tile<MaxOrder>(displacements,
+sources, output, other_alpha)``. It evaluates
+``[erfc(alpha*r) - erfc(other_alpha*r)] / r`` with the kernel's source and
+result conventions. The two radial coefficient arrays are subtracted before
+Cartesian differentiation and contraction, sharing geometry and source packing.
+The output callback follows the same contract as joint derivative tiling,
+including empty spans. Scalar tails use the same combined radial law.
+
 The screened radial law uses a direct vector approximation of ``erfc`` for
 nonnegative arguments, based on Cody's rational Chebyshev coefficients and
 Highway's vector exponential. It does not compute ``1 - erf`` in the tail.
