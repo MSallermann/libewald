@@ -6,6 +6,7 @@
 #include <libewald/backends/cufft.hpp>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/multipole_reciprocal_strain.hpp>
 #include <libewald/ewald/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
@@ -335,6 +336,63 @@ void check_strain_preparation(const CudaExecutor& gpu, FftTransform kind = FftTr
                 3e-5f * (1 + std::abs(expected.data()[component])))
             throw std::runtime_error("CPU/CUDA reciprocal strain preparation mismatch");
 }
+void check_factored_strain(const CudaExecutor& gpu, FftTransform transform)
+{
+    using R             = float;
+    using Interpolation = DynamicBSplineInterpolation<R>;
+    using Host   = PreparedMultipoleReciprocalStrain<OpenMPExecutor, Interpolation, 1, 2, 3, 4>;
+    using Device = PreparedMultipoleReciprocalStrain<CudaExecutor, Interpolation, 1, 2, 3, 4>;
+    const OpenMPExecutor cpu(2);
+    Tensor<R, 3, 3>      lattice{};
+    for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
+    lattice(0, 1) = .3f;
+    const PeriodicCell<R>           cell(lattice);
+    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3};
+    const auto                      stored = spectral_grid(parameters.grid, transform);
+    std::array<std::vector<R>, 4>   coefficients;
+    std::array<CudaBuffer<R>, 4>    buffers;
+    const auto                      make_host = [&](std::size_t index)
+    {
+        const auto rank = index + 1, size = (rank + 1) * (rank + 2) / 2;
+        auto&      data = coefficients[index];
+        data.resize(2 * size * stored.point_count());
+        ComplexView<R> values(data.data(), data.size() / 2);
+        for (std::size_t c = 0; c < size; ++c)
+            for (std::size_t i = 0; i < stored.point_count(); ++i)
+            {
+                const auto f = detail::grid_frequency(parameters.grid,
+                                                      i / (stored.y * stored.z),
+                                                      (i / stored.z) % stored.y,
+                                                      i % stored.z);
+                const R    phase =
+                    R(rank) * (.13f * f.x + .27f * f.y - .19f * f.z) + R(c) * .03f * f.x;
+                values.real(c * stored.point_count() + i)      = .02f * R(c + 1) * std::cos(phase);
+                values.imaginary(c * stored.point_count() + i) = -.02f * R(c + 1) * std::sin(phase);
+            }
+        buffers[index] = CudaBuffer<R>(std::span<const R>(data), gpu);
+        return MeshSpectrum<R>{
+            {data.data(), data.size() / 2}, cell, parameters.grid, size, transform};
+    };
+    Host::spectra_type spectra{make_host(0), make_host(1), make_host(2), make_host(3)};
+    auto               device_spectra = spectra;
+    for (std::size_t i = 0; i < 4; ++i)
+        device_spectra[i].coefficients = {buffers[i].data(), buffers[i].size() / 2};
+    Host                        host(cell, parameters, .7f, Interpolation(4), cpu, transform);
+    Device                      device(cell, parameters, .7f, Interpolation(4), gpu, transform);
+    auto                        hw = host.make_workspace(cpu);
+    auto                        dw = device.make_workspace(gpu);
+    const Host::weights_type    weights{.7f, -.3f, .2f, -.09f};
+    Tensor<R, 3, 3>             expected{}, actual{};
+    CudaBuffer<Tensor<R, 3, 3>> output(1, gpu);
+    host.evaluate_into(spectra, weights, &expected, hw, cpu);
+    device.evaluate_into(device_spectra, weights, output.data(), dw, gpu);
+    gpu.synchronize();
+    check(cudaMemcpy(&actual, output.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    for (std::size_t ab = 0; ab < 9; ++ab)
+        if (!std::isfinite(actual.data()[ab]) || std::abs(actual.data()[ab] - expected.data()[ab]) >
+                                                     3e-5f * (1 + std::abs(expected.data()[ab])))
+            throw std::runtime_error("CPU/CUDA factored multipole strain mismatch");
+}
 }  // namespace
 int main()
 {
@@ -350,6 +408,8 @@ int main()
         check_plans(gpu, libewald::FftTransform::real);
         check_potential_accumulator(gpu, FftTransform::complex);
         check_potential_accumulator(gpu, FftTransform::real);
+        check_factored_strain(gpu, FftTransform::complex);
+        check_factored_strain(gpu, FftTransform::real);
         check_real_fft<float>(gpu);
         check_real_fft<double>(gpu);
         check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu);

@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/multipole_reciprocal_strain.hpp>
 #include <libewald/ewald/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/ewald/strain.hpp>
@@ -907,5 +908,100 @@ TEST_CASE("Derived reciprocal kernels explicitly override their prepared Fourier
     {
         REQUIRE(actual.real.data()[c] == Catch::Approx(0.7 * expected.real.data()[c]));
         REQUIRE(actual.imaginary.data()[c] == Catch::Approx(0.7 * expected.imaginary.data()[c]));
+    }
+}
+
+TEST_CASE("Factored multipole strain matches all ordered rank pairs", "[strain][multipole]")
+{
+    using Interpolation = DynamicBSplineInterpolation<double>;
+    using Reduction = PreparedMultipoleReciprocalStrain<OpenMPExecutor, Interpolation, 1, 2, 3, 4>;
+    const OpenMPExecutor                 executor(2);
+    const ParticleMeshParameters<double> parameters{{7, 8, 9}, 2.2, 3};
+    const Interpolation                  interpolation(5);
+    const Reduction::weights_type        weights{.7, -.3, .2, -.09};
+    for (const auto transform : {FftTransform::complex, FftTransform::real})
+    {
+        auto                               cell = cell_for_strain();
+        std::array<std::vector<double>, 4> coefficients;
+        const auto                         stored = spectral_grid(parameters.grid, transform);
+        const auto                         make_spectrum = [&](std::size_t index)
+        {
+            const auto rank = index + 1, components = (rank + 1) * (rank + 2) / 2;
+            auto&      data = coefficients[index];
+            data.resize(2 * components * stored.point_count());
+            ComplexView<double> values(data.data(), data.size() / 2);
+            for (std::size_t c = 0; c < components; ++c)
+                for (std::size_t i = 0; i < stored.point_count(); ++i)
+                {
+                    const auto f = detail::grid_frequency(parameters.grid,
+                                                          i / (stored.y * stored.z),
+                                                          (i / stored.z) % stored.y,
+                                                          i % stored.z);
+                    // Rank-dependent real-field phases exercise odd/even cross terms.
+                    const double phase = rank * (.13 * f.x + .27 * f.y - .19 * f.z) + c * .03 * f.x;
+                    values.real(c * stored.point_count() + i) = .02 * (c + 1) * std::cos(phase);
+                    values.imaginary(c * stored.point_count() + i) =
+                        -.02 * (c + 1) * std::sin(phase);
+                }
+            return MeshSpectrum<double>{
+                {data.data(), data.size() / 2}, cell, parameters.grid, components, transform};
+        };
+        Reduction::spectra_type spectra{
+            make_spectrum(0), make_spectrum(1), make_spectrum(2), make_spectrum(3)};
+        const auto saved = coefficients;
+        Reduction  reduction(cell, parameters, .7, interpolation, executor, transform);
+        auto       work = reduction.make_workspace(executor);
+        for (int update = 0; update < 2; ++update)
+        {
+            if (update)
+            {
+                auto lattice = cell.lattice();
+                lattice(0, 1) += .2;
+                lattice(2, 2) += .1;
+                cell = PeriodicCell<double>(lattice);
+                for (auto& s : spectra) s.cell = cell;
+                reduction.update_cell(cell, executor);
+                work = reduction.make_workspace(executor);
+            }
+            Tensor<double, 3, 3> expected{}, actual{};
+            const auto           pair = [&]<std::size_t Source, std::size_t Target>()
+            {
+                using Kernel = SymmetricMultipoleKernel<Source, Target>;
+                typename Kernel::result_type multiplicities;
+                for (std::size_t c = 0; c < multiplicities.size; ++c)
+                    multiplicities.data()[c] = multipole::detail::symmetric_multiplicity<Target>(c);
+                PreparedReciprocalStrain reference(cell,
+                                                   parameters,
+                                                   Kernel(.7),
+                                                   multiplicities,
+                                                   interpolation,
+                                                   executor,
+                                                   transform);
+                auto                     scratch = reference.make_workspace(executor);
+                Tensor<double, 3, 3>     result{};
+                reference.evaluate_into(
+                    spectra[Source - 1], spectra[Target - 1], &result, scratch, executor);
+                for (std::size_t ab = 0; ab < 9; ++ab)
+                    expected.data()[ab] +=
+                        weights[Source - 1] * weights[Target - 1] * result.data()[ab];
+            };
+            const auto row = [&]<std::size_t Source>()
+            {
+                pair.template operator()<Source, 1>();
+                pair.template operator()<Source, 2>();
+                pair.template operator()<Source, 3>();
+                pair.template operator()<Source, 4>();
+            };
+            row.template operator()<1>();
+            row.template operator()<2>();
+            row.template operator()<3>();
+            row.template operator()<4>();
+            reduction.evaluate_into(spectra, weights, &actual, work, executor);
+            for (std::size_t ab = 0; ab < 9; ++ab)
+                REQUIRE(actual.data()[ab] == Catch::Approx(expected.data()[ab]).margin(1e-12));
+            reduction.evaluate_into(spectra, {}, &actual, work, executor);
+            for (std::size_t ab = 0; ab < 9; ++ab) REQUIRE(actual.data()[ab] == 0);
+        }
+        REQUIRE(coefficients == saved);
     }
 }

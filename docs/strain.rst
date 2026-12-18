@@ -368,6 +368,38 @@ boundary responses, real-space pair virials, and local moment/polarizability
 force corrections remain separate. The local strain-field API remains
 available for particle-resolved observables and independent validation.
 
+Combining multipole ranks before the strain contraction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For Coulomb interactions with packed symmetric multipoles,
+``<libewald/ewald/multipole_reciprocal_strain.hpp>`` provides a rank-factored
+alternative to separate source/target reductions:
+
+.. code-block:: cpp
+
+   using Reduction = PreparedMultipoleReciprocalStrain<Executor, Interpolation, 1, 2, 3, 4>;
+   Reduction reduction(cell, parameters, alpha, interpolation, executor, FftTransform::real);
+   auto work = reduction.make_workspace(executor);
+   reduction.evaluate_into({dipole_spectrum, quadrupole_spectrum,
+                            octupole_spectrum, hexadecapole_spectrum},
+                           {f1, f2, f3, f4}, &response, work, executor);
+
+Each rank is projected once into its scalar amplitude and three wavevector
+derivatives. The reduction differentiates the squared magnitude of the summed
+amplitude, including all ordered cross-rank terms without sixteen separate
+contractions. Rank weights supply physical normalization; packed source and
+target permutation multiplicities are already included. The radial law is the
+Coulomb Ewald kernel with the supplied ``alpha`` and the shared PME correction.
+
+The returned tensor differentiates the potential-based quadratic form **without**
+the energy factor one half. For ``W[i,j] = -dU/d(epsilon[j,i])``, apply
+``W[i,j] -= 0.5 * response(j,i)``. This differs in sign from the electric-field
+kernel example above. Real-space, boundary and moment-deformation terms remain
+separate. Full and native half spectra are supported on CPU and CUDA; every
+spectrum must match the preparation's transform, cell, grid and assignment
+policy. After ``update_cell``, recreate the workspace. Source spectra are
+borrowed and never modified.
+
 Separable multipole Fourier operators
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
