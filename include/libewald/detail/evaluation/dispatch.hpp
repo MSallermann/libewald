@@ -6,6 +6,7 @@
  * work remains instantiated for each concrete kernel model; only the coarse
  * stage boundary is type-erased.
  */
+#include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
@@ -41,17 +42,20 @@ struct Geometry : GeometryView<Real, Interpolation>
     using Base   = GeometryView<Real, Interpolation>;
     using Memory = libewald::detail::ExecutionMemory<Executor>;
     using Vector = Tensor<Real, 3>;
-    std::vector<Vector>                      host_k;
-    std::vector<Real>                        host_c;
-    typename Memory::template Buffer<Vector> device_k, device_t;
-    typename Memory::template Buffer<Real>   device_c;
-    Geometry(PeriodicCell<Real> cell,
-             EwaldCutoffs<Real> cutoffs,
-             GridShape          grid,
-             Interpolation      interpolation,
-             bool               mesh,
-             const Executor&    e)
-        : Base{cell, cutoffs.real_space, grid, std::move(interpolation), {}, {}, {}, {}, {}}
+    std::vector<Vector>                                                 host_k;
+    std::vector<Real>                                                   host_c;
+    typename Memory::template Buffer<Vector>                            device_k, device_t;
+    typename Memory::template Buffer<Real>                              device_c;
+    std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> window;
+    Geometry(PeriodicCell<Real>                                                  cell,
+             EwaldCutoffs<Real>                                                  cutoffs,
+             GridShape                                                           grid,
+             Interpolation                                                       interpolation,
+             bool                                                                mesh,
+             const Executor&                                                     e,
+             std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {})
+        : Base{cell, cutoffs.real_space, grid, std::move(interpolation), {}, {}, {}, {}, {}},
+          window(std::move(cached_window))
     {
         libewald::detail::validate_cutoff(cutoffs.real_space);
         libewald::detail::validate_cutoff(cutoffs.reciprocal_space);
@@ -63,11 +67,15 @@ struct Geometry : GeometryView<Real, Interpolation>
         }
         else
         {
+            if (!window)
+                window = std::make_shared<const libewald::detail::MeshWindow<Real, Executor>>(
+                    grid, this->interpolation, e);
             host_k.resize(grid.point_count());
             host_c   = libewald::detail::prepare_mesh_modes(cell,
                                                             grid,
                                                             cutoffs.reciprocal_space,
-                                                            this->interpolation,
+                                                            *window,
+                                                            e,
                                                             [&](std::size_t i, const Vector& k)
                                                             { host_k[i] = k; });
             device_c = Memory::upload(host_c, e);
@@ -167,6 +175,24 @@ class KernelModel final
     libewald::detail::ReciprocalBatchStorage<Operator, batch_reciprocal> reciprocal_;
     Kernel                                                               kernel_;
     typename Memory::template Buffer<Operator>                           operators_;
+
+   public:
+    /** @brief Kernel-launch task; public because CUDA requires accessible task types. */
+    struct PrepareOperators
+    {
+        typename Memory::template Capture<Kernel> kernel;
+        const Tensor<Real, 3>*                    wavevectors;
+        const Real*                               corrections;
+        Operator*                                 operators;
+
+        LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
+        {
+            if (!corrections || corrections[index] != Real{0})
+                operators[index] = kernel.prepare_reciprocal_space(wavevectors[index]);
+        }
+    };
+
+   private:
     struct Work final : Scratch<Executor>
     {
         typename Memory::template Buffer<SplitComplexOperator<Source>> factors;
@@ -201,21 +227,38 @@ class KernelModel final
         const auto count = geometry.host_wavevectors.size();
         if (mesh || batch_reciprocal)
         {
-            std::vector<Operator> operators;
-            const auto            active = [&](std::size_t i)
+            const auto active = [&](std::size_t i)
             { return !mesh || geometry.host_corrections[i] != Real{0}; };
             // Inactive modes are never used; preserve support for prepared maps
             // without default constructors, including a completely inactive grid.
-            for (std::size_t i = 0; i < count; ++i)
-                if (active(i))
-                {
-                    operators.assign(
-                        count, kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]));
-                    break;
-                }
-            for (std::size_t i = 0; i < count; ++i)
-                if (active(i))
-                    operators[i] = kernel_.prepare_reciprocal_space(geometry.host_wavevectors[i]);
+            std::size_t first = 0;
+            while (first < count && !active(first)) ++first;
+            auto operators = libewald::detail::allocate_prepared_modes<Operator>(
+                first < count ? count : 0,
+                executor,
+                [&] { return kernel_.prepare_reciprocal_space(geometry.host_wavevectors[first]); });
+            if constexpr (HostExecutionPolicy<Executor>)
+                libewald::detail::prepare_modes(
+                    operators.size(),
+                    executor,
+                    PrepareOperators{kernel_,
+                                     geometry.host_wavevectors.data(),
+                                     mesh ? geometry.host_corrections.data() : nullptr,
+                                     operators.data()});
+            else
+            {
+                auto wavevectors =
+                    Memory::upload(std::vector<Tensor<Real, 3>>(geometry.host_wavevectors.begin(),
+                                                                geometry.host_wavevectors.end()),
+                                   executor);
+                libewald::detail::prepare_modes(
+                    operators.size(),
+                    executor,
+                    PrepareOperators{kernel_,
+                                     wavevectors.data(),
+                                     mesh ? geometry.corrections.data() : nullptr,
+                                     operators.data()});
+            }
             if constexpr (batch_reciprocal)
             {
                 if (!operators.empty())
@@ -229,7 +272,7 @@ class KernelModel final
             }
             else
             {
-                operators_ = Memory::upload(std::move(operators), executor);
+                operators_ = std::move(operators);
             }
         }
     }

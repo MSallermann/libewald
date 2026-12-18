@@ -1,3 +1,4 @@
+#include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <libewald/ewald/evaluation.hpp>
@@ -25,6 +26,94 @@ void same(const A& a, const B& b)
                     Catch::Approx(b[i].data()[j]).margin(std::same_as<R, float> ? 3e-5 : 3e-12));
 }
 }  // namespace
+TEST_CASE("Host preparation propagates worker errors", "[evaluation]")
+{
+    const OpenMPExecutor executor(2);
+    REQUIRE_THROWS_AS(
+        detail::prepare_modes(8,
+                              executor,
+                              [](std::size_t index)
+                              {
+                                  if (index == 3)
+                                      throw std::invalid_argument("Invalid custom operator");
+                              }),
+        std::invalid_argument);
+}
+
+TEST_CASE("Mesh windows survive cell changes while cutoff modes change", "[evaluation]")
+{
+    struct CountedInterpolation : DynamicBSplineInterpolation<double>
+    {
+        std::atomic<std::size_t>* calls;
+        explicit CountedInterpolation(std::atomic<std::size_t>& counter) : calls(&counter) {}
+        double fourier_window(GridFrequency frequency, GridShape grid) const
+        {
+            calls->fetch_add(1);
+            return DynamicBSplineInterpolation<double>::fourier_window(frequency, grid);
+        }
+    };
+    std::atomic<std::size_t>   calls{0};
+    const CountedInterpolation interpolation(calls);
+    const OpenMPExecutor       executor(2);
+    const GridShape            grid{12, 12, 12};
+    Tensor<double, 3, 3>       lattice{};
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 6;
+    using Geometry = detail::evaluation::Geometry<double, OpenMPExecutor, CountedInterpolation>;
+    const Geometry original(
+        PeriodicCell<double>(lattice), {3, 2}, grid, interpolation, true, executor);
+    REQUIRE(calls == grid.point_count());
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 12;
+    const PeriodicCell<double> changed_cell(lattice);
+    const Geometry             changed(
+        changed_cell, {3, 2}, grid, interpolation, true, executor, original.window);
+    REQUIRE(calls == grid.point_count());
+    std::size_t old_active = 0, new_active = 0;
+    for (std::size_t index = 0; index < grid.point_count(); ++index)
+    {
+        const auto frequency = detail::grid_frequency(
+            grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
+        const auto wavevector = detail::integer_combination(
+            changed_cell.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
+        const bool active = index != 0 && detail::squared_norm(wavevector) <= 4;
+        old_active += original.host_c[index] != 0;
+        new_active += changed.host_c[index] != 0;
+        if (active)
+        {
+            const auto window =
+                DynamicBSplineInterpolation<double>(4).fourier_window(frequency, grid);
+            REQUIRE(changed.host_c[index] == Catch::Approx(1 / (window * window)));
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                REQUIRE(changed.host_k[index](axis) == Catch::Approx(wavevector(axis)));
+        }
+        else
+            REQUIRE(changed.host_c[index] == 0);
+    }
+    REQUIRE(new_active > old_active);
+}
+
+TEST_CASE("Cached invalid mesh windows are rejected only when active", "[evaluation]")
+{
+    struct Window
+    {
+        double fourier_window(GridFrequency frequency, GridShape) const
+        {
+            return frequency.x == 3 ? 0 : 1;
+        }
+    };
+    const OpenMPExecutor                             executor(2);
+    const GridShape                                  grid{12, 12, 12};
+    const detail::MeshWindow<double, OpenMPExecutor> window(grid, Window{}, executor);
+    Tensor<double, 3, 3>                             lattice{};
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 6;
+    const auto visitor = [](std::size_t, const auto&) {};
+    REQUIRE_NOTHROW(detail::prepare_mesh_modes(
+        PeriodicCell<double>(lattice), grid, 2.0, window, executor, visitor));
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 12;
+    REQUIRE_THROWS_AS(detail::prepare_mesh_modes(
+                          PeriodicCell<double>(lattice), grid, 2.0, window, executor, visitor),
+                      std::invalid_argument);
+}
+
 TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluation]")
 {
     using R = double;
@@ -102,16 +191,17 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
                       std::invalid_argument);
     mesh.evaluate_into(pos, src, outputs, mw, rows, e);
     REQUIRE(mesh.source_spectrum(mw).coefficients.data() == spectrum_storage);
-    reference                       = composed;
-    const auto   reference_gradient = g;
-    const auto   reference_strain   = d;
-    PreparedPlan fresh(changed_cell,
-                       ParticleMeshParameters<R>{{12, 12, 12}, R{2}, R{3}},
-                       kernels,
-                       FftwBackend<R>(2),
-                       DynamicBSplineInterpolation<R>(4),
-                       e);
-    auto         fresh_workspace = fresh.make_workspace(e);
+    reference                               = composed;
+    const auto           reference_gradient = g;
+    const auto           reference_strain   = d;
+    const OpenMPExecutor serial_preparation(1);
+    PreparedPlan         fresh(changed_cell,
+                               ParticleMeshParameters<R>{{12, 12, 12}, R{2}, R{3}},
+                               kernels,
+                               FftwBackend<R>(2),
+                               DynamicBSplineInterpolation<R>(4),
+                               serial_preparation);
+    auto                 fresh_workspace = fresh.make_workspace(e);
     fresh.evaluate_into(pos, src, outputs, fresh_workspace, rows, e);
     same<R>(composed, reference);
     same<R>(g, reference_gradient);

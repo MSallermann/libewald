@@ -3,6 +3,7 @@
 /** @file ewald/reciprocal_strain.hpp
  * @brief Global PME strain contractions without inverse FFTs or interpolation.
  */
+#include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
@@ -41,8 +42,8 @@ struct ReciprocalStrainPreparation
     using type = prepared_reciprocal_operator_t<StrainDerivativeKernel<Kernel>>;
 
     /** Build the generic nine-component reciprocal strain operator at `k`. */
-    static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
-                        const typename Kernel::coordinate_type& k)
+    LIBEWALD_HOST_DEVICE static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
+                                             const typename Kernel::coordinate_type& k)
     {
         return derivative.prepare_reciprocal_space(k);
     }
@@ -54,8 +55,8 @@ struct ReciprocalStrainPreparation<Kernel, true>
         std::declval<typename Kernel::coordinate_type>()));
 
     /** Ask the kernel for its specialized per-mode strain representation. */
-    static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
-                        const typename Kernel::coordinate_type& k)
+    LIBEWALD_HOST_DEVICE static auto prepare(const StrainDerivativeKernel<Kernel>&   derivative,
+                                             const typename Kernel::coordinate_type& k)
     {
         return derivative.kernel().prepare_reciprocal_strain(k);
     }
@@ -229,7 +230,10 @@ class PreparedReciprocalStrain
     // The wrapped kernel owns the analytic derivative and contraction rules.
     Derivative derivative_;
     // Target-channel factors (multiplicities or a uniform physical prefactor).
-    Weights weights_;
+    Weights                                                   weights_;
+    ParticleMeshParameters<Real>                              parameters_;
+    Interpolation                                             interpolation_;
+    std::shared_ptr<const detail::MeshWindow<Real, Executor>> window_;
     // Device/host-resident data for the active modes only.  The three buffers
     // have matching entries: operator, full-grid point index, and scale.
     typename Memory::template Buffer<Operator>    operators_;
@@ -240,6 +244,22 @@ class PreparedReciprocalStrain
     // with another preparation that happens to have the same buffer sizes.
     std::shared_ptr<const int> identity_ = std::make_shared<const int>(0);
 
+   public:
+    /** @brief Kernel-launch task; public because CUDA requires accessible task types. */
+    struct PrepareOperators
+    {
+        typename Memory::template Capture<Derivative> derivative;
+        const Tensor<Real, 3>*                        wavevectors;
+        Operator*                                     operators;
+
+        LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
+        {
+            operators[index] = detail::ReciprocalStrainPreparation<Kernel>::prepare(
+                derivative, wavevectors[index]);
+        }
+    };
+
+   private:
     /**
      * Check the layout and cell metadata required by the prepared reduction.
      *
@@ -325,29 +345,83 @@ class PreparedReciprocalStrain
                              Weights                      weights,
                              Interpolation                interpolation,
                              const Executor&              e)
-        : cell_(cell), grid_(parameters.grid), derivative_(std::move(kernel)), weights_(weights)
+        : PreparedReciprocalStrain(
+              cell, parameters, std::move(kernel), weights, std::move(interpolation), e, {})
     {
-        std::vector<Operator>    operators;
-        std::vector<std::size_t> points;
-        const auto               corrections = detail::prepare_mesh_modes(
-            cell_,
-            grid_,
-            parameters.reciprocal_space_cutoff,
-            interpolation,
-            [&](std::size_t point, const auto& k)
-            {
-                points.push_back(point);
-                operators.push_back(
-                    detail::ReciprocalStrainPreparation<Kernel>::prepare(derivative_, k));
-            });
-        std::vector<Real> scales;
-        scales.reserve(points.size());
-        for (const auto point : points) scales.push_back(corrections[point] / cell_.volume());
-        operators_ = Memory::upload(std::move(operators), e);
-        points_    = Memory::upload(std::move(points), e);
-        scales_    = Memory::upload(std::move(scales), e);
     }
 
+    /** @brief Refresh cell-dependent modes/operators, retaining interpolation corrections.
+     * Finish outstanding evaluations first and recreate workspaces afterwards.
+     */
+    void update_cell(PeriodicCell<Real> cell, const Executor& e)
+    {
+        Memory::validate(operators_, e);
+        e.synchronize();
+        auto updated = PreparedReciprocalStrain(
+            cell, parameters_, derivative_.kernel(), weights_, interpolation_, e, window_);
+        *this = std::move(updated);
+    }
+
+   private:
+    PreparedReciprocalStrain(PeriodicCell<Real>           cell,
+                             ParticleMeshParameters<Real> parameters,
+                             Kernel                       kernel,
+                             Weights                      weights,
+                             Interpolation                interpolation,
+                             const Executor&              e,
+                             std::shared_ptr<const detail::MeshWindow<Real, Executor>> window)
+        : cell_(cell),
+          grid_(parameters.grid),
+          derivative_(std::move(kernel)),
+          weights_(weights),
+          parameters_(parameters),
+          interpolation_(std::move(interpolation)),
+          window_(std::move(window))
+    {
+        if (!window_)
+            window_ = std::make_shared<const detail::MeshWindow<Real, Executor>>(
+                grid_, interpolation_, e);
+        std::vector<Tensor<Real, 3>> wavevectors;
+        std::vector<std::size_t>     points;
+        const auto corrections = detail::prepare_mesh_modes(cell_,
+                                                            grid_,
+                                                            parameters.reciprocal_space_cutoff,
+                                                            *window_,
+                                                            e,
+                                                            [&](std::size_t point, const auto& k)
+                                                            {
+                                                                points.push_back(point);
+                                                                wavevectors.push_back(k);
+                                                            });
+        operators_             = detail::allocate_prepared_modes<Operator>(
+            points.size(),
+            e,
+            [&]
+            {
+                return detail::ReciprocalStrainPreparation<Kernel>::prepare(derivative_,
+                                                                            wavevectors.front());
+            });
+        std::vector<Real> scales(points.size());
+        for (std::size_t index = 0; index < points.size(); ++index)
+            scales[index] = corrections[points[index]] / cell_.volume();
+        if constexpr (HostExecutionPolicy<Executor>)
+            detail::prepare_modes(
+                points.size(),
+                e,
+                PrepareOperators{derivative_, wavevectors.data(), operators_.data()});
+        else
+        {
+            auto device_wavevectors = Memory::upload(std::move(wavevectors), e);
+            detail::prepare_modes(
+                points.size(),
+                e,
+                PrepareOperators{derivative_, device_wavevectors.data(), operators_.data()});
+        }
+        points_ = Memory::upload(std::move(points), e);
+        scales_ = Memory::upload(std::move(scales), e);
+    }
+
+   public:
     /**
      * @brief Allocate partial sums for one evaluation of this preparation.
      *

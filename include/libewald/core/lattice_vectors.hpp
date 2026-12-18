@@ -75,10 +75,10 @@ LIBEWALD_HOST_DEVICE inline Real squared_norm(const Tensor<Real, 3>& vector) noe
 
 /// @brief Form a Cartesian vector from integer coefficients and matrix columns.
 template <std::floating_point Real>
-inline Tensor<Real, 3> integer_combination(const Tensor<Real, 3, 3>& basis,
-                                           std::int64_t              index_0,
-                                           std::int64_t              index_1,
-                                           std::int64_t              index_2) noexcept
+LIBEWALD_HOST_DEVICE inline Tensor<Real, 3> integer_combination(const Tensor<Real, 3, 3>& basis,
+                                                                std::int64_t              index_0,
+                                                                std::int64_t              index_1,
+                                                                std::int64_t index_2) noexcept
 {
     Tensor<Real, 3> result;
     for (std::size_t component = 0; component < 3; ++component)

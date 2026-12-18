@@ -6,6 +6,7 @@
 #include <libewald/backends/cufft.hpp>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/ewald/evaluation.hpp>
+#include <libewald/ewald/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
@@ -129,6 +130,56 @@ void check_plans(const CudaExecutor& gpu)
     PreparedPlan mesh_gpu(
         cell, parameters, gpu_kernels, CufftBackend<R>{}, DynamicBSplineInterpolation<R>(4), gpu);
     compare(mesh_cpu, mesh_gpu);
+    lattice(0, 0) = R{8};
+    const PeriodicCell<R> changed_cell(lattice);
+    context.volume = changed_cell.volume();
+    mesh_cpu.update_cell(changed_cell, cpu);
+    mesh_gpu.update_cell(changed_cell, gpu);
+    compare(mesh_cpu, mesh_gpu);
+}
+template <class Kernel>
+void check_strain_preparation(const CudaExecutor& gpu)
+{
+    using Real = detail::kernel_scalar_t<Kernel>;
+    const OpenMPExecutor cpu(2);
+    Tensor<Real, 3, 3>   lattice{};
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{6};
+    const PeriodicCell<Real>           cell(lattice);
+    const ParticleMeshParameters<Real> parameters{{12, 12, 12}, 2, 3};
+    const Kernel                       kernel(Real{0.8});
+    typename Kernel::result_type       weights{};
+    for (std::size_t component = 0; component < weights.size; ++component)
+        weights.data()[component] = Real{1};
+    DynamicBSplineInterpolation<Real>                                         interpolation(4);
+    PreparedReciprocalStrain<Kernel, OpenMPExecutor, decltype(interpolation)> reference(
+        cell, parameters, kernel, weights, interpolation, cpu);
+    PreparedReciprocalStrain<Kernel, CudaExecutor, decltype(interpolation)> prepared(
+        cell, parameters, kernel, weights, interpolation, gpu);
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{8};
+    const PeriodicCell<Real> changed_cell(lattice);
+    prepared.update_cell(changed_cell, gpu);
+    reference = decltype(reference)(changed_cell, parameters, kernel, weights, interpolation, cpu);
+    const auto         count = parameters.grid.point_count() * 3;
+    std::vector<Real>  coefficients(2 * count, Real{0.3});
+    CudaBuffer<Real>   device_coefficients(std::span<const Real>(coefficients), gpu);
+    MeshSpectrum<Real> host_spectrum{
+        {coefficients.data(), count}, changed_cell, parameters.grid, 3};
+    MeshSpectrum<Real> device_spectrum{
+        {device_coefficients.data(), count}, changed_cell, parameters.grid, 3};
+    auto                           host_work   = reference.make_workspace(cpu);
+    auto                           device_work = prepared.make_workspace(gpu);
+    Tensor<Real, 3, 3>             expected{};
+    CudaBuffer<Tensor<Real, 3, 3>> result(1, gpu);
+    reference.evaluate_into(host_spectrum, host_spectrum, &expected, host_work, cpu);
+    prepared.evaluate_into(device_spectrum, device_spectrum, result.data(), device_work, gpu);
+    gpu.synchronize();
+    Tensor<Real, 3, 3> actual{};
+    check(cudaMemcpy(&actual, result.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    for (std::size_t component = 0; component < 9; ++component)
+        if (!std::isfinite(actual.data()[component]) ||
+            std::abs(actual.data()[component] - expected.data()[component]) >
+                3e-5f * (1 + std::abs(expected.data()[component])))
+            throw std::runtime_error("CPU/CUDA reciprocal strain preparation mismatch");
 }
 }  // namespace
 int main()
@@ -142,6 +193,8 @@ int main()
         check_pair<libewald::SymmetricMultipoleKernel<5, 0, float>>(gpu);
         check_pair<libewald::TesseralMultipoleKernel<5, 0, float>>(gpu);
         check_plans(gpu);
+        check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu);
+        check_strain_preparation<CartesianMultipoleKernel<1, 1, float>>(gpu);
         std::puts(
             "Required kernel API: rank-five float pairs and operator-free direct/PME plans passed");
     }

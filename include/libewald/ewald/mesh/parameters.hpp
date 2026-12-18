@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <limits>
@@ -71,33 +72,116 @@ inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
             throw std::invalid_argument("FFT grid is too small for the reciprocal cutoff");
 }
 
-/** Visit active reciprocal modes once during prepared PME construction. */
-template <class Real, class Interpolation, class Visitor>
-std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>& cell,
-                                     GridShape                 grid,
-                                     Real                      cutoff,
-                                     const Interpolation&      interpolation,
-                                     Visitor                   visitor)
+/** @brief Executor task for cell-independent interpolation corrections. */
+template <class Real, class Executor, class Interpolation>
+struct PrepareMeshWindow
+{
+    GridShape                                                           grid;
+    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
+    Real*                                                               corrections;
+
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
+    {
+        const auto frequency = grid_frequency(
+            grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
+        const Real window     = interpolation.fourier_window(frequency, grid);
+        const Real correction = Real{1} / (window * window);
+        corrections[index] =
+            std::isfinite(window) && std::isfinite(correction) && correction > Real{0} ? correction
+                                                                                       : Real{-1};
+    }
+};
+
+/** @brief Immutable window storage, reusable only with the same grid and interpolation. */
+template <class Real, class Executor>
+struct MeshWindow
+{
+    typename ExecutionMemory<Executor>::template Buffer<Real> corrections;
+
+    template <class Interpolation>
+    MeshWindow(GridShape grid, const Interpolation& interpolation, const Executor& executor)
+        : corrections(
+              ExecutionMemory<Executor>::template allocate<Real>(grid.point_count(), executor))
+    {
+        prepare_modes(grid.point_count(),
+                      executor,
+                      PrepareMeshWindow<Real, Executor, Interpolation>{
+                          grid, interpolation, corrections.data()});
+    }
+};
+
+/** @brief Select active modes and recompute wavevectors on the execution device. */
+template <class Real>
+struct SelectMeshModes
+{
+    GridShape          grid;
+    Tensor<Real, 3, 3> reciprocal;
+    Real               cutoff_squared;
+    const Real*        window;
+    Real*              corrections;
+    Tensor<Real, 3>*   wavevectors;
+
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
+    {
+        const auto frequency = grid_frequency(
+            grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
+        if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0) return;
+        const auto wavevector =
+            integer_combination(reciprocal, frequency.x, frequency.y, frequency.z);
+        if (squared_norm(wavevector) > cutoff_squared) return;
+        corrections[index] = window[index];
+        wavevectors[index] = wavevector;
+    }
+};
+
+/** @brief Materialize preparation metadata for deterministic host compaction. */
+template <class Value, class Executor>
+std::vector<Value> mesh_metadata(
+    typename ExecutionMemory<Executor>::template Buffer<Value>&& buffer, const Executor& executor)
+{
+    if constexpr (HostExecutionPolicy<Executor>)
+        return std::move(buffer);
+    else
+    {
+        typename ExecutionMemory<Executor>::template HostBuffer<Value> host(buffer.size());
+        buffer.download_async({host.data(), host.size()}, executor);
+        executor.synchronize();
+        return std::vector<Value>(host.data(), host.data() + host.size());
+    }
+}
+
+/** @brief Prepare modes on the executor, then visit active metadata in grid order on the host. */
+template <class Real, class Executor, class Visitor>
+std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>&         cell,
+                                     GridShape                         grid,
+                                     Real                              cutoff,
+                                     const MeshWindow<Real, Executor>& window,
+                                     const Executor&                   executor,
+                                     Visitor                           visitor)
 {
     validate_grid_covers_cutoff(cell, grid, cutoff);
-    const Real        cutoff_squared = cutoff * cutoff;
-    std::vector<Real> corrections(grid.point_count(), Real{0});
-    for (std::size_t x = 0; x < grid.x; ++x)
-        for (std::size_t y = 0; y < grid.y; ++y)
-            for (std::size_t z = 0; z < grid.z; ++z)
-            {
-                const auto f = grid_frequency(grid, x, y, z);
-                if (f.x == 0 && f.y == 0 && f.z == 0) continue;
-                const auto k = integer_combination(cell.reciprocal_lattice(), f.x, f.y, f.z);
-                if (squared_norm(k) > cutoff_squared) continue;
-                const auto window     = interpolation.fourier_window(f, grid);
-                const Real correction = Real{1} / (window * window);
-                if (!std::isfinite(window) || !std::isfinite(correction) || correction <= Real{0})
-                    throw std::invalid_argument(
-                        "Mesh interpolation window is not invertible at an active mode");
-                corrections[grid_offset(grid, x, y, z)] = correction;
-                visitor(grid_offset(grid, x, y, z), k);
-            }
+    using Memory = ExecutionMemory<Executor>;
+    Memory::validate(window.corrections, executor);
+    auto device_corrections = Memory::template allocate<Real>(grid.point_count(), executor);
+    auto device_wavevectors =
+        Memory::template allocate<Tensor<Real, 3>>(grid.point_count(), executor);
+    prepare_modes(grid.point_count(),
+                  executor,
+                  SelectMeshModes<Real>{grid,
+                                        cell.reciprocal_lattice(),
+                                        cutoff * cutoff,
+                                        window.corrections.data(),
+                                        device_corrections.data(),
+                                        device_wavevectors.data()});
+    auto corrections = mesh_metadata<Real>(std::move(device_corrections), executor);
+    auto wavevectors = mesh_metadata<Tensor<Real, 3>>(std::move(device_wavevectors), executor);
+    for (std::size_t index = 0; index < corrections.size(); ++index)
+    {
+        if (corrections[index] < Real{0})
+            throw std::invalid_argument(
+                "Mesh interpolation window is not invertible at an active mode");
+        if (corrections[index] != Real{0}) visitor(index, wavevectors[index]);
+    }
     return corrections;
 }
 }  // namespace detail

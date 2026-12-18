@@ -123,14 +123,15 @@ class PreparedPlan
     {
         G                                       geometry;
         std::vector<std::unique_ptr<Interface>> kernels;
-        State(PeriodicCell<Real> cell,
-              EwaldCutoffs<Real> cutoffs,
-              GridShape          grid,
-              Interpolation      interpolation,
-              bool               mesh,
-              const auto&        prototypes,
-              const Executor&    e)
-            : geometry(cell, cutoffs, grid, interpolation, mesh, e)
+        State(PeriodicCell<Real>                                        cell,
+              EwaldCutoffs<Real>                                        cutoffs,
+              GridShape                                                 grid,
+              Interpolation                                             interpolation,
+              bool                                                      mesh,
+              const auto&                                               prototypes,
+              const Executor&                                           e,
+              std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {})
+            : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window))
         {
             for (const auto& kernel : prototypes)
                 kernels.push_back(kernel->prepare(geometry, mesh, e));
@@ -296,9 +297,15 @@ class PreparedPlan
         if constexpr (!std::same_as<Backend, NoFft>)
             if (mesh_) mesh_->validate(e);
         e.synchronize();
-        auto state = std::make_shared<State>(
-            cell, cutoffs_, grid_, interpolation_, bool(mesh_), prototypes_, e);
-        state_ = std::move(state);
+        auto state = std::make_shared<State>(cell,
+                                             cutoffs_,
+                                             grid_,
+                                             interpolation_,
+                                             bool(mesh_),
+                                             prototypes_,
+                                             e,
+                                             state_->geometry.window);
+        state_     = std::move(state);
     }
     /** @brief Replace cell-dependent data and refresh one workspace, retaining FFT storage.
      * Other workspaces become stale. Rebuild neighbors before the next evaluation;
@@ -312,8 +319,14 @@ class PreparedPlan
         if constexpr (!std::same_as<Backend, NoFft>)
             if (mesh_) mesh_->validate(e);
         e.synchronize();
-        auto state = std::make_shared<State>(
-            cell, cutoffs_, grid_, interpolation_, bool(mesh_), prototypes_, e);
+        auto state = std::make_shared<State>(cell,
+                                             cutoffs_,
+                                             grid_,
+                                             interpolation_,
+                                             bool(mesh_),
+                                             prototypes_,
+                                             e,
+                                             state_->geometry.window);
         std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
         for (const auto& kernel : state->kernels)
             scratch.push_back(

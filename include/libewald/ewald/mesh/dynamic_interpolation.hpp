@@ -94,7 +94,7 @@ struct DynamicBSplineInterpolation
         }
     }
     /// @brief Assignment window for reciprocal deconvolution at a grid frequency.
-    Real fourier_window(GridFrequency frequency, GridShape grid) const
+    LIBEWALD_HOST_DEVICE Real fourier_window(GridFrequency frequency, GridShape grid) const
     {
         switch (order_)
         {
@@ -115,7 +115,7 @@ struct DynamicBSplineInterpolation
             case 8:
                 return BSplineMeshInterpolation<8, Real>{}.fourier_window(frequency, grid);
         }
-        throw std::invalid_argument("spline_order must be between 1 and 8");
+        return Real{0};
     }
 
    private:

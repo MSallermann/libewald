@@ -82,7 +82,8 @@ LIBEWALD_HOST_DEVICE inline std::size_t grid_offset(const GridShape& shape,
     return (x * shape.y + y) * shape.z + z;
 }
 
-inline std::int64_t signed_grid_frequency(std::size_t index, std::size_t extent) noexcept
+LIBEWALD_HOST_DEVICE inline std::int64_t signed_grid_frequency(std::size_t index,
+                                                               std::size_t extent) noexcept
 {
     const std::size_t positive_limit = (extent - 1) / 2;
     if (index <= positive_limit)
@@ -92,10 +93,10 @@ inline std::int64_t signed_grid_frequency(std::size_t index, std::size_t extent)
     return static_cast<std::int64_t>(index) - static_cast<std::int64_t>(extent);
 }
 
-inline GridFrequency grid_frequency(const GridShape& shape,
-                                    std::size_t      x,
-                                    std::size_t      y,
-                                    std::size_t      z) noexcept
+LIBEWALD_HOST_DEVICE inline GridFrequency grid_frequency(const GridShape& shape,
+                                                         std::size_t      x,
+                                                         std::size_t      y,
+                                                         std::size_t      z) noexcept
 {
     return {
         .x = signed_grid_frequency(x, shape.x),
@@ -250,15 +251,16 @@ class TrilinearMeshInterpolation
      * @param frequency Signed integer mesh frequency.
      * @param shape Mesh dimensions used to normalize the frequency.
      */
-    [[nodiscard]] Real fourier_window(GridFrequency    frequency,
-                                      const GridShape& shape) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real fourier_window(GridFrequency    frequency,
+                                                           const GridShape& shape) const noexcept
     {
         return axis_window(frequency.x, shape.x) * axis_window(frequency.y, shape.y) *
                axis_window(frequency.z, shape.z);
     }
 
    private:
-    [[nodiscard]] static Real axis_window(std::int64_t frequency, std::size_t extent) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real axis_window(std::int64_t frequency,
+                                                               std::size_t  extent) noexcept
     {
         if (frequency == 0)
         {
@@ -421,8 +423,8 @@ class BSplineMeshInterpolation
      * @param frequency Signed integer mesh frequency.
      * @param shape Mesh dimensions used to normalize the frequency.
      */
-    [[nodiscard]] Real fourier_window(GridFrequency    frequency,
-                                      const GridShape& shape) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real fourier_window(GridFrequency    frequency,
+                                                           const GridShape& shape) const noexcept
     {
         return axis_window(frequency.x, shape.x) * axis_window(frequency.y, shape.y) *
                axis_window(frequency.z, shape.z);
@@ -458,7 +460,8 @@ class BSplineMeshInterpolation
         return result;
     }
 
-    [[nodiscard]] static Real axis_window(std::int64_t frequency, std::size_t extent) noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real axis_window(std::int64_t frequency,
+                                                               std::size_t  extent) noexcept
     {
         if (frequency == 0)
         {
