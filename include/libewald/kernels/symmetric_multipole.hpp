@@ -13,6 +13,7 @@
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <libewald/kernels/mesh_decomposition.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <libewald/kernels/multipole_reciprocal.hpp>
 #include <numbers>
@@ -94,6 +95,29 @@ class SymmetricMultipoleKernel
     }
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    /// Exact-type opt-in; derived kernels must explicitly preserve this reciprocal law.
+    using mesh_decomposition_kernel = SymmetricMultipoleKernel;
+
+    /** @brief Packed source contraction, scalar Coulomb core, and physical field map.
+     * Source permutation multiplicities appear once; result components are unweighted.
+     */
+    [[nodiscard]] auto mesh_decomposition() const noexcept
+    {
+        DifferentialMap<Real, source_type::size, 1, MultipoleOrder, source_type::size> source{};
+        constexpr auto                                                                 weights =
+            multipole::detail::packed_source_multiplicities<MultipoleOrder, Real>();
+        const Real result_sign = potential_expansion_sign();
+        for (std::size_t component = 0; component < source_type::size; ++component)
+            source.add(component,
+                       0,
+                       detail::symmetric_counts<MultipoleOrder>(component),
+                       prefactor_ * result_sign * weights[component]);
+        return MeshDecomposition{
+            source,
+            detail::multipole_mesh::CoulombCore<Real>{alpha_},
+            detail::multipole_mesh::symmetric_result_map<DerivativeOrder>(result_sign)};
+    }
 
     /// Exact-type opt-in to scalar-potential reciprocal accumulation.
     using reciprocal_potential_kernel = SymmetricMultipoleKernel;

@@ -73,14 +73,37 @@ void check_pair(const CudaExecutor& executor)
 
 // A nonseparable, operator-free kernel goes through both complete direct and
 // PME plans. Its prepared map has no default constructor and is uploaded by value.
-void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform::complex)
+// The opt-in wrapper retains that two-channel core, without scalar factorization.
+struct DecomposedCoupledYukawa : test_support::CoupledYukawa<float>
 {
-    using R      = float;
-    using Kernel = test_support::CoupledYukawa<R>;
+    using mesh_decomposition_kernel = DecomposedCoupledYukawa;
+
+    auto mesh_decomposition() const
+    {
+        DifferentialMap<float, 2, 2, 0, 2> identity;
+        identity.add(0, 0, {}, 1.f);
+        identity.add(1, 1, {}, 1.f);
+        return MeshDecomposition{
+            identity, static_cast<const test_support::CoupledYukawa<float>&>(*this), identity};
+    }
+};
+
+template <class Kernel = test_support::CoupledYukawa<float>>
+void check_plans(const CudaExecutor& gpu,
+                 FftTransform        transform       = FftTransform::complex,
+                 MeshDifferentiation differentiation = MeshDifferentiation::spectral)
+{
+    using R = float;
     const Kernel    kernel;
     OpenMPExecutor  cpu(2);
     Tensor<R, 3, 3> lattice;
     for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
+    if (differentiation == MeshDifferentiation::mesh_weights)
+    {
+        lattice(0, 1) = .43f;
+        lattice(1, 2) = -.31f;
+        lattice(2, 0) = .17f;
+    }
     const PeriodicCell<R> cell(lattice);
     TensorField<R, 3>     positions(2);
     positions(1, 0) = 1.2f;
@@ -90,7 +113,7 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
     sources(0, 1) = -.2f;
     sources(1, 0) = -.4f;
     sources(1, 1) = .8f;
-    Kernel::zero_mode_context_type context{{}, cell.volume()};
+    typename Kernel::zero_mode_context_type context{{}, cell.volume()};
     context.total(0) = .3f;
     context.total(1) = .6f;
     CudaBuffer<R> dp(6, gpu), ds(4, gpu), dr(4, gpu);
@@ -125,15 +148,19 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
     PreparedPlan direct_cpu(cell, EwaldCutoffs<R>{3, 2}, cpu_kernels, cpu);
     PreparedPlan direct_gpu(cell, EwaldCutoffs<R>{3, 2}, gpu_kernels, gpu);
     compare(direct_cpu, direct_gpu);
-    const ParticleMeshParameters<R> parameters{{12, 12, 12}, 2, 3};
-    PreparedPlan                    mesh_cpu(
-        cell, parameters, cpu_kernels, FftwBackend<R>(2), DynamicBSplineInterpolation<R>(4), cpu);
-    PreparedPlan mesh_gpu(cell,
-                          parameters,
-                          gpu_kernels,
-                          CufftBackend<R>{transform},
-                          DynamicBSplineInterpolation<R>(4),
-                          gpu);
+    const ParticleMeshParameters<R> parameters{{12, 12, 12}, 2, 3, differentiation};
+    PreparedPlan                    mesh_cpu(cell,
+                                             parameters,
+                                             cpu_kernels,
+                                             FftwBackend<R>(2, transform),
+                                             DynamicBSplineInterpolation<R>(4),
+                                             cpu);
+    PreparedPlan                    mesh_gpu(cell,
+                                             parameters,
+                                             gpu_kernels,
+                                             CufftBackend<R>{transform},
+                                             DynamicBSplineInterpolation<R>(4),
+                                             gpu);
     compare(mesh_cpu, mesh_gpu);
     // Exercise shared reciprocal storage and device clear/add tasks independently
     // of the ordinary PME path. Two identical contributions must double the field.
@@ -150,6 +177,13 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
                            EwaldStage::reciprocal_space);
     sum.clear(sum_work, gpu);
     mesh_gpu.accumulate_reciprocal(p, s, gpu_work, sum_work, gpu);
+    const auto spectrum = mesh_gpu.source_spectrum(gpu_work);
+    if (spectrum.components != 2 || spectrum.differentiation != differentiation ||
+        spectrum.coefficients.size() != 2 * spectral_grid(parameters.grid, transform).point_count())
+        throw std::runtime_error("Coupled core did not retain both mesh channels");
+    if (differentiation == MeshDifferentiation::mesh_weights &&
+        spectrum.source_map_signature.empty())
+        throw std::runtime_error("Coupled core spectrum lost its source-map metadata");
     auto copied_work = mesh_gpu.make_workspace(gpu);
     mesh_gpu.accumulate_reciprocal_from_spectrum(
         mesh_gpu.source_spectrum(gpu_work), copied_work, sum_work, gpu);
@@ -168,7 +202,41 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
     mesh_gpu.update_cell(changed_cell, gpu);
     compare(mesh_cpu, mesh_gpu);
 }
-void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform)
+// Component-major fields have two sentinel entries after each component. Check
+// both values and exact padding preservation after overwrite and additive gathers.
+void check_padded_field(const std::vector<float>& actual,
+                        const std::vector<float>& expected,
+                        std::size_t               particles,
+                        std::size_t               components,
+                        float                     scale,
+                        const char*               message)
+{
+    double error = 0, norm = 0;
+    for (std::size_t c = 0; c < components; ++c)
+        for (std::size_t p = 0; p < particles + 2; ++p)
+        {
+            const auto i = c * (particles + 2) + p;
+            if (p >= particles)
+            {
+                if (actual[i] != 7.f || expected[i] != 7.f)
+                    throw std::runtime_error("Differential gather overwrote field padding");
+                continue;
+            }
+            const float reference = scale * expected[i];
+            if (!std::isfinite(actual[i]) || !std::isfinite(reference) ||
+                std::abs(actual[i] - reference) > 3e-5f * (1 + std::abs(reference)))
+                throw std::runtime_error(message);
+            error += std::pow(double(actual[i]) - reference, 2);
+            norm += std::pow(double(reference), 2);
+        }
+    // Keep the comparison sensitive when high derivatives produce small fields.
+    if (error > 1e-8 * norm + 1e-16) throw std::runtime_error(message);
+}
+
+void check_potential_accumulator(
+    const CudaExecutor& gpu,
+    FftTransform        transform,
+    MeshDifferentiation differentiation = MeshDifferentiation::spectral)
 {
     using R      = float;
     using Base   = SymmetricMultipoleKernel<4, 1, R>;
@@ -179,32 +247,43 @@ void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform
     const OpenMPExecutor cpu(2);
     Tensor<R, 3, 3>      lattice{};
     for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
-    const PeriodicCell<R>           cell(lattice);
-    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3};
-    PreparedPlan                    host(cell,
-                                         parameters,
-                                         std::vector<FieldKernel<R>>{kernel},
-                                         FftwBackend<R>(1),
-                                         DynamicBSplineInterpolation<R>(4),
-                                         cpu);
-    PreparedPlan                    device(cell,
-                                           parameters,
-                                           std::vector<FieldKernel<R, CudaExecutor>>{kernel},
-                                           CufftBackend<R>(transform),
-                                           DynamicBSplineInterpolation<R>(4),
-                                           gpu);
-    TensorField<R, 3>               positions(2);
-    positions(1, 0) = 1.2f;
-    positions(1, 1) = .4f;
+    lattice(0, 1) = .43f;
+    lattice(1, 2) = -.31f;
+    lattice(2, 0) = .17f;
+    const PeriodicCell<R>                cell(lattice);
+    const ParticleMeshParameters<R>      parameters{{8, 7, 9}, 2, 3, differentiation};
+    const DynamicBSplineInterpolation<R> interpolation(
+        differentiation == MeshDifferentiation::mesh_weights ? 7 : 4);
+    PreparedPlan      host(cell,
+                           parameters,
+                           std::vector<FieldKernel<R>>{kernel},
+                           FftwBackend<R>(1, transform),
+                           interpolation,
+                           cpu);
+    PreparedPlan      device(cell,
+                             parameters,
+                             std::vector<FieldKernel<R, CudaExecutor>>{kernel},
+                             CufftBackend<R>(transform),
+                             interpolation,
+                             gpu);
+    TensorField<R, 3> positions(2);
+    positions(0, 0) = .37f;
+    positions(0, 1) = .63f;
+    positions(0, 2) = .91f;
+    positions(1, 0) = 6.9f;
+    positions(1, 1) = -.4f;
+    positions(1, 2) = 1.2f;
     TensorField<R, 15> sources(2);
     for (std::size_t i = 0; i < 30; ++i) sources.data()[i] = .01f * (int(i % 7) - 3);
-    TensorField<R, 55>           expected(2);
+    std::vector<R>               expected(4 * 55, 7.f), actual(expected.size(), 7.f);
+    TensorFieldView<R, 55>       expected_view(expected.data(), 2, {1, 4});
     CudaBuffer<R>                dp(std::span<const R>(positions.data(), 6), gpu);
-    CudaBuffer<R>                ds(std::span<const R>(sources.data(), 30), gpu), dr(110, gpu);
+    CudaBuffer<R>                ds(std::span<const R>(sources.data(), 30), gpu);
+    CudaBuffer<R>                dr(std::span<const R>(actual), gpu);
     TensorFieldView<const R, 3>  p(dp.data(), 2);
     TensorFieldView<const R, 15> s(ds.data(), 2);
-    TensorFieldView<R, 55>       r(dr.data(), 2);
-    std::array                   reference{FieldOutput<R>{expected.view()}};
+    TensorFieldView<R, 55>       r(dr.data(), 2, {1, 4});
+    std::array                   reference{FieldOutput<R>{expected_view}};
     std::array                   output{FieldOutput<R>{r}};
     auto                         hw = host.make_workspace(cpu);
     auto                         dw = device.make_workspace(gpu);
@@ -215,6 +294,31 @@ void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform
                        AllPairsNeighborList(2),
                        cpu,
                        EwaldStage::reciprocal_space);
+    const auto compare = [&](R scale, const char* message)
+    {
+        gpu.synchronize();
+        check(cudaMemcpy(
+            actual.data(), dr.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+        check_padded_field(actual, expected, 2, 55, scale, message);
+    };
+    device.evaluate_into(
+        p, s, output, dw, AllPairsNeighborList(2), gpu, EwaldStage::reciprocal_space);
+    compare(1.f, "CPU/CUDA padded 55-component reciprocal mismatch");
+    device.evaluate_into(p,
+                         s,
+                         output,
+                         dw,
+                         AllPairsNeighborList(2),
+                         gpu,
+                         EwaldStage::reciprocal_space,
+                         WriteMode::add);
+    compare(2.f, "CPU/CUDA additive 55-component reciprocal mismatch");
+    const auto        spectrum = device.source_spectrum(dw);
+    const std::size_t channels = differentiation == MeshDifferentiation::mesh_weights ? 1 : 15;
+    if (spectrum.components != channels || spectrum.differentiation != differentiation ||
+        spectrum.coefficients.size() !=
+            channels * spectral_grid(parameters.grid, transform).point_count())
+        throw std::runtime_error("55-component source spectrum layout mismatch");
     auto sum  = device.make_factored_reciprocal_accumulator({}, gpu);
     auto work = sum.make_workspace(gpu);
     sum.clear(work, gpu);
@@ -223,13 +327,136 @@ void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform
     device.accumulate_reciprocal_from_spectrum(
         device.source_spectrum(dw), copied_work, work, gpu, -.2f);
     sum.evaluate_into(p, output, work, gpu);
-    gpu.synchronize();
-    std::array<R, 110> actual;
-    check(cudaMemcpy(actual.data(), dr.data(), sizeof(actual), cudaMemcpyDeviceToHost));
-    for (std::size_t i = 0; i < actual.size(); ++i)
-        if (!std::isfinite(actual[i]) || std::abs(actual[i] - .5f * expected.data()[i]) >
-                                             3e-5f * (1 + std::abs(expected.data()[i])))
-            throw std::runtime_error("CPU/CUDA scalar-potential accumulator mismatch");
+    compare(.5f, "CPU/CUDA scalar-potential accumulator mismatch");
+    sum.clear(work, gpu);
+    device.accumulate_reciprocal_from_spectrum(
+        device.source_spectrum(dw), copied_work, work, gpu, .5f);
+    sum.evaluate_into(p, output, work, gpu, WriteMode::add);
+    compare(1.f, "CPU/CUDA additive scalar-potential accumulator mismatch");
+}
+
+// Different source ranks share a single potential channel and result map in
+// weights mode. Compare their accumulated field with separate FFTW evaluations.
+void check_weight_source_accumulation(const CudaExecutor& gpu, FftTransform transform)
+{
+    using R = float;
+    // Zero-extra-derivative bundles explicitly share a physical output layout
+    // across source ranks, while retaining only the three field components.
+    using Dipole     = SpatialDerivativeBundle<SymmetricMultipoleKernel<1, 1, R>, 0>;
+    using Quadrupole = SpatialDerivativeBundle<SymmetricMultipoleKernel<2, 1, R>, 0>;
+    static_assert(Dipole::result_type::size == 3 && Quadrupole::result_type::size == 3);
+    const Dipole         dipole(SymmetricMultipoleKernel<1, 1, R>(.7f));
+    const Quadrupole     quadrupole(SymmetricMultipoleKernel<2, 1, R>(.7f));
+    const OpenMPExecutor cpu(2);
+    Tensor<R, 3, 3>      lattice{};
+    for (std::size_t a = 0; a < 3; ++a) lattice(a, a) = 6;
+    lattice(0, 1) = .43f;
+    lattice(1, 2) = -.31f;
+    lattice(2, 0) = .17f;
+    const PeriodicCell<R>           cell(lattice);
+    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3, MeshDifferentiation::mesh_weights};
+    const DynamicBSplineInterpolation<R> interpolation(7);
+    PreparedPlan                         host_dipole(cell,
+                                                     parameters,
+                                                     std::vector<FieldKernel<R>>{dipole},
+                                                     FftwBackend<R>(1, transform),
+                                                     interpolation,
+                                                     cpu);
+    PreparedPlan                         host_quadrupole(cell,
+                                                         parameters,
+                                                         std::vector<FieldKernel<R>>{quadrupole},
+                                                         FftwBackend<R>(1, transform),
+                                                         interpolation,
+                                                         cpu);
+    PreparedPlan          device_dipole(cell,
+                                        parameters,
+                                        std::vector<FieldKernel<R, CudaExecutor>>{dipole},
+                                        CufftBackend<R>(transform),
+                                        interpolation,
+                                        gpu);
+    PreparedPlan          device_quadrupole(cell,
+                                            parameters,
+                                            std::vector<FieldKernel<R, CudaExecutor>>{quadrupole},
+                                            CufftBackend<R>(transform),
+                                            interpolation,
+                                            gpu);
+    constexpr std::size_t n = 3;
+    TensorField<R, 3>     positions(n), dipoles(n), dipole_field(n), quadrupole_field(n);
+    TensorField<R, 6>     quadrupoles(n);
+    for (std::size_t p = 0; p < n; ++p)
+    {
+        positions(p, 0) = -.37f + 3.2f * R(p);
+        positions(p, 1) = .63f + .41f * R(p);
+        positions(p, 2) = 6.91f - 2.3f * R(p);
+        for (std::size_t c = 0; c < 3; ++c) dipoles(p, c) = .07f * R(int((p * 5 + c * 3) % 11) - 5);
+        for (std::size_t c = 0; c < 6; ++c)
+            quadrupoles(p, c) = .03f * R(int((p * 3 + c * 7) % 13) - 6);
+    }
+    auto hdw = host_dipole.make_workspace(cpu), hqw = host_quadrupole.make_workspace(cpu);
+    auto ddw = device_dipole.make_workspace(gpu), dqw = device_quadrupole.make_workspace(gpu);
+    host_dipole.evaluate_into(positions.view(),
+                              dipoles.view(),
+                              std::array{FieldOutput<R>{dipole_field.view()}},
+                              hdw,
+                              AllPairsNeighborList(n),
+                              cpu,
+                              EwaldStage::reciprocal_space);
+    host_quadrupole.evaluate_into(positions.view(),
+                                  quadrupoles.view(),
+                                  std::array{FieldOutput<R>{quadrupole_field.view()}},
+                                  hqw,
+                                  AllPairsNeighborList(n),
+                                  cpu,
+                                  EwaldStage::reciprocal_space);
+    std::vector<R> expected((n + 2) * 3, 7.f), actual(expected.size(), 7.f);
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::size_t p = 0; p < n; ++p)
+            expected[c * (n + 2) + p] = .7f * dipole_field(p, c) - .2f * quadrupole_field(p, c);
+    CudaBuffer<R>               dp(std::span<const R>(positions.data(), 3 * n), gpu);
+    CudaBuffer<R>               ds(std::span<const R>(dipoles.data(), 3 * n), gpu);
+    CudaBuffer<R>               qs(std::span<const R>(quadrupoles.data(), 6 * n), gpu);
+    CudaBuffer<R>               dr(std::span<const R>(actual), gpu);
+    TensorFieldView<const R, 3> p(dp.data(), n), d(ds.data(), n);
+    TensorFieldView<const R, 6> q(qs.data(), n);
+    TensorFieldView<R, 3>       r(dr.data(), n, {1, n + 2});
+    std::array                  output{FieldOutput<R>{r}};
+    auto sum         = device_dipole.make_factored_reciprocal_accumulator({device_quadrupole}, gpu);
+    auto work        = sum.make_workspace(gpu);
+    auto dipole_copy = device_dipole.make_workspace(gpu),
+         quadrupole_copy = device_quadrupole.make_workspace(gpu);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        sum.clear(work, gpu);
+        if (pass == 0)
+        {
+            device_dipole.accumulate_reciprocal(p, d, ddw, work, gpu, .7f);
+            device_quadrupole.accumulate_reciprocal(p, q, dqw, work, gpu, -.2f);
+        }
+        else
+        {
+            device_dipole.accumulate_reciprocal_from_spectrum(
+                device_dipole.source_spectrum(ddw), dipole_copy, work, gpu, .7f);
+            device_quadrupole.accumulate_reciprocal_from_spectrum(
+                device_quadrupole.source_spectrum(dqw), quadrupole_copy, work, gpu, -.2f);
+        }
+        for (const auto& spectrum :
+             {device_dipole.source_spectrum(ddw), device_quadrupole.source_spectrum(dqw)})
+            if (spectrum.components != 1 ||
+                spectrum.differentiation != MeshDifferentiation::mesh_weights ||
+                spectrum.coefficients.size() !=
+                    spectral_grid(parameters.grid, transform).point_count())
+                throw std::runtime_error("Multipole weight spectrum is not scalar");
+        sum.evaluate_into(p, output, work, gpu, pass == 0 ? WriteMode::overwrite : WriteMode::add);
+        gpu.synchronize();
+        check(cudaMemcpy(
+            actual.data(), dr.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+        check_padded_field(actual,
+                           expected,
+                           n,
+                           3,
+                           R(pass + 1),
+                           "CPU/CUDA dipole-quadrupole weight accumulation mismatch");
+    }
 }
 
 template <class Real>
@@ -592,6 +819,12 @@ int main()
         check_plans(gpu, libewald::FftTransform::real);
         check_potential_accumulator(gpu, FftTransform::complex);
         check_potential_accumulator(gpu, FftTransform::real);
+        for (const auto transform : {FftTransform::complex, FftTransform::real})
+        {
+            check_potential_accumulator(gpu, transform, MeshDifferentiation::mesh_weights);
+            check_weight_source_accumulation(gpu, transform);
+            check_plans<DecomposedCoupledYukawa>(gpu, transform, MeshDifferentiation::mesh_weights);
+        }
         check_factored_strain(gpu, FftTransform::complex);
         check_factored_strain(gpu, FftTransform::real);
         check_real_fft<float>(gpu);
@@ -601,7 +834,8 @@ int main()
         check_strain_preparation<SymmetricMultipoleKernel<1, 1, float>>(gpu, FftTransform::real);
         check_strain_preparation<CartesianMultipoleKernel<1, 1, float>>(gpu, FftTransform::real);
         std::puts(
-            "Required kernel API: rank-five float pairs and operator-free direct/PME plans passed");
+            "Required kernel API: rank-five pairs, direct/PME plans, and spectral/weight "
+            "accumulation with padded additive outputs passed");
     }
     catch (const std::exception& e)
     {

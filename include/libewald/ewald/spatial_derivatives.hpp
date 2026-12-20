@@ -37,6 +37,7 @@
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
+#include <libewald/ewald/mesh/differential.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -353,6 +354,14 @@ inline constexpr std::size_t symmetric_rank = []
         return std::numeric_limits<std::size_t>::max();
 }();
 
+/// A base decomposition is usable only when its exact kernel type opts in.
+template <class Kernel>
+concept MeshDecompositionProvider = requires(const Kernel& kernel) {
+    typename Kernel::mesh_decomposition_kernel;
+    requires std::same_as<Kernel, typename Kernel::mesh_decomposition_kernel>;
+    kernel.mesh_decomposition();
+};
+
 /** @brief Find the start of one order in a fully symmetric bundle result.
  * @tparam BaseRank Rank of the base field tensor.
  * @tparam Order Number of additional derivatives in the requested block.
@@ -385,6 +394,43 @@ using bundle_result_t = std::conditional_t<
                                  ? 0
                                  : symmetric_rank<Kernel>),
                             MaxOrder + 1>()>>;
+
+/** @brief Visit each bundle output, its base component, and extra derivative counts.
+ * Symmetric fields split a canonical tuple into its base and appended indices;
+ * ordinary tensors retain all base axes and append the derivative-slot axis.
+ * This mapping is shared by Fourier expansion and mesh differential composition.
+ */
+template <class Kernel, std::size_t MaxOrder>
+constexpr void expansion_components(const auto& visit) noexcept
+{
+    constexpr auto base_rank = symmetric_rank<Kernel>;
+    if constexpr (base_rank != std::numeric_limits<std::size_t>::max())
+    {
+        std::size_t output = 0;
+        for (std::size_t order = 0; order <= MaxOrder; ++order)
+            for (std::size_t local = 0;
+                 local < (base_rank + order + 1) * (base_rank + order + 2) / 2;
+                 ++local)
+            {
+                const auto  index     = component_index(base_rank + order, local);
+                std::size_t remaining = base_rank;
+                const auto  x         = index.x < remaining ? index.x : remaining;
+                remaining -= x;
+                const auto y = index.y < remaining ? index.y : remaining;
+                remaining -= y;
+                const auto z = remaining;
+                visit(output++,
+                      SymmetricCartesianLayout<base_rank>::component_for(x, y, z),
+                      MultiIndex{index.x - x, index.y - y, index.z - z});
+            }
+    }
+    else
+        for (std::size_t component = 0; component < Kernel::result_type::size; ++component)
+            for (std::size_t channel = 0; channel < total_channel_count<MaxOrder>; ++channel)
+                visit(component * total_channel_count<MaxOrder> + channel,
+                      component,
+                      channel_index<MaxOrder>(channel));
+}
 
 /** @brief Check whether one derivative order fits the bundle's conventions.
  * @tparam Kernel Base kernel whose source, coordinates, and context are retained.
@@ -698,6 +744,8 @@ class SpatialDerivativeBundle
     using base_result_type = typename Kernel::result_type;
     /// Exact-type opt-in; the base kernel must also support scalar potentials.
     using reciprocal_potential_kernel = SpatialDerivativeBundle;
+    /// Exact-type opt-in; packed symmetric bases must provide explicit metadata.
+    using mesh_decomposition_kernel = SpatialDerivativeBundle;
     /// Number of derivative slots (F, x, y, z, ...), not total stored values.
     /// Use result_type::size for storage size, especially for symmetric results.
     static constexpr std::size_t channel_count =
@@ -804,47 +852,21 @@ class SpatialDerivativeBundle
         const std::array<scalar_type, channel_count>& factors) noexcept
     {
         result_type result;
-        if constexpr (spatial_derivative_detail::symmetric_rank<Kernel> !=
-                      std::numeric_limits<std::size_t>::max())
+        // Select the same canonical base component used by differential composition.
+        constexpr auto mapping = []
         {
-            // Split a canonical full index into a base field and appended derivatives.
-            // No division by k is needed, including on reciprocal coordinate planes.
-            constexpr auto mapping = []
-            {
-                std::array<std::array<std::size_t, 2>, result_type::size> mapping{};
-                constexpr auto base_rank = spatial_derivative_detail::symmetric_rank<Kernel>;
-                std::size_t    output    = 0;
-                for (std::size_t order = 0; order <= MaxDerivativeOrder; ++order)
-                    for (std::size_t local = 0;
-                         local < (base_rank + order + 1) * (base_rank + order + 2) / 2;
-                         ++local)
-                    {
-                        auto index =
-                            spatial_derivative_detail::component_index(base_rank + order, local);
-                        std::size_t remaining = base_rank;
-                        const auto  x         = index.x < remaining ? index.x : remaining;
-                        remaining -= x;
-                        const auto y = index.y < remaining ? index.y : remaining;
-                        remaining -= y;
-                        const auto z = remaining;
-                        const auto base_component =
-                            SymmetricCartesianLayout<base_rank>::component_for(x, y, z);
-                        const auto channel =
-                            SpatialDerivativeLayout<MaxDerivativeOrder>::channel_for(
-                                {index.x - x, index.y - y, index.z - z});
-                        mapping[output++] = {base_component, channel};
-                    }
-                return mapping;
-            }();
-            for (std::size_t output = 0; output < result_type::size; ++output)
-                result.data()[output] =
-                    value.data()[mapping[output][0]] * factors[mapping[output][1]];
-        }
-        else
-            for (std::size_t component = 0; component < base_result_type::size; ++component)
-                for (std::size_t channel = 0; channel < channel_count; ++channel)
-                    result.data()[component * channel_count + channel] =
-                        value.data()[component] * factors[channel];
+            std::array<std::array<std::size_t, 2>, result_type::size> entries{};
+            spatial_derivative_detail::expansion_components<Kernel, MaxDerivativeOrder>(
+                [&](std::size_t output, std::size_t component, auto index)
+                {
+                    entries[output] = {component,
+                                       SpatialDerivativeLayout<MaxDerivativeOrder>::channel_for(
+                                           {index.x, index.y, index.z})};
+                });
+            return entries;
+        }();
+        for (std::size_t output = 0; output < result_type::size; ++output)
+            result.data()[output] = value.data()[mapping[output][0]] * factors[mapping[output][1]];
         return result;
     }
 
@@ -1014,11 +1036,77 @@ class SpatialDerivativeBundle
         }
     };
 
+    /** @brief Append requested derivatives to the base result differential map.
+     * Source and core are preserved, including tensor-valued core fields. Each
+     * result term retains its input component and coefficient while derivative
+     * orders are added and outputs are placed in the complete bundle layout.
+     * Without explicit metadata an ordinary tensor base remains the core, with
+     * identity source/result maps; only the additional bundle axes are differentiated.
+     * Packed symmetric bases require explicit metadata. An inherited marker alone
+     * does not authorize replacing a derived kernel's reciprocal law.
+     */
+    [[nodiscard]] auto mesh_decomposition() const
+        requires(spatial_derivative_detail::MeshDecompositionProvider<Kernel> ||
+                 spatial_derivative_detail::symmetric_rank<Kernel> ==
+                     std::numeric_limits<std::size_t>::max())
+    {
+        auto base = [&]
+        {
+            if constexpr (spatial_derivative_detail::MeshDecompositionProvider<Kernel>)
+                return kernel_.mesh_decomposition();
+            else
+            {
+                DifferentialMap<scalar_type,
+                                source_type::size,
+                                source_type::size,
+                                0,
+                                source_type::size>
+                    source{};
+                DifferentialMap<scalar_type,
+                                base_result_type::size,
+                                base_result_type::size,
+                                0,
+                                base_result_type::size>
+                    result{};
+                for (std::size_t c = 0; c < source_type::size; ++c)
+                    source.add(c, c, {0, 0, 0}, scalar_type{1});
+                for (std::size_t c = 0; c < base_result_type::size; ++c)
+                    result.add(c, c, {0, 0, 0}, scalar_type{1});
+                return MeshDecomposition{source, kernel_, result};
+            }
+        }();
+        using BaseMap = decltype(base.result);
+        static_assert(BaseMap::output_components == base_result_type::size);
+        DifferentialMap<scalar_type,
+                        BaseMap::input_components,
+                        result_type::size,
+                        BaseMap::max_order + MaxDerivativeOrder,
+                        BaseMap::max_terms * channel_count>
+            result{};
+        spatial_derivative_detail::expansion_components<Kernel, MaxDerivativeOrder>(
+            [&](std::size_t output, std::size_t component, auto extra)
+            {
+                for (std::size_t i = 0; i < base.result.term_count; ++i)
+                {
+                    const auto& term = base.result.terms[i];
+                    if (term.output == component)
+                        result.add(term.input,
+                                   output,
+                                   {term.orders[0] + extra.x,
+                                    term.orders[1] + extra.y,
+                                    term.orders[2] + extra.z},
+                                   term.coefficient);
+                }
+            });
+        return MeshDecomposition{std::move(base.source), std::move(base.core), std::move(result)};
+    }
+
     /// Preserve the source kernel's scalar potential and output convention.
     [[nodiscard]] auto reciprocal_potential() const
         requires requires {
             typename Kernel::reciprocal_potential_kernel;
-        } && std::same_as<Kernel, typename Kernel::reciprocal_potential_kernel>
+            requires std::same_as<Kernel, typename Kernel::reciprocal_potential_kernel>;
+        }
     {
         return kernel_.reciprocal_potential();
     }

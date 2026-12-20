@@ -25,6 +25,11 @@ namespace libewald
  * its virial sign/transpose convention. Moments are fixed Cartesian tensors;
  * fractional particle coordinates, interpolation and the active-mode set are fixed.
  *
+ * With mesh-weight differentiation, source spectra already contain scalar rho_r.
+ * evaluate_core_into() sums w_r rho_r and differentiates only G(k)/V. The caller
+ * must also contract the assignment-map strain with reciprocal particle fields;
+ * evaluate_into() rejects this mode rather than returning an incomplete response.
+ *
  * Spectra must share the prepared cell, grid, transform and assignment policy.
  * Native real storage includes conjugate multiplicities. Evaluation reads each
  * rank only once per active mode, performs no FFT, allocation or synchronization,
@@ -77,11 +82,20 @@ class PreparedMultipoleReciprocalStrain
         std::size_t                  count, grid_points;
         spectra_type                 spectra;
         weights_type                 weights;
+        MeshDifferentiation          differentiation;
         result_type*                 partial;
 
         template <std::size_t Index>
         LIBEWALD_HOST_DEVICE void project(std::size_t mode, Real* ar, Real* ai) const
         {
+            if (differentiation == MeshDifferentiation::mesh_weights)
+            {
+                // Assignment already contains source phases and permutations.
+                // Its cell derivative belongs to the separate particle contraction.
+                ar[0] += weights[Index] * spectra[Index].coefficients.real(points[mode]);
+                ai[0] += weights[Index] * spectra[Index].coefficients.imaginary(points[mode]);
+                return;
+            }
             constexpr auto rank  = ranks[Index];
             constexpr auto size  = (rank + 1) * (rank + 2) / 2;
             constexpr auto first = offset<Index>();
@@ -211,14 +225,47 @@ class PreparedMultipoleReciprocalStrain
                        Workspace&          work,
                        const Executor&     e) const
     {
+        if (parameters_.differentiation != MeshDifferentiation::spectral)
+            throw std::invalid_argument(
+                "Mesh-weight strain requires evaluate_core_into and assignment-map strain");
+        evaluate_impl(spectra, weights, output, work, e);
+    }
+
+    /** @brief Overwrite output with the scalar-core response for mesh-weight spectra.
+     * Returns sum_k c(k)/V |sum_r w_r rho_r(k)|^2 [-delta_ab G - k_a dG/dk_b],
+     * including real-FFT conjugate multiplicities. No source phase or packed
+     * multiplicity is applied again. The energy factor 1/2, virial convention,
+     * and assignment-map response belong to the caller.
+     */
+    void evaluate_core_into(const spectra_type& spectra,
+                            const weights_type& weights,
+                            result_type*        output,
+                            Workspace&          work,
+                            const Executor&     e) const
+    {
+        if (parameters_.differentiation != MeshDifferentiation::mesh_weights)
+            throw std::invalid_argument("Scalar-core strain requires mesh-weight spectra");
+        evaluate_impl(spectra, weights, output, work, e);
+    }
+
+   private:
+    void evaluate_impl(const spectra_type& spectra,
+                       const weights_type& weights,
+                       result_type*        output,
+                       Workspace&          work,
+                       const Executor&     e) const
+    {
         const auto grid   = parameters_.grid;
         const auto points = spectral_grid(grid, window_->transform).point_count();
         for (std::size_t i = 0; i < rank_count; ++i)
         {
             const auto& s    = spectra[i];
-            const auto  size = (ranks[i] + 1) * (ranks[i] + 2) / 2;
+            const auto  size = parameters_.differentiation == MeshDifferentiation::mesh_weights
+                                   ? 1
+                                   : (ranks[i] + 1) * (ranks[i] + 2) / 2;
             if (s.grid.x != grid.x || s.grid.y != grid.y || s.grid.z != grid.z ||
                 s.transform != window_->transform || s.components != size ||
+                s.differentiation != parameters_.differentiation ||
                 s.coefficients.size() != size * points ||
                 !std::equal(
                     cell_.lattice().data(), cell_.lattice().data() + 9, s.cell.lattice().data()))
@@ -239,12 +286,12 @@ class PreparedMultipoleReciprocalStrain
                                points,
                                spectra,
                                weights,
+                               parameters_.differentiation,
                                work.partial.data()});
         e.reduce_sum(
             1, work.partial.size(), detail::SumStrainBlocks<Real>{work.partial.data(), output});
     }
 
-   private:
     template <std::size_t Index>
     static void prepare_rank(std::vector<Real>& factors, const std::vector<Mode>& modes)
     {
@@ -305,9 +352,13 @@ class PreparedMultipoleReciprocalStrain
                 !(parameters.grid.z % 2 == 0 && z == parameters.grid.z / 2))
                 m.scale *= Real{2};
         }
-        std::vector<Real> factors(4 * components * modes.size());
-        [&]<std::size_t... I>(std::index_sequence<I...>)
-        { (prepare_rank<I>(factors, modes), ...); }(std::make_index_sequence<rank_count>{});
+        std::vector<Real> factors;
+        if (parameters_.differentiation == MeshDifferentiation::spectral)
+        {
+            factors.resize(4 * components * modes.size());
+            [&]<std::size_t... I>(std::index_sequence<I...>)
+            { (prepare_rank<I>(factors, modes), ...); }(std::make_index_sequence<rank_count>{});
+        }
         modes_   = Memory::upload(modes, e);
         points_  = Memory::upload(points, e);
         factors_ = Memory::upload(factors, e);

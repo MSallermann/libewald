@@ -132,6 +132,7 @@ class PreparedPlan
     {
         G                                       geometry;
         std::vector<std::unique_ptr<Interface>> kernels;
+        std::vector<Real>                       source_map_signature;
         State(PeriodicCell<Real>                                        cell,
               EwaldCutoffs<Real>                                        cutoffs,
               GridShape                                                 grid,
@@ -140,14 +141,25 @@ class PreparedPlan
               const auto&                                               prototypes,
               const Executor&                                           e,
               std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {},
-              FftTransform transform = FftTransform::complex,
-              bool         factored  = false,
-              bool         expansion = false)
-            : geometry(cell, cutoffs, grid, interpolation, mesh, e, std::move(window), transform)
+              FftTransform        transform       = FftTransform::complex,
+              bool                factored        = false,
+              bool                expansion       = false,
+              MeshDifferentiation differentiation = MeshDifferentiation::spectral)
+            : geometry(cell,
+                       cutoffs,
+                       grid,
+                       interpolation,
+                       mesh,
+                       e,
+                       std::move(window),
+                       transform,
+                       differentiation)
         {
             for (const auto& kernel : prototypes)
                 kernels.push_back(factored ? kernel->prepare_factored(geometry, expansion, e)
                                            : kernel->prepare(geometry, mesh, e));
+            if (differentiation == MeshDifferentiation::mesh_weights)
+                source_map_signature = prototypes.front()->mesh_map_signature(true);
             geometry.release_host();
         }
         void validate(const Executor& e) const
@@ -159,6 +171,7 @@ class PreparedPlan
     EwaldCutoffs<Real>                            cutoffs_;
     GridShape                                     grid_{};
     Interpolation                                 interpolation_;
+    MeshDifferentiation                           differentiation_ = MeshDifferentiation::spectral;
     std::vector<std::size_t>                      offsets_;
     std::shared_ptr<State>                        state_;
     std::shared_ptr<Mesh>                         mesh_;
@@ -173,8 +186,13 @@ class PreparedPlan
             if (!kernel.implementation_) throw std::invalid_argument("Empty kernel");
             if (!std::ranges::equal(kernel.source_shape(), kernels.front().source_shape()))
                 throw std::invalid_argument("Kernels must accept the same source tensor type");
+            if (differentiation_ == MeshDifferentiation::mesh_weights &&
+                kernel.implementation_->mesh_map_signature(true) !=
+                    kernels.front().implementation_->mesh_map_signature(true))
+                throw std::invalid_argument(
+                    "Shared source FFT requires identical source differential maps");
             offsets_.push_back(components);
-            const auto count = kernel.implementation_->result_components();
+            const auto count = kernel.implementation_->mesh_result_components(differentiation_);
             if (count > SIZE_MAX - components)
                 throw std::length_error("Combined output size overflows size_t");
             components += count;
@@ -386,13 +404,16 @@ class PreparedPlan
             if (!other.mesh_ || grid_.x != other.grid_.x || grid_.y != other.grid_.y ||
                 grid_.z != other.grid_.z || mesh_->transform() != other.mesh_->transform() ||
                 !interpolation_matches || !std::equal(a.data(), a.data() + 9, b.data()) ||
-                field_count() != other.field_count())
+                field_count() != other.field_count() || differentiation_ != other.differentiation_)
                 throw std::invalid_argument("Incompatible reciprocal accumulation geometry");
             for (std::size_t i = 0; i < field_count(); ++i)
                 if (state_->kernels[i]->reciprocal_output_layout() !=
                         other.state_->kernels[i]->reciprocal_output_layout() ||
                     !std::ranges::equal(state_->kernels[i]->result_shape(),
-                                        other.state_->kernels[i]->result_shape()))
+                                        other.state_->kernels[i]->result_shape()) ||
+                    (differentiation_ == MeshDifferentiation::mesh_weights &&
+                     state_->kernels[i]->mesh_map_signature(false) !=
+                         other.state_->kernels[i]->mesh_map_signature(false)))
                     throw std::invalid_argument("Incompatible reciprocal output layout");
             binding->states.push_back(other.state_);
         }
@@ -410,6 +431,8 @@ class PreparedPlan
         requires(!std::same_as<Backend, NoFft>)
     {
         auto ordinary = make_reciprocal_accumulator(others);
+        // Intermediate channels are already compact in weight-differentiated PME.
+        if (differentiation_ == MeshDifferentiation::mesh_weights) return ordinary;
         auto binding =
             std::make_shared<typename ReciprocalAccumulator::Binding>(*ordinary.binding_);
         const auto append = [&](const PreparedPlan& p)
@@ -484,6 +507,8 @@ class PreparedPlan
         if (spectrum.grid.x != grid_.x || spectrum.grid.y != grid_.y ||
             spectrum.grid.z != grid_.z || spectrum.transform != mesh_->transform() ||
             spectrum.components != mesh_->forward.batch_size() ||
+            spectrum.differentiation != differentiation_ ||
+            !std::ranges::equal(spectrum.source_map_signature, state_->source_map_signature) ||
             spectrum.coefficients.size() !=
                 spectrum.components * state_->geometry.spectral_points())
             throw std::invalid_argument("Reciprocal source spectrum layout mismatch");
@@ -552,8 +577,12 @@ class PreparedPlan
         requires(!std::same_as<Backend, NoFft>)
         : cutoffs_{parameters.real_space_cutoff, parameters.reciprocal_space_cutoff},
           grid_(parameters.grid),
-          interpolation_(std::move(interpolation))
+          interpolation_(std::move(interpolation)),
+          differentiation_(parameters.differentiation)
     {
+        if (differentiation_ != MeshDifferentiation::spectral &&
+            differentiation_ != MeshDifferentiation::mesh_weights)
+            throw std::invalid_argument("Invalid mesh differentiation method");
         const auto  results = prepare_kernels(kernels);
         std::size_t sources = 1;
         for (auto n : kernels.front().source_shape())
@@ -562,16 +591,20 @@ class PreparedPlan
                 throw std::length_error("Source tensor size overflows");
             sources *= n;
         }
-        mesh_  = std::make_shared<Mesh>(grid_, sources, results, std::move(backend), e);
-        state_ = std::make_shared<State>(cell,
-                                         cutoffs_,
-                                         grid_,
-                                         interpolation_,
-                                         true,
-                                         prototypes_,
-                                         e,
-                                         nullptr,
-                                         mesh_->transform());
+        sources = prototypes_.front()->mesh_source_components(differentiation_);
+        mesh_   = std::make_shared<Mesh>(grid_, sources, results, std::move(backend), e);
+        state_  = std::make_shared<State>(cell,
+                                          cutoffs_,
+                                          grid_,
+                                          interpolation_,
+                                          true,
+                                          prototypes_,
+                                          e,
+                                          nullptr,
+                                          mesh_->transform(),
+                                          false,
+                                          false,
+                                          differentiation_);
     }
     /// @brief Allocate independent scratch outside the evaluation loop.
     Workspace make_workspace(const Executor& e) const { return Workspace(*this, e); }
@@ -587,7 +620,13 @@ class PreparedPlan
         if (!mesh_ || work.state != state_ || work.mesh != mesh_ || !work.spectrum_ready)
             throw std::invalid_argument("No current source spectrum in this workspace");
         const auto& buffer = std::as_const(work.fft->source_grid());
-        return {buffer.view(), cell(), grid_, mesh_->forward.batch_size(), mesh_->transform()};
+        return {buffer.view(),
+                cell(),
+                grid_,
+                mesh_->forward.batch_size(),
+                mesh_->transform(),
+                differentiation_,
+                state_->source_map_signature};
     }
 
     /** @brief Assign and forward-transform sources without evaluating fields.
@@ -642,7 +681,10 @@ class PreparedPlan
                                              prototypes_,
                                              e,
                                              state_->geometry.window,
-                                             state_->geometry.transform);
+                                             state_->geometry.transform,
+                                             false,
+                                             false,
+                                             differentiation_);
         state_     = std::move(state);
     }
     /** @brief Replace cell-dependent data and refresh one workspace, retaining FFT storage.
@@ -665,7 +707,10 @@ class PreparedPlan
                                              prototypes_,
                                              e,
                                              state_->geometry.window,
-                                             state_->geometry.transform);
+                                             state_->geometry.transform,
+                                             false,
+                                             false,
+                                             differentiation_);
         std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
         for (const auto& kernel : state->kernels)
             scratch.push_back(

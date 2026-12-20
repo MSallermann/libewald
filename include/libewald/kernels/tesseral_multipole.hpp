@@ -14,6 +14,7 @@
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/ewald/reciprocal_strain_traits.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <libewald/kernels/mesh_decomposition.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 #include <libewald/kernels/multipole_reciprocal.hpp>
 #include <numbers>
@@ -97,6 +98,40 @@ class TesseralMultipoleKernel
     }
 
     [[nodiscard]] Real alpha() const noexcept { return alpha_; }
+
+    /// Exact-type opt-in; derived kernels must explicitly preserve this reciprocal law.
+    using mesh_decomposition_kernel = TesseralMultipoleKernel;
+
+    /** @brief Tesseral source polynomial, scalar Coulomb core, and packed field map.
+     * The source basis includes Cartesian permutation weights and the source sign;
+     * the independent electric-field sign is carried by the result map.
+     */
+    [[nodiscard]] auto mesh_decomposition() const noexcept
+    {
+        constexpr auto count = SymmetricCartesianLayout<MultipoleOrder>::component_count;
+        DifferentialMap<Real, source_type::size, 1, MultipoleOrder, count * source_type::size>
+                       source{};
+        constexpr auto weights =
+            multipole::detail::packed_source_multiplicities<MultipoleOrder, Real>();
+        constexpr auto basis =
+            multipole::detail::tesseral_basis_coefficients<MultipoleOrder, Real>();
+        const Real result_sign =
+            options_.result_convention == MultipoleResultConvention::electric_field ? Real{-1}
+                                                                                    : Real{1};
+        for (std::size_t component = 0; component < count; ++component)
+            for (std::size_t input = 0; input < source_type::size; ++input)
+            {
+                const Real coefficient = prefactor_ * result_sign * weights[component] *
+                                         basis[component * source_type::size + input];
+                if (coefficient != Real{0})
+                    source.add(
+                        input, 0, detail::symmetric_counts<MultipoleOrder>(component), coefficient);
+            }
+        return MeshDecomposition{
+            source,
+            detail::multipole_mesh::CoulombCore<Real>{alpha_},
+            detail::multipole_mesh::symmetric_result_map<DerivativeOrder>(result_sign)};
+    }
 
     /// Runtime conventions inherited by every additional derivative.
     [[nodiscard]] LIBEWALD_HOST_DEVICE MultipoleOptions options() const noexcept

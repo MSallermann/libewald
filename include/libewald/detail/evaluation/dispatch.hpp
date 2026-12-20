@@ -6,6 +6,7 @@
  * work remains instantiated for each concrete kernel model; only the coarse
  * stage boundary is type-erased.
  */
+#include <libewald/detail/mesh/differentiated.hpp>
 #include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
@@ -28,11 +29,12 @@ template <class Real, class Interpolation>
 struct GeometryView
 {
     using Vector = Tensor<Real, 3>;
-    PeriodicCell<Real> cell;
-    Real               cutoff;
-    GridShape          grid;
-    Interpolation      interpolation;
-    FftTransform       transform = FftTransform::complex;
+    PeriodicCell<Real>  cell;
+    Real                cutoff;
+    GridShape           grid;
+    Interpolation       interpolation;
+    FftTransform        transform       = FftTransform::complex;
+    MeshDifferentiation differentiation = MeshDifferentiation::spectral;
     std::size_t spectral_points() const { return spectral_grid(grid, transform).point_count(); }
     std::span<const Vector> host_wavevectors;
     std::span<const Real>   host_corrections;
@@ -57,12 +59,14 @@ struct Geometry : GeometryView<Real, Interpolation>
              bool                                                                mesh,
              const Executor&                                                     e,
              std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {},
-             FftTransform transform = FftTransform::complex)
+             FftTransform        transform       = FftTransform::complex,
+             MeshDifferentiation differentiation = MeshDifferentiation::spectral)
         : Base{cell,
                cutoffs.real_space,
                grid,
                std::move(interpolation),
                transform,
+               differentiation,
                {},
                {},
                {},
@@ -124,11 +128,27 @@ struct Scratch
 template <class Real, class Executor, class Interpolation>
 struct KernelInterface
 {
-    using G                    = GeometryView<Real, Interpolation>;
-    virtual ~KernelInterface() = default;
-    virtual std::span<const std::size_t>       source_shape() const                           = 0;
-    virtual std::span<const std::size_t>       result_shape() const                           = 0;
-    virtual std::size_t                        result_components() const                      = 0;
+    using G                                                   = GeometryView<Real, Interpolation>;
+    virtual ~KernelInterface()                                = default;
+    virtual std::span<const std::size_t> source_shape() const = 0;
+    virtual std::span<const std::size_t> result_shape() const = 0;
+    virtual std::size_t                  result_components() const = 0;
+    virtual std::size_t                  mesh_result_components(MeshDifferentiation mode) const
+    {
+        if (mode != MeshDifferentiation::spectral)
+            throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+        return result_components();
+    }
+    virtual std::size_t mesh_source_components(MeshDifferentiation mode) const
+    {
+        if (mode != MeshDifferentiation::spectral)
+            throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+        std::size_t count = 1;
+        for (auto extent : source_shape()) count *= extent;
+        return count;
+    }
+    /// Preparation-only descriptions of differential channel meaning, not device data.
+    virtual std::vector<Real>                  mesh_map_signature(bool) const { return {}; }
     virtual std::unique_ptr<KernelInterface>   prepare(const G&, bool, const Executor&) const = 0;
     virtual Real                               potential_expansion_sign() const               = 0;
     virtual std::unique_ptr<KernelInterface>   prepare_factored(const G&,
@@ -202,7 +222,9 @@ class KernelModel final
     Kernel                                                               kernel_;
     typename Memory::template Buffer<Operator>                           operators_;
     using Interface = KernelInterface<Real, Executor, Interpolation>;
-    std::unique_ptr<Interface>             potential_;
+    std::unique_ptr<Interface> potential_;
+    using Differential = libewald::detail::DifferentialMeshStorage<Kernel, Executor, Interpolation>;
+    std::unique_ptr<Differential>          differential_;
     typename Memory::template Buffer<Real> expansion_;
     static constexpr bool factorizable = requires(const Kernel& kernel, const Tensor<Real, 3>& k) {
         typename Kernel::reciprocal_potential_kernel;
@@ -327,8 +349,57 @@ class KernelModel final
     const Kernel&                kernel() const noexcept { return kernel_; }
     std::span<const std::size_t> source_shape() const override { return Source::extents; }
     std::span<const std::size_t> result_shape() const override { return Result::extents; }
-    std::size_t                  result_components() const override { return Result::size; }
-    const std::type_info&        reciprocal_output_layout() const override
+    std::size_t                  result_components() const override
+    {
+        return mesh_result_components(differential_ ? MeshDifferentiation::mesh_weights
+                                                    : MeshDifferentiation::spectral);
+    }
+    std::size_t mesh_result_components(MeshDifferentiation mode) const override
+    {
+        if (mode == MeshDifferentiation::spectral) return Result::size;
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            return Differential::ResultMap::input_components;
+        else
+            throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+    }
+    std::size_t mesh_source_components(MeshDifferentiation mode) const override
+    {
+        if (mode == MeshDifferentiation::spectral) return Source::size;
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            return Differential::SourceMap::output_components;
+        else
+            throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+    }
+    std::vector<Real> mesh_map_signature(bool source) const override
+    {
+        std::vector<Real> signature;
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        {
+            const auto decomposition = kernel_.mesh_decomposition();
+            const auto append        = [&](const auto& map)
+            {
+                map.validate();
+                signature = {Real(map.input_components), Real(map.output_components)};
+                for (std::size_t t = 0; t < map.term_count; ++t)
+                {
+                    const auto& term = map.terms[t];
+                    signature.insert(signature.end(),
+                                     {Real(term.input),
+                                      Real(term.output),
+                                      Real(term.orders[0]),
+                                      Real(term.orders[1]),
+                                      Real(term.orders[2]),
+                                      term.coefficient});
+                }
+            };
+            if (source)
+                append(decomposition.source);
+            else
+                append(decomposition.result);
+        }
+        return signature;
+    }
+    const std::type_info& reciprocal_output_layout() const override
     {
         // A shared tag explicitly promises identical component meaning and ordering.
         if constexpr (requires { typename Kernel::reciprocal_output_layout; })
@@ -350,9 +421,19 @@ class KernelModel final
         Memory::validate(operators_, executor);
         Memory::validate(expansion_, executor);
         if (potential_) potential_->validate(executor);
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            if (differential_) differential_->validate(executor);
     }
     void prepare_storage(const G& geometry, bool mesh, const Executor& executor)
     {
+        if (mesh && geometry.differentiation == MeshDifferentiation::mesh_weights)
+        {
+            if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+                differential_ = std::make_unique<Differential>(kernel_, geometry, executor);
+            else
+                throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+            return;
+        }
         const auto count = geometry.host_wavevectors.size();
         if (mesh || batch_reciprocal)
         {
@@ -501,6 +582,12 @@ class KernelModel final
     {
         const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
         const auto s = RuntimeField<Source>::view(sources);
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            if (differential_)
+            {
+                differential_->scatter(g, p, s, input, e);
+                return;
+            }
         Algorithms::scatter(
             p.size(),
             libewald::detail::ScatterParticles<Interpolation, decltype(p), decltype(s), Executor>{
@@ -513,6 +600,12 @@ class KernelModel final
                ComplexView<Real> output,
                const Executor&   e) const override
     {
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            if (differential_)
+            {
+                differential_->modes(g, input, output, e);
+                return;
+            }
         if constexpr (batch_reciprocal)
         {
             if (reciprocal_.batch)
@@ -551,8 +644,17 @@ class KernelModel final
                 WriteMode                    write,
                 const Executor&              e) const override
     {
-        const auto p   = RuntimeField<Tensor<Real, 3>>::view(positions);
-        auto       r   = RuntimeField<Result>::view(output);
+        const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
+        auto       r = RuntimeField<Result>::view(output);
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            if (differential_)
+            {
+                if (write == WriteMode::add)
+                    differential_->template gather<true>(g, p, r, mesh, e);
+                else
+                    differential_->template gather<false>(g, p, r, mesh, e);
+                return;
+            }
         const auto run = [&]<bool Add>()
         {
             if constexpr (HostExecutionPolicy<Executor>)

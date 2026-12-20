@@ -9,6 +9,12 @@
 
 namespace libewald
 {
+/** @brief Where declared PME differential operators are evaluated. */
+enum class MeshDifferentiation
+{
+    spectral,     ///< Multiply Fourier channels by powers of i*k (the default).
+    mesh_weights  ///< Differentiate particle assignment and interpolation weights.
+};
 /** @brief Real- and reciprocal-space cutoffs for direct Ewald evaluation. */
 template <std::floating_point Real = double>
 struct EwaldCutoffs
@@ -21,8 +27,9 @@ struct EwaldCutoffs
 template <std::floating_point Real = double>
 struct ParticleMeshParameters
 {
-    GridShape grid;                     ///< Mesh resolution in fractional coordinates.
-    Real      reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
-    Real      real_space_cutoff;        ///< Real-space truncation radius.
+    GridShape           grid;                     ///< Mesh resolution in fractional coordinates.
+    Real                reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
+    Real                real_space_cutoff;        ///< Real-space truncation radius.
+    MeshDifferentiation differentiation = MeshDifferentiation::spectral;
 };
 }  // namespace libewald

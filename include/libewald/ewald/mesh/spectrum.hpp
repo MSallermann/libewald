@@ -4,7 +4,9 @@
  * @brief Borrowed, unnormalized Fourier coefficients of assigned particle tensors.
  */
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
+#include <span>
 
 namespace libewald
 {
@@ -23,6 +25,10 @@ struct MeshSpectrum
     std::size_t             components;
     /// @brief Whether coefficients stores full or last-axis half spectra.
     FftTransform transform = FftTransform::complex;
+    /// @brief Weight-differentiated spectra contain contracted channels, not raw moments.
+    MeshDifferentiation differentiation = MeshDifferentiation::spectral;
+    /// @brief Borrowed host metadata used only to validate reuse between differentiated plans.
+    std::span<const Real> source_map_signature{};
 
     /// @brief Read a full-grid coefficient, reconstructing omitted conjugates without storage.
     [[nodiscard]] LIBEWALD_HOST_DEVICE Real real(std::size_t i) const

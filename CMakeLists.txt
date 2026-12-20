@@ -546,6 +546,8 @@ if(BUILD_TESTING)
         tests/cpp/test_kernel_contraction.cpp
         tests/cpp/test_lattice_vectors.cpp
         tests/cpp/test_mesh_interpolation.cpp
+        tests/cpp/test_mesh_differential.cpp
+        tests/cpp/test_mesh_weight_evaluation.cpp
         tests/cpp/test_neighbor_list.cpp
         tests/cpp/test_multipole_representations.cpp
         tests/cpp/test_multipole_potential.cpp

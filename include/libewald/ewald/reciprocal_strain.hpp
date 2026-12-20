@@ -271,7 +271,8 @@ class PreparedReciprocalStrain
      */
     void validate_spectrum(const MeshSpectrum<Real>& spectrum, std::size_t components) const
     {
-        if (spectrum.components != components || spectrum.grid.x != grid_.x ||
+        if (spectrum.differentiation != MeshDifferentiation::spectral ||
+            spectrum.components != components || spectrum.grid.x != grid_.x ||
             spectrum.grid.y != grid_.y || spectrum.grid.z != grid_.z ||
             (spectrum.transform != FftTransform::complex &&
              spectrum.transform != FftTransform::real) ||

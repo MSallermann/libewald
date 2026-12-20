@@ -18,6 +18,7 @@
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/detail/multipole_helpers.hpp>
+#include <libewald/kernels/mesh_decomposition.hpp>
 #include <limits>
 #include <numbers>
 #include <type_traits>
@@ -426,6 +427,23 @@ class CartesianMultipoleKernel
 
     /// Exact-type opt-in: derived kernels must explicitly preserve this pair law.
     using real_space_contraction_kernel = CartesianMultipoleKernel;
+
+    /// Exact-type opt-in; derived kernels must explicitly preserve this reciprocal law.
+    using mesh_decomposition_kernel = CartesianMultipoleKernel;
+
+    /** @brief Factor the reciprocal operator into continuum source/core/result maps.
+     * The combined runtime prefactor is split into independent source and field signs.
+     */
+    [[nodiscard]] auto mesh_decomposition() const noexcept
+    {
+        const Real result_sign =
+            options_.result_convention == MultipoleResultConvention::electric_field ? Real{-1}
+                                                                                    : Real{1};
+        return MeshDecomposition{
+            detail::multipole_mesh::cartesian_map<MultipoleOrder, true>(prefactor_ * result_sign),
+            detail::multipole_mesh::CoulombCore<Real>{alpha_},
+            detail::multipole_mesh::cartesian_map<DerivativeOrder, false>(result_sign)};
+    }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
         const coordinate_type& k) const noexcept
