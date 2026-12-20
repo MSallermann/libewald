@@ -150,7 +150,9 @@ void check_plans(const CudaExecutor& gpu, FftTransform transform = FftTransform:
                            EwaldStage::reciprocal_space);
     sum.clear(sum_work, gpu);
     mesh_gpu.accumulate_reciprocal(p, s, gpu_work, sum_work, gpu);
-    mesh_gpu.accumulate_reciprocal(p, s, gpu_work, sum_work, gpu);
+    auto copied_work = mesh_gpu.make_workspace(gpu);
+    mesh_gpu.accumulate_reciprocal_from_spectrum(
+        mesh_gpu.source_spectrum(gpu_work), copied_work, sum_work, gpu);
     sum.evaluate_into(p, gpu_out, sum_work, gpu);
     gpu.synchronize();
     std::array<R, 4> accumulated;
@@ -217,7 +219,9 @@ void check_potential_accumulator(const CudaExecutor& gpu, FftTransform transform
     auto work = sum.make_workspace(gpu);
     sum.clear(work, gpu);
     device.accumulate_reciprocal(p, s, dw, work, gpu, .7f);
-    device.accumulate_reciprocal(p, s, dw, work, gpu, -.2f);
+    auto copied_work = device.make_workspace(gpu);
+    device.accumulate_reciprocal_from_spectrum(
+        device.source_spectrum(dw), copied_work, work, gpu, -.2f);
     sum.evaluate_into(p, output, work, gpu);
     gpu.synchronize();
     std::array<R, 110> actual;

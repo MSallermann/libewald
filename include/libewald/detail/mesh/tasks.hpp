@@ -34,6 +34,19 @@ struct AccumulateMeshSpectrum
         }
     }
 };
+/// @brief Copy retained Fourier coefficients in the executor's memory space.
+template <class Real>
+struct CopyMeshSpectrum
+{
+    ComplexView<Real>         destination;
+    ComplexView<const Real>   source;
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
+    {
+        destination.real(i)      = source.real(i);
+        destination.imaginary(i) = source.imaginary(i);
+    }
+};
+
 template <class Interpolation, class Positions, class Sources, class Executor>
 struct ScatterParticles
 {

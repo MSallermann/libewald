@@ -136,6 +136,29 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
             REQUIRE(combined(i, j) == Catch::Approx(reference(i, j)).margin(1e-12));
     REQUIRE_THROWS_AS(sum.evaluate_into(positions.view(), combined_output, sw, e),
                       std::invalid_argument);
+    // A lower-derivative plan can supply the same source FFT to a force plan.
+    // Test both real/complex layouts and ordinary/factored accumulation above.
+    using ScfDipole = SpatialDerivativeBundle<SymmetricMultipoleKernel<1, 1>, 1>;
+    auto producer   = make(ScfDipole(SymmetricMultipoleKernel<1, 1>(.8, options)), parameters);
+    auto pw         = producer.make_workspace(e);
+    producer.assign_source_spectrum(positions.view(), dipoles.view(), pw, e);
+    const auto retained          = producer.source_spectrum(pw);
+    const auto previous_forwards = forwards;
+    sum.clear(sw, e);
+    dipole.accumulate_reciprocal_from_spectrum(retained, dw, sw, e);
+    quadrupole.accumulate_reciprocal_from_spectrum(quadrupole.source_spectrum(qw), qw, sw, e);
+    REQUIRE(forwards == previous_forwards);
+    REQUIRE(std::equal(saved.begin(), saved.end(), retained.coefficients.data()));
+    REQUIRE(std::equal(saved.begin(), saved.end(), dipole.source_spectrum(dw).coefficients.data()));
+    sum.evaluate_into(positions.view(), combined_output, sw, e);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 55; ++j)
+            REQUIRE(combined(i, j) == Catch::Approx(reference(i, j)).margin(1e-12));
+    sum.clear(sw, e);
+    auto wrong_spectrum = retained;
+    wrong_spectrum.grid.x += 1;
+    REQUIRE_THROWS_AS(dipole.accumulate_reciprocal_from_spectrum(wrong_spectrum, dw, sw, e),
+                      std::invalid_argument);
     sum.clear(sw, e);
     dipole.accumulate_reciprocal(positions.view(), dipoles.view(), dw, sw, e);
     quadrupole.accumulate_reciprocal(positions.view(), quadrupoles.view(), qw, sw, e);

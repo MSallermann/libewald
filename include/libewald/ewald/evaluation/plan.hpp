@@ -457,7 +457,49 @@ class PreparedPlan
             throw std::invalid_argument("Plan is unbound or accumulator was not cleared");
         sum.validate(e);
         assign_source_spectrum(positions, sources, work, e);
-        const auto points = state_->geometry.spectral_points();
+        accumulate_reciprocal_from_spectrum(source_spectrum(work), work, sum, e, scale);
+    }
+
+    /** @brief Accumulate a retained source FFT without assignment or forward transforms.
+     * The producer must use the same assignment policy, source representation and
+     * normalization as this plan. Grid, cell, layout and component count are checked.
+     * Coefficients are copied into this workspace, retaining its usual independent
+     * lifetime and source_spectrum() access for virials. Identical storage is reused.
+     * On CUDA the borrow must reside on the same device, with producer completion
+     * ordered before this executor's work. No host staging or synchronization is used.
+     */
+    void accumulate_reciprocal_from_spectrum(const MeshSpectrum<Real>&                  spectrum,
+                                             Workspace&                                 work,
+                                             typename ReciprocalAccumulator::Workspace& sum,
+                                             const Executor&                            e,
+                                             Real scale = Real{1}) const
+        requires(!std::same_as<Backend, NoFft>)
+    {
+        if (!sum.accumulating ||
+            std::find(sum.binding->states.begin(), sum.binding->states.end(), state_) ==
+                sum.binding->states.end())
+            throw std::invalid_argument("Plan is unbound or accumulator was not cleared");
+        if (!mesh_ || work.state != state_ || work.mesh != mesh_)
+            throw std::invalid_argument("Spectrum workspace requires the current PME plan");
+        if (spectrum.grid.x != grid_.x || spectrum.grid.y != grid_.y ||
+            spectrum.grid.z != grid_.z || spectrum.transform != mesh_->transform() ||
+            spectrum.components != mesh_->forward.batch_size() ||
+            spectrum.coefficients.size() !=
+                spectrum.components * state_->geometry.spectral_points())
+            throw std::invalid_argument("Reciprocal source spectrum layout mismatch");
+        for (std::size_t i = 0; i < 9; ++i)
+            if (spectrum.cell.lattice().data()[i] != cell().lattice().data()[i])
+                throw std::invalid_argument("Reciprocal source spectrum cell mismatch");
+        sum.validate(e);
+        state_->validate(e);
+        mesh_->validate(e);
+        work.fft->validate(e);
+        auto input = work.fft->source_grid().view();
+        if (input.data() != spectrum.coefficients.data())
+            e.for_each(spectrum.coefficients.size(),
+                       detail::CopyMeshSpectrum<Real>{input, spectrum.coefficients});
+        work.spectrum_ready = true;
+        const auto points   = state_->geometry.spectral_points();
         if (!sum.binding->potentials.empty())
         {
             const auto index =
