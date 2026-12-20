@@ -51,6 +51,33 @@ TEST_CASE("Custom neighbor providers filter real-space source pairs", "[neighbor
     REQUIRE(filtered(1) == Catch::Approx(direct(1)));
 }
 
+TEST_CASE("Indexed neighbor rows preserve periodic images and signed strides", "[neighbor_list]")
+{
+    std::array<libewald::Tensor<double, 3>, 2> translations{};
+    const auto all = libewald::AllPairsNeighborList(3).with_translations(
+        translations.data(), translations.size(), sizeof(double));
+    const auto all_row = all.neighbors(0);
+    REQUIRE(all_row.size() == 6);
+    for (std::size_t i = 0; i < all_row.size(); ++i)
+    {
+        REQUIRE(all_row[i].source == i / 2);
+        REQUIRE(all_row[i].translation == i % 2);
+    }
+    const std::size_t                    offsets[] = {0, 0, 1, 3};
+    const std::size_t                    sources[] = {2, 99, 0, 99, 1};
+    const std::size_t                    images[]  = {1, 99, 0, 99, 1};
+    const libewald::ExternalNeighborList external(
+        offsets, 1, sources + 4, -2, images + 4, -2, 3, translations.data(), translations.size());
+    REQUIRE(external.neighbors(0).size() == 0);
+    REQUIRE(external.neighbors(1)[0].source == 1);
+    const auto row = external.neighbors(2);
+    REQUIRE(row.size() == 2);
+    REQUIRE(row[0].source == 0);
+    REQUIRE(row[0].translation == 0);
+    REQUIRE(row[1].source == 2);
+    REQUIRE(row[1].translation == 1);
+}
+
 TEST_CASE("Verlet neighbor list remains valid inside its skin", "[neighbor_list]")
 {
     const auto                               cell = cubic_cell(10.0);

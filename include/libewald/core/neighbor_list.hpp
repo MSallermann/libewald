@@ -75,6 +75,12 @@ struct AllPairsNeighborImageRange
         return {particle_count, translation_count, particle_count * translation_count};
     }
     LIBEWALD_HOST_DEVICE std::size_t size() const { return particle_count * translation_count; }
+    /// Constant-time logical indexing lets device lanes partition a row.
+    LIBEWALD_HOST_DEVICE NeighborImage operator[](std::size_t i) const
+    {
+        assert(i < size());
+        return {i / translation_count, i % translation_count};
+    }
 };
 
 struct StridedNeighborImageRange
@@ -121,6 +127,14 @@ struct StridedNeighborImageRange
         return {source_indices, translation_indices, source_stride, translation_stride, last};
     }
     LIBEWALD_HOST_DEVICE std::size_t size() const { return last - first; }
+    /// Apply the row offset before the caller's signed storage strides.
+    LIBEWALD_HOST_DEVICE NeighborImage operator[](std::size_t i) const
+    {
+        assert(i < size());
+        const auto offset = static_cast<std::ptrdiff_t>(first + i);
+        return {source_indices[offset * source_stride],
+                translation_indices[offset * translation_stride]};
+    }
 };
 }  // namespace detail
 

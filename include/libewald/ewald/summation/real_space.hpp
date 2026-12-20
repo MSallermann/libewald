@@ -60,13 +60,16 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
                                                  const Positions&          positions,
                                                  const Neighbors&          neighbors,
                                                  std::size_t               target,
-                                                 const Visit&              visit)
+                                                 const Visit&              visit,
+                                                 std::size_t               first  = 0,
+                                                 std::size_t               stride = 1)
 {
     static_assert(RealSpaceNeighborList<Neighbors>);
+    assert(stride > 0);
     assert(neighbors.translation_scalar_size() == sizeof(Real));
     const auto* image_translations = static_cast<const Tensor<Real, 3>*>(neighbors.translations());
     const Real  cutoff_squared     = cutoff * cutoff;
-    for (const auto& entry : neighbors.neighbors(target))
+    const auto  visit_entry        = [&](const auto& entry)
     {
         const std::size_t source = entry.source;
         assert(source < positions.size());
@@ -84,7 +87,19 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
         {
             visit(source, image);
         }
+    };
+    // Indexed providers can be partitioned without walking skipped entries.
+    // Forward-only user providers keep the original sequential traversal.
+    const auto row = neighbors.neighbors(target);
+    if constexpr (requires {
+                      row.size();
+                      row[std::size_t{}];
+                  })
+    {
+        for (std::size_t i = first; i < row.size(); i += stride) visit_entry(row[i]);
     }
+    else
+        for (const auto& entry : row) visit_entry(entry);
 }
 
 // Accumulate the scalar path without tile storage on either CPU or GPU.
@@ -103,23 +118,27 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
     const Neighbors&                             neighbors,
     std::size_t                                  target,
     Result                                       result,
-    const ObservePair&                           observe_pair)
+    const ObservePair&                           observe_pair,
+    std::size_t                                  first  = 0,
+    std::size_t                                  stride = 1)
 {
     using result_type  = typename Kernel::result_type;
     const auto offsets = logical_offsets<0, result_type::rank>(result);
-    visit_real_space_pairs(cell,
-                           cutoff,
-                           positions,
-                           neighbors,
-                           target,
-                           [&](std::size_t source, const auto& image)
-                           {
-                               const auto value =
-                                   kernel.evaluate_real_space(image, sources[source]);
-                               observe_pair(target, source, image, value);
-                               for (std::size_t c = 0; c < result_type::size; ++c)
-                                   result.data()[offsets[c]] += value.data()[c];
-                           });
+    visit_real_space_pairs(
+        cell,
+        cutoff,
+        positions,
+        neighbors,
+        target,
+        [&](std::size_t source, const auto& image)
+        {
+            const auto value = kernel.evaluate_real_space(image, sources[source]);
+            observe_pair(target, source, image, value);
+            for (std::size_t c = 0; c < result_type::size; ++c)
+                result.data()[offsets[c]] += value.data()[c];
+        },
+        first,
+        stride);
 }
 
 template <class Kernel, class Positions, class Sources, class Neighbors, class Result>
@@ -193,6 +212,52 @@ struct RealSpaceTarget
         }
     }
 };
+// Neighbour rows are independent sums. On a device, let the executor distribute
+// each row across lanes instead of assigning its entire pair loop to one thread.
+// Pair observers retain their existing path: arbitrary observer state is not
+// necessarily an additive tensor and must not be reduced implicitly.
+template <class Kernel,
+          class Positions,
+          class Sources,
+          class Neighbors,
+          class Results,
+          class Executor,
+          bool Add>
+struct RealSpaceTargetSum
+{
+    using value_type = typename Kernel::result_type;
+    RealSpaceTarget<Kernel, Positions, Sources, Neighbors, Results, Executor, Add> target;
+    // A fixed number of independent partial sums; the executor owns their
+    // scheduling. CUDA maps these 32 partial sums onto one warp per target.
+    static constexpr std::size_t partitions = 32;
+
+    LIBEWALD_HOST_DEVICE void accumulate(std::size_t row, std::size_t part, value_type& value) const
+    {
+        accumulate_real_space_target(
+            target.cell,
+            target.kernel,
+            target.cutoff,
+            target.positions,
+            target.sources,
+            target.neighbors,
+            row,
+            value.view(),
+            [](auto, auto, const auto&, const auto&) {},
+            part,
+            partitions);
+    }
+    LIBEWALD_HOST_DEVICE void store(std::size_t row, const value_type& value) const
+    {
+        auto       output  = target.results[row];
+        const auto offsets = logical_offsets<0, value_type::rank>(output);
+        for (std::size_t c = 0; c < value_type::size; ++c)
+            if constexpr (Add)
+                output.data()[offsets[c]] += value.data()[c];
+            else
+                output.data()[offsets[c]] = value.data()[c];
+    }
+};
+
 // Ordinary scalar storage, component-major within each worker's tile.
 template <class TensorType>
 class RealSpaceTileField
@@ -330,6 +395,19 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                     else
                         output.data()[offsets[c]] = total.data()[c];
             });
+    }
+    else if constexpr (!HostExecutionPolicy<Executor> && SumExecutionPolicy<Executor> &&
+                       std::same_as<PairAccumulator, IgnoreRealSpacePairs> && requires {
+                           neighbors.neighbors(std::size_t{}).size();
+                           neighbors.neighbors(std::size_t{})[std::size_t{}];
+                       })
+    {
+        using Task =
+            RealSpaceTargetSum<Kernel, Positions, Sources, Neighbors, Results, Executor, Add>;
+        executor.reduce_sum(
+            positions.size(),
+            Task::partitions,
+            Task{{cell, kernel, cutoff, positions, sources, neighbors, results, {}}});
     }
     else
         executor.for_each(positions.size(),

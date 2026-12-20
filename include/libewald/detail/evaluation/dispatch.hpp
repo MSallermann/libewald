@@ -559,14 +559,8 @@ class KernelModel final
                 libewald::detail::submit_mesh_gather<Add>(
                     g.interpolation, g.cell, g.grid, p, mesh, r, e);
             else
-                e.for_each(p.size(),
-                           libewald::detail::GatherParticles<Interpolation,
-                                                             decltype(p),
-                                                             decltype(r),
-                                                             SpatialView<Real>,
-                                                             Executor,
-                                                             Add>{
-                               g.interpolation, g.cell, g.grid, g.grid.point_count(), p, r, mesh});
+                libewald::detail::submit_device_gather<Result, Add>(
+                    g.interpolation, g.cell, g.grid, p, r, mesh, e);
         };
         if (write == WriteMode::add)
             run.template operator()<true>();

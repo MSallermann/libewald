@@ -29,7 +29,7 @@ struct DynamicBSplineInterpolation
 
     /// @brief Apply a visitor to the selected fixed-order interpolation policy.
     template <class Visitor>
-    void visit(Visitor visitor) const
+    LIBEWALD_HOST_DEVICE void visit(Visitor visitor) const
     {
         switch (order_)
         {

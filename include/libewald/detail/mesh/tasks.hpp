@@ -89,6 +89,109 @@ struct GatherParticles
     }
 };
 
+// Adjacent lanes read adjacent stencil points, then reduce the particle's
+// component vector. This avoids assigning a whole high-rank gather to one
+// thread, without introducing shared scratch or changing interpolation weights.
+template <class Interpolation, class Positions, class Results, class Mesh, class Result, bool Add>
+struct GatherStencilSum
+{
+    using Real       = typename Interpolation::scalar_type;
+    using value_type = Result;
+    Interpolation                interpolation;
+    PeriodicCell<Real>           cell;
+    GridShape                    shape;
+    Positions                    positions;
+    Results                      results;
+    Mesh                         mesh;
+    static constexpr std::size_t partitions = 32;
+
+    LIBEWALD_HOST_DEVICE void accumulate(std::size_t particle,
+                                         std::size_t part,
+                                         Result&     value) const
+    {
+        if constexpr (requires {
+                          requires std::same_as<Interpolation,
+                                                typename Interpolation::dispatched_interpolation>;
+                      })
+            interpolation.visit([&](const auto& fixed)
+                                { accumulate_fixed(fixed, particle, part, value); });
+        else
+            accumulate_fixed(interpolation, particle, part, value);
+    }
+    template <class Fixed>
+    LIBEWALD_HOST_DEVICE void accumulate_fixed(const Fixed& fixed,
+                                               std::size_t  particle,
+                                               std::size_t  part,
+                                               Result&      value) const
+    {
+        constexpr auto order   = Fixed::order;
+        const auto     stencil = fixed.stencil(cell, shape, positions[particle]);
+        const auto     points  = shape.x * shape.y * shape.z;
+        for (std::size_t i = part; i < order * order * order; i += partitions)
+        {
+            const auto x     = i / (order * order);
+            const auto y     = (i / order) % order;
+            const auto z     = i % order;
+            const auto point = (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z +
+                               stencil.indices[2][z];
+            const Real weight =
+                stencil.weights[0][x] * stencil.weights[1][y] * stencil.weights[2][z];
+            for (std::size_t c = 0; c < Result::size; ++c)
+                value.data()[c] += weight * mesh.real(c * points + point);
+        }
+    }
+    LIBEWALD_HOST_DEVICE void store(std::size_t particle, const Result& value) const
+    {
+        auto       output  = results[particle];
+        const auto offsets = logical_offsets<0, Result::rank>(output);
+        for (std::size_t c = 0; c < Result::size; ++c)
+            if constexpr (Add)
+                output.data()[offsets[c]] += value.data()[c];
+            else
+                output.data()[offsets[c]] = value.data()[c];
+    }
+};
+
+// Select only policies that explicitly identify themselves as supported
+// B-spline implementations. Derived or custom policies retain their own gather
+// semantics. Views are passed by value so device tasks own their view metadata.
+template <class Result,
+          bool Add,
+          class Interpolation,
+          class Positions,
+          class Results,
+          class Mesh,
+          class Executor>
+void submit_device_gather(const Interpolation&                                     interpolation,
+                          const PeriodicCell<typename Interpolation::scalar_type>& cell,
+                          GridShape                                                shape,
+                          Positions                                                positions,
+                          Results                                                  results,
+                          Mesh                                                     mesh,
+                          const Executor&                                          executor)
+{
+    if constexpr (SumExecutionPolicy<Executor> &&
+                  (requires {
+                       requires std::same_as<Interpolation,
+                                            typename Interpolation::separable_interpolation>;
+                   } ||
+                   requires {
+                       requires std::same_as<Interpolation,
+                                            typename Interpolation::dispatched_interpolation>;
+                   }))
+    {
+        using Task = GatherStencilSum<Interpolation, Positions, Results, Mesh, Result, Add>;
+        executor.reduce_sum(positions.size(),
+                            Task::partitions,
+                            Task{interpolation, cell, shape, positions, results, mesh});
+    }
+    else
+        executor.for_each(
+            positions.size(),
+            GatherParticles<Interpolation, Positions, Results, Mesh, Executor, Add>{
+                interpolation, cell, shape, shape.point_count(), positions, results, mesh});
+}
+
 // A recursive aggregate keeps channel captures trivially copyable on CUDA.
 // std::tuple remains useful on the host for owning plans and selecting channels.
 struct EndModeChannels
