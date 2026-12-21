@@ -641,8 +641,9 @@ Optional Highway implementations are available as ``SimdCoulombPotentialKernel<R
 in ``kernels/simd/coulomb_potential.hpp`` and ``SimdCartesianMultipoleKernel<M, D, Real>``,
 ``SimdSymmetricMultipoleKernel<M, D, Real>``, and ``SimdTesseralMultipoleKernel<M, D, Real>``
 in ``kernels/simd/multipole.hpp``. Enable ``LIBEWALD_ENABLE_HIGHWAY`` and link
-``libewald::simd``. Highway 1.3 or newer, including its contrib math headers, must
-be installed separately. Ordinary kernels have no Highway dependency.
+``libewald::simd``. CMake uses an installed Highway 1.3 or newer, including its
+contrib math headers, or fetches Highway automatically; see :doc:`installation`.
+Ordinary kernels have no Highway dependency.
 
 These implementations use Highway's static target selected by the compiler flags;
 they do not yet enable runtime CPU dispatch. No architecture flags are added by

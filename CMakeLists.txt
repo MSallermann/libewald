@@ -87,7 +87,25 @@ target_include_directories(ewald PUBLIC
 set_target_properties(ewald PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(LIBEWALD_ENABLE_HIGHWAY)
-    find_package(hwy 1.3 CONFIG REQUIRED)
+    find_package(hwy 1.3 CONFIG QUIET)
+    if(NOT hwy_FOUND)
+        message(STATUS "Highway >= 1.3 not found; using FetchContent for Highway 1.3.0")
+        include(FetchContent)
+        # Keep contrib headers and install rules for downstream SIMD consumers.
+        set(HWY_ENABLE_CONTRIB ON CACHE BOOL "Include Highway contrib headers")
+        set(HWY_ENABLE_INSTALL ON CACHE BOOL "Install Highway")
+        set(HWY_ENABLE_TESTS OFF CACHE BOOL "Build Highway tests")
+        set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "Build Highway examples")
+        FetchContent_Declare(hwy
+            GIT_REPOSITORY https://github.com/google/highway.git
+            GIT_TAG 1.3.0
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(hwy)
+        # Highway 1.3 only adds its namespace when exporting installed targets.
+        if(NOT TARGET hwy::hwy)
+            add_library(hwy::hwy ALIAS hwy)
+        endif()
+    endif()
     add_library(ewald_simd INTERFACE)
     add_library(libewald::simd ALIAS ewald_simd)
     set_target_properties(ewald_simd PROPERTIES EXPORT_NAME simd)

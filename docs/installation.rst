@@ -100,9 +100,12 @@ The Python wheel does not install the C++ headers and CMake package.
 Optional CPU SIMD kernels
 -------------------------
 
-Install Highway 1.3 or newer with its contrib math headers (when building Highway
-from source, enable ``HWY_ENABLE_CONTRIB``). Configure libewald with
-``-DLIBEWALD_ENABLE_HIGHWAY=ON`` and point ``CMAKE_PREFIX_PATH`` at that installation.
+Configure libewald with ``-DLIBEWALD_ENABLE_HIGHWAY=ON``. CMake uses an installed
+Highway 1.3 or newer when available; set ``CMAKE_PREFIX_PATH`` to select an
+installation with its contrib math headers. Otherwise, CMake fetches Highway
+1.3.0 with ``FetchContent``, enabling contrib headers and installation while
+defaulting Highway's own tests and examples to off. For an offline build, supply
+an existing checkout with ``-DFETCHCONTENT_SOURCE_DIR_HWY=/path/to/highway``.
 Link applications using the SIMD kernels to ``libewald::simd``. The ordinary
 ``libewald::ewald`` target does not link Highway.
 
