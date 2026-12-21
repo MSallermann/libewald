@@ -69,20 +69,41 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
     assert(neighbors.translation_scalar_size() == sizeof(Real));
     const auto* image_translations = static_cast<const Tensor<Real, 3>*>(neighbors.translations());
     const Real  cutoff_squared     = cutoff * cutoff;
-    const auto  visit_entry        = [&](const auto& entry)
+    const auto  visit_image        = [&](std::size_t source, auto image, std::size_t translation)
     {
-        const std::size_t source = entry.source;
-        assert(source < positions.size());
-        assert(entry.translation < neighbors.translation_count());
-        auto image = neighbor_displacement(cell, positions, neighbors, target, source);
         for (std::size_t axis = 0; axis < 3; ++axis)
-            image(axis) += image_translations[entry.translation](axis);
+            image(axis) += image_translations[translation](axis);
         const Real distance_squared =
             image(0) * image(0) + image(1) * image(1) + image(2) * image(2);
         if (distance_squared <= cutoff_squared && (target != source || !is_zero_vector(image)))
         {
             visit(source, image);
         }
+    };
+    // All-pairs rows are source-major Cartesian products. Traverse that product
+    // directly: no integer division for row decoding and one periodic wrapping
+    // per source, even when the cutoff includes several images. Keep the same
+    // source/image order and the indexed path for partitioned device rows.
+    if constexpr (std::same_as<Neighbors, AllPairsNeighborList>)
+        if (first == 0 && stride == 1)
+        {
+            for (std::size_t source = 0; source < positions.size(); ++source)
+            {
+                const auto image =
+                    neighbor_displacement(cell, positions, neighbors, target, source);
+                for (std::size_t translation = 0; translation < neighbors.translation_count();
+                     ++translation)
+                    visit_image(source, image, translation);
+            }
+            return;
+        }
+    const auto visit_entry = [&](const auto& entry)
+    {
+        assert(entry.source < positions.size());
+        assert(entry.translation < neighbors.translation_count());
+        visit_image(entry.source,
+                    neighbor_displacement(cell, positions, neighbors, target, entry.source),
+                    entry.translation);
     };
     // Indexed providers can be partitioned without walking skipped entries.
     // Forward-only user providers keep the original sequential traversal.

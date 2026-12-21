@@ -4,6 +4,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstddef>
+#include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
@@ -304,4 +305,77 @@ TEST_CASE("Mesh rows preserve padded and interleaved periodic addressing", "[mes
         for (std::size_t c = 0; c < 3; ++c)
             REQUIRE(result(p, c) == Catch::Approx(expected(c)).epsilon(0).margin(2.e-14));
     }
+}
+
+TEST_CASE("Host component assignment preserves strided sources and periodic collisions",
+          "[mesh_interpolation][scatter]")
+{
+    using namespace libewald;
+    const auto verify = []<class Real>()
+    {
+        Tensor<Real, 3, 3> lattice{};
+        for (std::size_t a = 0; a < 3; ++a) lattice(a, a) = Real{1};
+        const PeriodicCell<Real> cell(lattice);
+        const GridShape          grid{2, 3, 5};
+        for (const std::size_t count : {std::size_t{0}, std::size_t{35}})
+        {
+            TensorField<Real, 3> positions(count);
+            std::vector<Real>    values(64 * std::max<std::size_t>(1, count), Real{123});
+            // Negative particle stride, padded tensor rows, and interleaved components.
+            TensorFieldView<Real, 3, 7> sources(
+                values.data() + (count ? count - 1 : 0) * 64, count, {-64, 16, 2});
+            for (std::size_t p = 0; p < count; ++p)
+            {
+                for (std::size_t a = 0; a < 3; ++a) positions(p, a) = Real(-.13 + .7 * p + .43 * a);
+                for (std::size_t i = 0; i < 3; ++i)
+                    for (std::size_t j = 0; j < 7; ++j)
+                        sources(p, i, j) = Real(.02 * p - .01 * i + .03 * j);
+            }
+            for (auto transform : {FftTransform::complex, FftTransform::real})
+            {
+                std::vector<Real> storage(42 * spectral_grid(grid, transform).point_count(),
+                                          Real{-123});
+                SpatialView<Real> mesh(storage.data(), grid, 21, transform);
+                const auto        check = [&](const auto& interpolation)
+                {
+                    std::vector<Real> reference(mesh.size());
+                    for (std::size_t p = 0; p < count; ++p)
+                        interpolation.for_each_point(
+                            cell,
+                            grid,
+                            positions[p],
+                            [&](std::size_t point, Real weight)
+                            {
+                                for (std::size_t i = 0; i < 3; ++i)
+                                    for (std::size_t j = 0; j < 7; ++j)
+                                        reference[(i * 7 + j) * grid.point_count() + point] +=
+                                            weight * sources(p, i, j);
+                            });
+                    for (std::size_t threads : {1, 2, 4})
+                    {
+                        detail::submit_mesh_scatter(interpolation,
+                                                    cell,
+                                                    grid,
+                                                    positions.view(),
+                                                    sources,
+                                                    mesh,
+                                                    OpenMPExecutor(threads));
+                        for (std::size_t i = 0; i < mesh.size(); ++i)
+                            REQUIRE(mesh.real(i) == reference[i]);
+                    }
+                };
+                check(BSplineMeshInterpolation<4, Real>{});
+                check(DynamicBSplineInterpolation<Real>{1});
+                check(DynamicBSplineInterpolation<Real>{8});
+                check(TrilinearMeshInterpolation<Real>{});
+                // Row pointers must skip FFT padding without crossing component boundaries.
+                for (std::size_t row = 0; row < 21 * grid.x * grid.y; ++row)
+                    for (std::size_t z = 0; z < grid.z; ++z)
+                        REQUIRE(mesh.row_data(row) + z * mesh.value_stride() ==
+                                &mesh.real(row * grid.z + z));
+            }
+        }
+    };
+    verify.template operator()<float>();
+    verify.template operator()<double>();
 }

@@ -492,3 +492,70 @@ with equal repetition counts and alternating variant order. Use
 `reciprocal_profile/summarize.py` to summarize them. These measurements diagnose
 one CPU/compiler combination; narrower interpolation vectors on the same CPU
 are a width experiment, not a substitute for measurements on another CPU.
+
+### Double-precision assignment and native real storage
+
+The PME interpolation benchmark accepts optional transform, source-count, and
+precision arguments after the OpenMP thread count. Its defaults remain complex
+transforms, the 256/1024/4096 sweep, and both precisions:
+
+```sh
+OMP_PROC_BIND=true OMP_PLACES='{2},{3},{4},{5}' taskset -c 2,3,4,5 \
+  build/simd-double/benchmark_interpolation_pme_simd 4 real 4096 double
+```
+
+The CSV includes the transform. Compare the same FFT layout, thread count,
+source count, and interpolation variant between revisions. Assignment scheduling
+is shared by ordinary and SIMD kernels, so a change can accelerate every variant
+without increasing the SIMD/scalar ratio. See
+`baselines/2026-12-21-double-simd/` for the before/after measurements and build flags.
+
+### Complete PME and neighbor reuse
+
+`benchmark_complete_pme_simd` compares all-pairs and reusable Verlet rows using
+one double-precision rank-five SIMD bundle plan. Arguments are
+`[threads=4] [sources=4096] [real_cutoff=0.25] [complex|real=complex]`:
+
+```sh
+cmake --build build/simd-double --target benchmark_complete_pme_simd -j2
+OMP_PROC_BIND=true OMP_PLACES='{2},{3},{4},{5}' taskset -c 2,3,4,5 \
+  build/simd-double/benchmark_complete_pme_simd 4 4096 2 real
+```
+
+The mesh, accuracy settings, sources, exact cutoff and outputs are identical
+between neighbor providers. The skin is 0.2. CSV rows retain all five samples
+of real-space, reciprocal-space and complete evaluation, alternating provider
+order. Construction and validity checks are reported separately, along with
+candidate/accepted image counts and output discrepancies. Reuse timings exclude
+construction; application timings must amortize rebuilds over their actual
+frequency. See `baselines/2026-12-21-complete-pme/` for the measured comparison.
+
+### Charge-only SIMD benefit
+
+`benchmark_charge_pme_simd` measures charge potential and gradient at 512, 1024,
+and 2048 particles, for spectral and mesh-weight differentiation. It compares
+the ordinary optimized implementation, the SIMD kernel with ordinary
+interpolation, SIMD gathering alone, and SIMD assignment plus gathering. All
+variants use the same prepared Verlet rows, 32^3 grid, cubic interpolation and exact cutoffs.
+
+```sh
+cmake --build build/simd-double --target benchmark_charge_pme_simd -j2
+OMP_PROC_BIND=true OMP_PLACES='{2},{3},{4},{5}' taskset -c 2,3,4,5 \
+  build/simd-double/benchmark_charge_pme_simd 4 real 0
+```
+
+Arguments are `[threads=4] [real|complex=real] [trial=0]`. The trial rotates
+sample order and reverses the case order on alternate runs. The CSV separates
+real-space, reciprocal and complete evaluation. See
+`baselines/2026-12-21-charge-pme/` for timings, repeat ranges, accuracy checks
+and the exact workload; FFTW and compiler vectorization remain enabled in the
+ordinary reference.
+
+With SIMD interpolation selected, mesh-weight differentiation now uses a
+vectorized differentiated assignment and gather. Compare `simd_kernel` with
+`simd_gather` to isolate gathering, and `simd_gather` with `simd` to isolate
+assignment while holding the real-space kernel fixed. Assignment gains include
+exclusive ownership of x planes, which removes atomic updates, as well as SIMD
+row arithmetic. The repeat measurements and separate reciprocal-stage profiles
+are in `baselines/2026-12-21-mesh-differentiation-simd/` (gather-only snapshot) and
+`baselines/2026-12-21-mesh-assignment-simd/` (assignment plus gather).

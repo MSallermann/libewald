@@ -10,6 +10,7 @@
 #include <libewald/ewald/spatial_derivatives.hpp>
 #include <libewald/kernels/simd/multipole.hpp>
 #include <random>
+#include <string>
 using namespace libewald;
 using Clock = std::chrono::steady_clock;
 volatile double checksum;
@@ -25,7 +26,7 @@ double timed(F&& f, size_t source_count)
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 template <class Real>
-void measure(size_t source_count, int threads)
+void measure(size_t source_count, int threads, FftTransform transform)
 {
     using Kernel    = SpatialDerivativeBundle<SimdSymmetricMultipoleKernel<5, 0, Real>, 2>;
     using Ordinary  = BSplineMeshInterpolation<4, Real>;
@@ -57,7 +58,7 @@ void measure(size_t source_count, int threads)
             cell,
             ParticleMeshParameters<Real>{{32, 32, 32}, {Real(.25), Real(2.5)}},
             kernels,
-            FftwBackend<Real>(1),
+            FftwBackend<Real>(1, transform),
             interpolation,
             executor);
     };
@@ -155,8 +156,8 @@ void measure(size_t source_count, int threads)
         {
             std::sort(timings[variant].begin(), timings[variant].end());
             std::cout << (sizeof(Real) == 4 ? "float" : "double") << ',' << source_count << ','
-                      << threads << ','
-                      << (stage == EwaldStage::complete ? "complete" : "reciprocal") << ','
+                      << threads << ',' << (transform == FftTransform::real ? "real" : "complex")
+                      << ',' << (stage == EwaldStage::complete ? "complete" : "reciprocal") << ','
                       << names[variant] << ',' << timings[variant][2] * 1e3 << ',' << max_error
                       << std::endl;
         }
@@ -164,12 +165,25 @@ void measure(size_t source_count, int threads)
 }
 int main(int argc, char** argv)
 {
-    std::cout << std::setprecision(10)
-              << "precision,sources,threads,stage,variant,milliseconds,normalized_error\n";
-    int threads = argc > 1 ? std::stoi(argv[1]) : 1;
-    for (size_t source_count : {256, 1024, 4096})
+    std::cout
+        << std::setprecision(10)
+        << "precision,sources,threads,transform,stage,variant,milliseconds,normalized_error\n";
+    const int         threads = argc > 1 ? std::stoi(argv[1]) : 1;
+    const std::string mode    = argc > 2 ? argv[2] : "complex";
+    if (mode != "complex" && mode != "real")
+        throw std::invalid_argument("transform must be complex or real");
+    const auto        transform      = mode == "real" ? FftTransform::real : FftTransform::complex;
+    const size_t      selected_count = argc > 3 ? std::stoul(argv[3]) : 0;
+    const std::string precision      = argc > 4 ? argv[4] : "both";
+    if (precision != "both" && precision != "float" && precision != "double")
+        throw std::invalid_argument("precision must be float, double, or both");
+    const auto run = [&](size_t count)
     {
-        measure<float>(source_count, threads);
-        measure<double>(source_count, threads);
-    }
+        if (precision != "double") measure<float>(count, threads, transform);
+        if (precision != "float") measure<double>(count, threads, transform);
+    };
+    if (selected_count)
+        run(selected_count);
+    else
+        for (size_t count : {256, 1024, 4096}) run(count);
 }

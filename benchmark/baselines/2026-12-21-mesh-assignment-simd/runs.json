@@ -1,0 +1,382 @@
+[
+  {
+    "trial": 0,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "real",
+      "0"
+    ],
+    "started_unix": 1797888743.729832,
+    "elapsed_seconds": 7.600111961364746,
+    "load_average": [
+      2.93,
+      3.92,
+      3.19
+    ]
+  },
+  {
+    "trial": 0,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "real",
+      "0"
+    ],
+    "started_unix": 1797888751.3302903,
+    "elapsed_seconds": 8.229949474334717,
+    "load_average": [
+      3.46,
+      4.0,
+      3.23
+    ]
+  },
+  {
+    "trial": 0,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "complex",
+      "0"
+    ],
+    "started_unix": 1797888759.560642,
+    "elapsed_seconds": 7.189254283905029,
+    "load_average": [
+      3.26,
+      3.95,
+      3.22
+    ]
+  },
+  {
+    "trial": 0,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "complex",
+      "0"
+    ],
+    "started_unix": 1797888766.7502613,
+    "elapsed_seconds": 7.89834189414978,
+    "load_average": [
+      3.52,
+      3.98,
+      3.24
+    ]
+  },
+  {
+    "trial": 1,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "complex",
+      "1"
+    ],
+    "started_unix": 1797888774.649016,
+    "elapsed_seconds": 7.927184343338013,
+    "load_average": [
+      3.72,
+      4.02,
+      3.25
+    ]
+  },
+  {
+    "trial": 1,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "complex",
+      "1"
+    ],
+    "started_unix": 1797888782.576874,
+    "elapsed_seconds": 7.4733641147613525,
+    "load_average": [
+      3.54,
+      3.97,
+      3.24
+    ]
+  },
+  {
+    "trial": 1,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "real",
+      "1"
+    ],
+    "started_unix": 1797888790.050669,
+    "elapsed_seconds": 8.265385150909424,
+    "load_average": [
+      4.62,
+      4.19,
+      3.32
+    ]
+  },
+  {
+    "trial": 1,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "real",
+      "1"
+    ],
+    "started_unix": 1797888798.316506,
+    "elapsed_seconds": 6.869278907775879,
+    "load_average": [
+      4.45,
+      4.16,
+      3.32
+    ]
+  },
+  {
+    "trial": 2,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "real",
+      "2"
+    ],
+    "started_unix": 1797888805.1861706,
+    "elapsed_seconds": 6.764416933059692,
+    "load_average": [
+      4.69,
+      4.22,
+      3.35
+    ]
+  },
+  {
+    "trial": 2,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "real",
+      "2"
+    ],
+    "started_unix": 1797888811.9510822,
+    "elapsed_seconds": 8.989654541015625,
+    "load_average": [
+      5.03,
+      4.3,
+      3.38
+    ]
+  },
+  {
+    "trial": 2,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "complex",
+      "2"
+    ],
+    "started_unix": 1797888820.941266,
+    "elapsed_seconds": 7.50048828125,
+    "load_average": [
+      4.88,
+      4.29,
+      3.39
+    ]
+  },
+  {
+    "trial": 2,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "complex",
+      "2"
+    ],
+    "started_unix": 1797888828.4422646,
+    "elapsed_seconds": 9.065689325332642,
+    "load_average": [
+      4.97,
+      4.32,
+      3.4
+    ]
+  },
+  {
+    "trial": 3,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "complex",
+      "3"
+    ],
+    "started_unix": 1797888837.508443,
+    "elapsed_seconds": 8.14376187324524,
+    "load_average": [
+      4.81,
+      4.31,
+      3.41
+    ]
+  },
+  {
+    "trial": 3,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "complex",
+      "3"
+    ],
+    "started_unix": 1797888845.6528544,
+    "elapsed_seconds": 7.02625036239624,
+    "load_average": [
+      4.68,
+      4.3,
+      3.41
+    ]
+  },
+  {
+    "trial": 3,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "real",
+      "3"
+    ],
+    "started_unix": 1797888852.6798337,
+    "elapsed_seconds": 8.317671298980713,
+    "load_average": [
+      4.78,
+      4.33,
+      3.43
+    ]
+  },
+  {
+    "trial": 3,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "real",
+      "3"
+    ],
+    "started_unix": 1797888860.9980462,
+    "elapsed_seconds": 6.751400947570801,
+    "load_average": [
+      4.57,
+      4.3,
+      3.43
+    ]
+  },
+  {
+    "trial": 4,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "real",
+      "4"
+    ],
+    "started_unix": 1797888867.7499578,
+    "elapsed_seconds": 6.664332866668701,
+    "load_average": [
+      4.61,
+      4.31,
+      3.44
+    ]
+  },
+  {
+    "trial": 4,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "real",
+      "4"
+    ],
+    "started_unix": 1797888874.4147246,
+    "elapsed_seconds": 8.233870029449463,
+    "load_average": [
+      4.72,
+      4.34,
+      3.45
+    ]
+  },
+  {
+    "trial": 4,
+    "command": [
+      "taskset",
+      "-c",
+      "2,3,4,5",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "4",
+      "complex",
+      "4"
+    ],
+    "started_unix": 1797888882.6495895,
+    "elapsed_seconds": 6.31027889251709,
+    "load_average": [
+      4.54,
+      4.31,
+      3.45
+    ]
+  },
+  {
+    "trial": 4,
+    "command": [
+      "taskset",
+      "-c",
+      "2",
+      "/home/moritz/SCME/libewald/build/simd-double/benchmark_charge_pme_simd",
+      "1",
+      "complex",
+      "4"
+    ],
+    "started_unix": 1797888888.960352,
+    "elapsed_seconds": 7.697287321090698,
+    "load_average": [
+      4.73,
+      4.36,
+      3.47
+    ]
+  }
+]

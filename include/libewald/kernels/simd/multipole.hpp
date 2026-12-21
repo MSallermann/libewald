@@ -60,6 +60,7 @@ class MultipoleKernel : public Base
     using real_space_preparation_kernel        = MultipoleKernel;
     using real_space_contraction_kernel        = MultipoleKernel;
     using reciprocal_strain_preparation_kernel = MultipoleKernel;
+    using mesh_decomposition_kernel            = MultipoleKernel;
 
     explicit MultipoleKernel(Real alpha, std::size_t tile_size = 32, MultipoleOptions options = {})
         : Base(alpha, options), tile_size_(tile_size)

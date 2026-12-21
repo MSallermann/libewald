@@ -1,0 +1,18 @@
+Test project /home/moritz/SCME/libewald/build/simd-double
+    Start 1: libewald_public_api
+1/2 Test #1: libewald_public_api ..............   Passed    0.00 sec
+    Start 2: libewald_cpp
+2/2 Test #2: libewald_cpp .....................   Passed    0.54 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.55 sec
+
+All tests passed (351543 assertions in 162 test cases)
+
+Randomness seeded to: 2631123879
+===============================================================================
+All tests passed (15336 assertions in 5 test cases)
+
+
+CUDA 12.4 sm_75 bridge compilation: exit 0

@@ -1,0 +1,72 @@
+{
+  "baseline_commit": "5fd38e89134953f4a712e7f9b32fd6d9304a0b54",
+  "compiler": "g++-13 (Ubuntu 13.1.0-8ubuntu1~20.04.2) 13.1.0",
+  "cpu": "Intel Core i7-10750H",
+  "highway": "1.4.0",
+  "fftw": "3.3.10",
+  "flags": [
+    "-std=gnu++20",
+    "-O3",
+    "-DNDEBUG",
+    "-march=native",
+    "-ffp-contract=off",
+    "-fopenmp"
+  ],
+  "governor": "powersave",
+  "turbo": true,
+  "baseline_commands": {
+    "compile": [
+      "/usr/bin/g++-13",
+      "-I/home/moritz/SCME/libewald/build/simd-double/baseline-headers/include",
+      "-DHWY_SHARED_DEFINE",
+      "-DLIBEWALD_HAS_FFTW=1",
+      "-DTOOLCHAIN_MISS_ASM_HWCAP_H",
+      "-I/home/moritz/SCME/libewald/include",
+      "-isystem",
+      "/home/moritz/micromamba/envs/common/include",
+      "-isystem",
+      "/home/moritz/micromamba/envs/manim/include",
+      "-march=native",
+      "-ffp-contract=off",
+      "-O3",
+      "-DNDEBUG",
+      "-std=gnu++20",
+      "-fopenmp",
+      "-o",
+      "/home/moritz/SCME/libewald/build/simd-double/pme-baseline-matched.o",
+      "-c",
+      "/home/moritz/SCME/libewald/benchmark/benchmark_interpolation_pme_simd.cpp"
+    ],
+    "compile_directory": "/home/moritz/SCME/libewald/build/simd-double",
+    "link": [
+      "/usr/bin/g++-13",
+      "-march=native",
+      "-ffp-contract=off",
+      "-O3",
+      "-DNDEBUG",
+      "-Wl,--no-as-needed",
+      "/home/moritz/SCME/libewald/build/simd-double/pme-baseline-matched.o",
+      "-o",
+      "pme-baseline-matched",
+      "-Wl,-rpath,/home/moritz/micromamba/envs/common/lib:/home/moritz/micromamba/envs/manim/lib",
+      "libewald.a",
+      "/home/moritz/micromamba/envs/common/lib/libfftw3.so",
+      "/home/moritz/micromamba/envs/common/lib/libfftw3f.so",
+      "/home/moritz/micromamba/envs/common/lib/libfftw3_omp.so",
+      "/home/moritz/micromamba/envs/common/lib/libfftw3f_omp.so",
+      "/usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so",
+      "/usr/lib/x86_64-linux-gnu/libpthread.so",
+      "/home/moritz/micromamba/envs/manim/lib/libhwy.so.1.4.0"
+    ],
+    "link_directory": "/home/moritz/SCME/libewald/build/simd-double"
+  },
+  "after_link_command": "/usr/bin/g++-13 -march=native -ffp-contract=off -O3 -DNDEBUG -Wl,--no-as-needed CMakeFiles/benchmark_interpolation_pme_simd.dir/benchmark/benchmark_interpolation_pme_simd.cpp.o -o benchmark_interpolation_pme_simd  -Wl,-rpath,/home/moritz/micromamba/envs/common/lib:/home/moritz/micromamba/envs/manim/lib libewald.a /home/moritz/micromamba/envs/common/lib/libfftw3.so /home/moritz/micromamba/envs/common/lib/libfftw3f.so /home/moritz/micromamba/envs/common/lib/libfftw3_omp.so /home/moritz/micromamba/envs/common/lib/libfftw3f_omp.so /usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so /usr/lib/x86_64-linux-gnu/libpthread.so /home/moritz/micromamba/envs/manim/lib/libhwy.so.1.4.0",
+  "validation": {
+    "cpp_test_cases": 161,
+    "cpp_assertions": 336219,
+    "asan_ubsan_cases": 11,
+    "asan_ubsan_assertions": 72083,
+    "leak_detection": "disabled: LeakSanitizer cannot inspect threads in this sandbox",
+    "cuda_bridge": "compiled with CUDA 12.4, sm_75; no GPU runtime test"
+  }
+}

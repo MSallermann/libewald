@@ -112,6 +112,60 @@ struct ScatterParticles
     }
 };
 
+/** @brief Assign sources using independent component grids when they fill the host workers.
+ * Each component range sees particles in their original order, so no atomic
+ * writes or per-thread mesh copies are needed. Smaller source tensors and
+ * device executors retain particle-parallel assignment.
+ */
+template <class Interpolation, class Positions, class Sources, class Mesh, class Executor>
+void submit_mesh_scatter(const Interpolation&                                     interpolation,
+                         const PeriodicCell<typename Interpolation::scalar_type>& cell,
+                         GridShape                                                shape,
+                         const Positions&                                         positions,
+                         const Sources&                                           sources,
+                         Mesh                                                     mesh,
+                         const Executor&                                          executor)
+{
+    const auto points = shape.point_count();
+    if constexpr (HostExecutionPolicy<Executor> && Sources::tensor_size > 1)
+    {
+        const auto workers = executor.concurrency();
+        if (workers > 1 && Sources::tensor_size >= workers)
+        {
+            // Aim for at least two ranges per worker, with small component
+            // groups to reuse stencils without streaming across the whole mesh.
+            const auto block = std::min<std::size_t>(
+                8, std::max<std::size_t>(1, Sources::tensor_size / workers / 2));
+            executor.for_each(mesh.size(), ClearMesh<Mesh>{mesh});
+            executor.for_each((Sources::tensor_size + block - 1) / block,
+                              [&](std::size_t range)
+                              {
+                                  const auto first = range * block;
+                                  const auto count = std::min(block, Sources::tensor_size - first);
+                                  for (std::size_t particle = 0; particle < positions.size();
+                                       ++particle)
+                                      scatter_particle(interpolation,
+                                                       cell,
+                                                       shape,
+                                                       points,
+                                                       positions[particle],
+                                                       sources[particle],
+                                                       mesh,
+                                                       AddMeshValue{},
+                                                       first,
+                                                       count);
+                              });
+            return;
+        }
+    }
+    ExecutionAlgorithms<Executor>::scatter(
+        positions.size(),
+        ScatterParticles<Interpolation, Positions, Sources, Executor>{
+            interpolation, cell, shape, points, positions, sources},
+        mesh,
+        executor);
+}
+
 /** @brief Gather an entire particle result with one executor invocation.
  * This path avoids cross-thread reductions for small outputs and preserves
  * arbitrary interpolation policies that cannot use the B-spline-specific

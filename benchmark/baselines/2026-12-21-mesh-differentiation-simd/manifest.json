@@ -1,0 +1,83 @@
+{
+  "comparison": "Same-binary ordinary vs SIMD interpolation; for mesh weights simd_kernel/simd isolates the newly implemented gather",
+  "cpu": "Intel Core i7-10750H",
+  "compiler": "GCC 13.1.0",
+  "highway": "1.4.0",
+  "fftw": "3.3.10",
+  "double_lanes": 4,
+  "compile": [
+    "/usr/bin/g++-13",
+    "-DHWY_SHARED_DEFINE",
+    "-DLIBEWALD_HAS_FFTW=1",
+    "-DTOOLCHAIN_MISS_ASM_HWCAP_H",
+    "-I/home/moritz/SCME/libewald/include",
+    "-isystem",
+    "/home/moritz/micromamba/envs/common/include",
+    "-isystem",
+    "/home/moritz/micromamba/envs/manim/include",
+    "-march=native",
+    "-ffp-contract=off",
+    "-O3",
+    "-DNDEBUG",
+    "-std=gnu++20",
+    "-fopenmp",
+    "-o",
+    "CMakeFiles/benchmark_charge_pme_simd.dir/benchmark/benchmark_charge_pme_simd.cpp.o",
+    "-c",
+    "/home/moritz/SCME/libewald/benchmark/benchmark_charge_pme_simd.cpp"
+  ],
+  "compile_directory": "/home/moritz/SCME/libewald/build/simd-double",
+  "link": [
+    "/usr/bin/g++-13",
+    "-march=native",
+    "-ffp-contract=off",
+    "-O3",
+    "-DNDEBUG",
+    "-Wl,--no-as-needed",
+    "CMakeFiles/benchmark_charge_pme_simd.dir/benchmark/benchmark_charge_pme_simd.cpp.o",
+    "-o",
+    "benchmark_charge_pme_simd",
+    "-Wl,-rpath,/home/moritz/micromamba/envs/common/lib:/home/moritz/micromamba/envs/manim/lib",
+    "libewald.a",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3f.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3_omp.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3f_omp.so",
+    "/usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so",
+    "/usr/lib/x86_64-linux-gnu/libpthread.so",
+    "/home/moritz/micromamba/envs/manim/lib/libhwy.so.1.4.0"
+  ],
+  "link_directory": "/home/moritz/SCME/libewald/build/simd-double",
+  "file_sha256": {
+    "include/libewald/detail/mesh/differentiated.hpp": "3ea9427d5ec02bdb9778881ff60e6fb2f81c46a4990bf85e9643c1385bd21acc",
+    "include/libewald/ewald/mesh/simd/interpolation.hpp": "371dd05121b116941cdb1458cc0071a8572c6d3e1696f8a27f02e67ec435cc5d",
+    "include/libewald/kernels/simd/multipole.hpp": "09b78e9cdc09623d909c6ba2ef6e9ca0646b1b65f9eac69f08aaf8d0e89e06ef",
+    "tests/cpp/test_mesh_simd.cpp": "547c89bf248905e56b10cbce2a97c80d56818078098c0df054b751285ba366d3",
+    "benchmark/benchmark_charge_pme_simd.cpp": "37ed47791f0881299201443e2a219898e6666c9b89d1679cc18285ecc50a57cd",
+    "build/simd-double/benchmark_charge_pme_simd": "ec457428e81c5a59d04c8cbe885177c043613c445c7476a18b6a897e251ff694",
+    "benchmark/reciprocal_profile/instrument.py": "ec2054b507eaf2b1a8ec0defa002ea9a72c9d22198046da2b8c98227ed7a3193",
+    "benchmark/baselines/2026-12-21-mesh-differentiation-simd/profile.py": "0e1954d21c3c719aeecbe95a375ccc491e85211326b30a3a7d0a39858b664af6",
+    "build/mesh-differentiation-simd/profile/profile": "2f7774d12abfc568b2549084cf625abbf5b214be8c431d28aec1edb6b6496af9"
+  },
+  "validation": {
+    "cpp_cases": 164,
+    "cpp_assertions": 521787,
+    "public_api": "passed",
+    "asan_ubsan_cases": 2,
+    "asan_ubsan_assertions": 173600,
+    "highway_scalar_target_cases": 2,
+    "highway_scalar_target_assertions": 173600
+  },
+  "measurements": {
+    "samples": 7560,
+    "trials_per_configuration": 5,
+    "samples_per_variant_case": 7,
+    "maximum_scaled_error": 6.43929354283e-15
+  },
+  "profile": {
+    "trials": 3,
+    "samples": 1134,
+    "threads": 4,
+    "transform": "real"
+  }
+}

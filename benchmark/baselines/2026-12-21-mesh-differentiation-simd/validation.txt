@@ -1,0 +1,31 @@
+== ctest.log ==
+Test project /home/moritz/SCME/libewald/build/simd-double
+    Start 1: libewald_public_api
+1/2 Test #1: libewald_public_api ..............   Passed    0.00 sec
+    Start 2: libewald_cpp
+2/2 Test #2: libewald_cpp .....................   Passed    0.65 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.66 sec
+
+== focused.log ==
+Filters: [mesh] [simd]
+Randomness seeded to: 375113668
+===============================================================================
+All tests passed (175844 assertions in 3 test cases)
+
+
+== sanitized.log ==
+Randomness seeded to: 495360882
+===============================================================================
+All tests passed (173600 assertions in 2 test cases)
+
+
+== scalar-target.log ==
+Randomness seeded to: 1905758715
+===============================================================================
+All tests passed (173600 assertions in 2 test cases)
+
+
+Full C++ suite: 521787 assertions in 164 test cases.

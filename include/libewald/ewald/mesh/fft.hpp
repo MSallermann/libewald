@@ -58,6 +58,11 @@ class SpatialView
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t size() const noexcept { return count_; }
     /// @brief Borrow the underlying FFT allocation.
     [[nodiscard]] LIBEWALD_HOST_DEVICE Real* data() const noexcept { return data_; }
+    /// @brief Borrow a physical z row, including its native FFT padding.
+    [[nodiscard]] LIBEWALD_HOST_DEVICE Real* row_data(std::size_t row) const noexcept
+    {
+        return data_ + row * pitch_;
+    }
     /// @brief Scalar stride between adjacent spatial values within one z row.
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t value_stride() const noexcept { return stride_; }
     [[nodiscard]] LIBEWALD_HOST_DEVICE Real&       real(std::size_t i) const noexcept

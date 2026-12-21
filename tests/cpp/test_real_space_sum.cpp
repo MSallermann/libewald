@@ -114,3 +114,75 @@ TEST_CASE("Real-space sum validates its input sizes and cutoff", "[real_space_su
                                            libewald::AllPairsNeighborList(empty_positions.size())),
         std::invalid_argument);
 }
+
+TEST_CASE("All-pairs traversal preserves image order and row partitioning", "[real_space_sum]")
+{
+    const auto check = []<class Real>()
+    {
+        using namespace libewald;
+        Tensor<Real, 3, 3> lattice;
+        lattice(0, 0) = Real{2};
+        lattice(1, 1) = Real{3};
+        lattice(2, 2) = Real{-2};
+        lattice(0, 1) = Real{.5};
+        lattice(1, 2) = Real{.25};
+        const PeriodicCell<Real> cell(lattice);
+        // Negative particle stride, unwrapped coordinates and coincident particles.
+        Real                     storage[25]{};
+        TensorFieldView<Real, 3> positions(storage + 20, 5, {-5, 1});
+        for (std::size_t p = 0; p < positions.size(); ++p)
+            for (std::size_t a = 0; a < 3; ++a) positions(p, a) = Real(.125 * p + .25 * a);
+        for (std::size_t a = 0; a < 3; ++a)
+        {
+            positions(1, a) = positions(0, a);
+            positions(3, a) += 3 * lattice(a, 1) - 2 * lattice(a, 2);
+        }
+        for (Real cutoff : {Real{.25}, Real{2}, Real{4}})
+        {
+            const auto translations = real_space_lattice_translations(cell, cutoff);
+            const auto rows =
+                AllPairsNeighborList(positions.size())
+                    .with_translations(translations.data(), translations.size(), sizeof(Real));
+            for (std::size_t target = 0; target < positions.size(); ++target)
+                for (std::size_t stride : {1, 2, 7})
+                    for (std::size_t first = 0; first < stride; ++first)
+                    {
+                        using Entry = std::pair<std::size_t, Tensor<Real, 3>>;
+                        std::vector<Entry> expected, actual;
+                        const auto         row = rows.neighbors(target);
+                        for (std::size_t i = first; i < row.size(); i += stride)
+                        {
+                            const auto      entry = row[i];
+                            Tensor<Real, 3> displacement;
+                            for (std::size_t a = 0; a < 3; ++a)
+                                displacement(a) = positions(target, a) - positions(entry.source, a);
+                            auto image = detail::centered_displacement(cell, displacement);
+                            for (std::size_t a = 0; a < 3; ++a)
+                                image(a) += translations[entry.translation](a);
+                            if (detail::squared_norm(image) <= cutoff * cutoff &&
+                                (target != entry.source || !detail::is_zero_vector(image)))
+                                expected.emplace_back(entry.source, image);
+                        }
+                        detail::visit_real_space_pairs(
+                            cell,
+                            cutoff,
+                            positions,
+                            rows,
+                            target,
+                            [&](std::size_t source, const auto& image)
+                            { actual.emplace_back(source, image); },
+                            first,
+                            stride);
+                        REQUIRE(actual.size() == expected.size());
+                        for (std::size_t i = 0; i < actual.size(); ++i)
+                        {
+                            REQUIRE(actual[i].first == expected[i].first);
+                            for (std::size_t a = 0; a < 3; ++a)
+                                REQUIRE(actual[i].second(a) == expected[i].second(a));
+                        }
+                    }
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}

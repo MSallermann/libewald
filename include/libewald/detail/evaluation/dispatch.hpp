@@ -587,12 +587,7 @@ class KernelModel final
                 differential_->scatter(g, p, s, input, e);
                 return;
             }
-        Algorithms::scatter(
-            p.size(),
-            libewald::detail::ScatterParticles<Interpolation, decltype(p), decltype(s), Executor>{
-                g.interpolation, g.cell, g.grid, g.grid.point_count(), p, s},
-            input,
-            e);
+        libewald::detail::submit_mesh_scatter(g.interpolation, g.cell, g.grid, p, s, input, e);
     }
     void modes(const G&          g,
                ComplexView<Real> input,

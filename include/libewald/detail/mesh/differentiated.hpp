@@ -282,41 +282,78 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                  SpatialView<Real> mesh,
                  const Executor&   executor) const
     {
-        visit_differential_interpolation(
-            g.interpolation,
-            [&](auto fixed)
-            {
-                (void)fixed;
-                if constexpr (requires {
-                                  requires(decltype(fixed)::order >= SourceMap::max_order + 2);
-                                  derivative_stencil<SourceMap::max_order>(
-                                      fixed, g.cell, g.grid, Tensor<Real, 3>{});
-                              })
+        if constexpr (HostExecutionPolicy<Executor> && requires {
+                          g.interpolation.template scatter_differential_slab<PreparedSource>(
+                              g.cell,
+                              g.grid,
+                              source_terms.data(),
+                              source_terms.size(),
+                              positions,
+                              sources,
+                              mesh,
+                              std::size_t{},
+                              std::size_t{});
+                      })
+        {
+            // Each worker owns complete x planes in every core channel. Scanning
+            // the particles per slab avoids atomics and particle-sized scratch;
+            // SIMD row updates never overlap another worker's writes.
+            executor.for_each(mesh.size(), ClearMesh<SpatialView<Real>>{mesh});
+            const auto slabs = std::min(executor.concurrency(), g.grid.x);
+            executor.for_each(
+                slabs,
+                [&](std::size_t slab)
                 {
-                    using Task =
-                        DifferentialScatter<decltype(fixed), PreparedSource, Positions, Sources>;
-                    // A CPU worker amortizes its stencil over the full particle.
-                    // GPU workers own x slices for derivative sources, exposing
-                    // independent rows without component splitting. Zeroth-order
-                    // maps have little contraction work: repeating their stencil
-                    // across slices costs more than it saves on larger systems.
-                    constexpr auto partitions =
-                        HostExecutionPolicy<Executor> || PreparedSource::max_order == 0
-                            ? 1
-                            : decltype(fixed)::order;
-                    ExecutionAlgorithms<Executor>::scatter(positions.size() * partitions,
-                                                           Task{fixed,
-                                                                g.cell,
-                                                                g.grid,
-                                                                source_terms.data(),
-                                                                source_terms.size(),
-                                                                positions,
-                                                                sources,
-                                                                partitions},
-                                                           mesh,
-                                                           executor);
-                }
-            });
+                    g.interpolation.template scatter_differential_slab<PreparedSource>(
+                        g.cell,
+                        g.grid,
+                        source_terms.data(),
+                        source_terms.size(),
+                        positions,
+                        sources,
+                        mesh,
+                        g.grid.x * slab / slabs,
+                        g.grid.x * (slab + 1) / slabs);
+                });
+        }
+        else
+            visit_differential_interpolation(
+                g.interpolation,
+                [&](auto fixed)
+                {
+                    (void)fixed;
+                    if constexpr (requires {
+                                      requires(decltype(fixed)::order >= SourceMap::max_order + 2);
+                                      derivative_stencil<SourceMap::max_order>(
+                                          fixed, g.cell, g.grid, Tensor<Real, 3>{});
+                                  })
+                    {
+                        using Task = DifferentialScatter<decltype(fixed),
+                                                         PreparedSource,
+                                                         Positions,
+                                                         Sources>;
+                        // A CPU worker amortizes its stencil over the full particle.
+                        // GPU workers own x slices for derivative sources, exposing
+                        // independent rows without component splitting. Zeroth-order
+                        // maps have little contraction work: repeating their stencil
+                        // across slices costs more than it saves on larger systems.
+                        constexpr auto partitions =
+                            HostExecutionPolicy<Executor> || PreparedSource::max_order == 0
+                                ? 1
+                                : decltype(fixed)::order;
+                        ExecutionAlgorithms<Executor>::scatter(positions.size() * partitions,
+                                                               Task{fixed,
+                                                                    g.cell,
+                                                                    g.grid,
+                                                                    source_terms.data(),
+                                                                    source_terms.size(),
+                                                                    positions,
+                                                                    sources,
+                                                                    partitions},
+                                                               mesh,
+                                                               executor);
+                    }
+                });
     }
     template <class Geometry>
     void modes(const Geometry&   g,
@@ -341,6 +378,40 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                 SpatialView<Real> mesh,
                 const Executor&   executor) const
     {
+        if constexpr (HostExecutionPolicy<Executor> && requires {
+                          g.interpolation.preferred_gather_batch_size();
+                          g.interpolation.template gather_differential_batch<PreparedResult, Add>(
+                              g.cell,
+                              g.grid,
+                              result_terms.data(),
+                              result_terms.size(),
+                              positions,
+                              mesh,
+                              results,
+                              std::size_t{},
+                              std::size_t{});
+                      })
+        {
+            const auto batch =
+                std::max<std::size_t>(1, g.interpolation.preferred_gather_batch_size());
+            executor.for_each(
+                (positions.size() + batch - 1) / batch,
+                [&](std::size_t i)
+                {
+                    const auto first = i * batch;
+                    g.interpolation.template gather_differential_batch<PreparedResult, Add>(
+                        g.cell,
+                        g.grid,
+                        result_terms.data(),
+                        result_terms.size(),
+                        positions,
+                        mesh,
+                        results,
+                        first,
+                        std::min(batch, positions.size() - first));
+                });
+            return;
+        }
         visit_differential_interpolation(
             g.interpolation,
             [&](auto fixed)

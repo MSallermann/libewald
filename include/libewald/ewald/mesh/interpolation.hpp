@@ -511,9 +511,15 @@ namespace detail
 // Resolve padded/interleaved storage once per z row. Custom mesh buffers only
 // need real(index); they retain their original logical-index access semantics.
 template <bool Strided = true, class Mesh>
-LIBEWALD_HOST_DEVICE auto mesh_row(Mesh& mesh, std::size_t base)
+LIBEWALD_HOST_DEVICE auto mesh_row(Mesh& mesh, std::size_t row_index, std::size_t row_extent)
 {
-    if constexpr (Strided && requires { mesh.value_stride(); })
+    const auto base = row_index * row_extent;
+    if constexpr (Strided && requires {
+                      mesh.row_data(row_index);
+                      mesh.value_stride();
+                  })
+        return StridedMeshRow{mesh.row_data(row_index), mesh.value_stride()};
+    else if constexpr (Strided && requires { mesh.value_stride(); })
     {
         auto* values = &mesh.real(base);
         return StridedMeshRow{values, mesh.value_stride()};
@@ -523,7 +529,8 @@ LIBEWALD_HOST_DEVICE auto mesh_row(Mesh& mesh, std::size_t base)
 }
 
 // The executor selects ordinary or atomic addition. CPU and CUDA evaluate
-// exactly the same assignment stencil.
+// exactly the same assignment stencil. A component range permits host tasks
+// to own disjoint grids without duplicating interpolation arithmetic.
 template <class Interpolation, class Position, class Source, class Mesh, class Add>
 LIBEWALD_HOST_DEVICE void scatter_particle(
     const Interpolation&                                     interpolation,
@@ -533,7 +540,9 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     const Position&                                          position,
     const Source&                                            source,
     Mesh&                                                    mesh,
-    Add                                                      add)
+    Add                                                      add,
+    std::size_t                                              first_component = 0,
+    std::size_t                                              component_count = Source::size)
 {
 #if defined(__CUDA_ARCH__) || (defined(__HIP_DEVICE_COMPILE__) && __HIP_DEVICE_COMPILE__)
     // Hoisting rows benefits scalar GPU assignment. Multi-component trials
@@ -551,7 +560,18 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     {
         interpolation.visit(
             [&](const auto& fixed)
-            { scatter_particle(fixed, cell, shape, points, position, source, mesh, add); });
+            {
+                scatter_particle(fixed,
+                                 cell,
+                                 shape,
+                                 points,
+                                 position,
+                                 source,
+                                 mesh,
+                                 add,
+                                 first_component,
+                                 component_count);
+            });
         return;
     }
     const auto offsets = logical_offsets<0, Source::rank>(source);
@@ -569,7 +589,7 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
         using Separable               = typename Interpolation::separable_interpolation;
         constexpr std::size_t Order   = Separable::order;
         const auto            stencil = interpolation.stencil(cell, shape, position);
-        for (std::size_t c = 0; c < Source::size; ++c)
+        for (std::size_t c = first_component; c < first_component + component_count; ++c)
         {
             const Real source_value = source.data()[offsets[c]];
             for (std::size_t x = 0; x < Order; ++x)
@@ -577,9 +597,8 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
                 {
                     const Real xy_weight = stencil.weights[0][x] * stencil.weights[1][y];
                     const auto base =
-                        c * points +
-                        (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
-                    const auto row = mesh_row<row_scatter>(mesh, base);
+                        (c * shape.x + stencil.indices[0][x]) * shape.y + stencil.indices[1][y];
+                    const auto row = mesh_row<row_scatter>(mesh, base, shape.z);
                     for (std::size_t z = 0; z < Order; ++z)
                     {
                         add(row(stencil.indices[2][z]),
@@ -591,16 +610,17 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     else
     {
         std::array<Real, Source::size> source_values{};
-        for (std::size_t c = 0; c < Source::size; ++c) source_values[c] = source.data()[offsets[c]];
-        interpolation.for_each_point(cell,
-                                     shape,
-                                     position,
-                                     [&](std::size_t point, Real weight)
-                                     {
-                                         for (std::size_t c = 0; c < Source::size; ++c)
-                                             add(mesh.real(c * points + point),
-                                                 weight * source_values[c]);
-                                     });
+        for (std::size_t c = first_component; c < first_component + component_count; ++c)
+            source_values[c] = source.data()[offsets[c]];
+        interpolation.for_each_point(
+            cell,
+            shape,
+            position,
+            [&](std::size_t point, Real weight)
+            {
+                for (std::size_t c = first_component; c < first_component + component_count; ++c)
+                    add(mesh.real(c * points + point), weight * source_values[c]);
+            });
     }
 }
 
@@ -649,9 +669,8 @@ LIBEWALD_HOST_DEVICE void gather_particle(
                 for (std::size_t y = 0; y < stencil.indices[1].size(); ++y)
                 {
                     const auto base =
-                        c * points +
-                        (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
-                    const auto row = mesh_row(mesh, base);
+                        (c * shape.x + stencil.indices[0][x]) * shape.y + stencil.indices[1][y];
+                    const auto row = mesh_row(mesh, base, shape.z);
                     Real       z_sum{};
                     for (std::size_t z = 0; z < stencil.indices[2].size(); ++z)
                         z_sum += stencil.weights[2][z] * row(stencil.indices[2][z]);

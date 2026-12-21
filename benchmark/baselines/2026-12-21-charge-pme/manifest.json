@@ -1,0 +1,61 @@
+{
+  "comparison": "ordinary optimized API vs explicit Highway kernels/interpolation, same binary",
+  "cpu": "Intel Core i7-10750H",
+  "compiler": "GCC 13.1.0",
+  "highway": "1.4.0",
+  "fftw": "3.3.10",
+  "double_lanes": 4,
+  "compile": [
+    "/usr/bin/g++-13",
+    "-DHWY_SHARED_DEFINE",
+    "-DLIBEWALD_HAS_FFTW=1",
+    "-DTOOLCHAIN_MISS_ASM_HWCAP_H",
+    "-I/home/moritz/SCME/libewald/include",
+    "-isystem",
+    "/home/moritz/micromamba/envs/common/include",
+    "-isystem",
+    "/home/moritz/micromamba/envs/manim/include",
+    "-march=native",
+    "-ffp-contract=off",
+    "-O3",
+    "-DNDEBUG",
+    "-std=gnu++20",
+    "-fopenmp",
+    "-o",
+    "CMakeFiles/benchmark_charge_pme_simd.dir/benchmark/benchmark_charge_pme_simd.cpp.o",
+    "-c",
+    "/home/moritz/SCME/libewald/benchmark/benchmark_charge_pme_simd.cpp"
+  ],
+  "compile_directory": "/home/moritz/SCME/libewald/build/simd-double",
+  "link": [
+    "/usr/bin/g++-13",
+    "-march=native",
+    "-ffp-contract=off",
+    "-O3",
+    "-DNDEBUG",
+    "-Wl,--no-as-needed",
+    "CMakeFiles/benchmark_charge_pme_simd.dir/benchmark/benchmark_charge_pme_simd.cpp.o",
+    "-o",
+    "benchmark_charge_pme_simd",
+    "-Wl,-rpath,/home/moritz/micromamba/envs/common/lib:/home/moritz/micromamba/envs/manim/lib",
+    "libewald.a",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3f.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3_omp.so",
+    "/home/moritz/micromamba/envs/common/lib/libfftw3f_omp.so",
+    "/usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so",
+    "/usr/lib/x86_64-linux-gnu/libpthread.so",
+    "/home/moritz/micromamba/envs/manim/lib/libhwy.so.1.4.0"
+  ],
+  "link_directory": "/home/moritz/SCME/libewald/build/simd-double",
+  "file_sha256": {
+    "include/libewald/kernels/simd/multipole.hpp": "09b78e9cdc09623d909c6ba2ef6e9ca0646b1b65f9eac69f08aaf8d0e89e06ef",
+    "benchmark/benchmark_charge_pme_simd.cpp": "37ed47791f0881299201443e2a219898e6666c9b89d1679cc18285ecc50a57cd",
+    "build/simd-double/benchmark_charge_pme_simd": "bb52d59a187e3938f1b07059e0735ee6cc2e574d0b848953e168e6708168bbca"
+  },
+  "validation": {
+    "cpp_cases": 163,
+    "cpp_assertions": 352663,
+    "public_api": "passed"
+  }
+}
