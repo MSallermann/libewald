@@ -1,0 +1,2 @@
+// Compile the shared numerical regression through the HIP execution adapter.
+#include "@LIBEWALD_GPU_TEST_SOURCE@"

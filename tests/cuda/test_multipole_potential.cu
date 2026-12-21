@@ -1,4 +1,5 @@
-#include <cuda_runtime.h>
+#include "../common/gpu_backend.hpp"
+using namespace test_support;
 
 #include <cmath>
 #include <cstdio>
@@ -11,11 +12,11 @@
 
 namespace
 {
-void check_cuda(cudaError_t status)
+void check_cuda(gpuError_t status)
 {
-    if (status != cudaSuccess)
+    if (status != gpuSuccess)
     {
-        std::fprintf(stderr, "%s\n", cudaGetErrorString(status));
+        std::fprintf(stderr, "%s\n", gpuGetErrorString(status));
         std::exit(1);
     }
 }
@@ -92,9 +93,9 @@ void compare(double* device, libewald::MultipoleOptions options = {})
     const auto                                         self = kernel.prepare_self();
     const auto expected = evaluate<Kernel>(kernel, bundle, self);
     evaluate_device<Kernel><<<1, 1>>>(kernel, bundle, self, device);
-    check_cuda(cudaGetLastError());
+    check_cuda(gpuGetLastError());
     double actual[25];
-    check_cuda(cudaMemcpy(actual, device, sizeof actual, cudaMemcpyDeviceToHost));
+    check_cuda(gpuMemcpy(actual, device, sizeof actual, gpuMemcpyDeviceToHost));
     for (std::size_t c = 0; c < expected.size; ++c)
         if (!std::isfinite(actual[c]) ||
             std::abs(actual[c] - expected(c)) > 2e-10 * (1 + std::abs(expected(c))))
@@ -130,15 +131,15 @@ void compare_representations(double* device)
 int main()
 {
     int count = 0;
-    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) return 77;
+    if (gpuGetDeviceCount(&count) != gpuSuccess || count == 0) return 77;
     double* device = nullptr;
-    check_cuda(cudaMalloc(&device, 25 * sizeof(double)));
+    check_cuda(gpuMalloc(&device, 25 * sizeof(double)));
     compare_representations<0>(device);
     compare_representations<1>(device);
     compare_representations<2>(device);
     compare_representations<3>(device);
     compare_representations<4>(device);
-    check_cuda(cudaFree(device));
+    check_cuda(gpuFree(device));
     std::puts(
-        "CUDA potential/field kernels, derivatives and boundary terms passed for source ranks 0-4");
+        "GPU potential/field kernels, derivatives and boundary terms passed for source ranks 0-4");
 }

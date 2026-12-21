@@ -535,7 +535,7 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     Mesh&                                                    mesh,
     Add                                                      add)
 {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || (defined(__HIP_DEVICE_COMPILE__) && __HIP_DEVICE_COMPILE__)
     // Hoisting rows benefits scalar GPU assignment. Multi-component trials
     // regress at larger particle counts, so retain their existing strategy.
     constexpr bool row_scatter = Source::size == 1;
@@ -616,7 +616,7 @@ LIBEWALD_HOST_DEVICE void gather_particle(
 {
     using Real = typename Interpolation::scalar_type;
     Tensor<Real, Result::size> value;
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || (defined(__HIP_DEVICE_COMPILE__) && __HIP_DEVICE_COMPILE__)
     constexpr bool row_gather = Result::size <= 4;
 #else
     constexpr bool row_gather = true;

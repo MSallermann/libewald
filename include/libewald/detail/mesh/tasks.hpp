@@ -149,9 +149,9 @@ struct GatherParticles
 };
 
 /** @brief Cooperatively gather a large result vector through the sum-task interface.
- * A particle is one reduction row; each of 32 partitions visits a disjoint
- * subset of its stencil slots. The CUDA executor maps these partitions to a
- * warp, allowing adjacent lanes to read neighboring stencil points instead of
+ * A particle is one reduction row; each native-lane partition visits a disjoint
+ * subset of its stencil slots. The GPU executor maps these partitions to a
+ * warp/wave, allowing adjacent lanes to read neighboring stencil points instead of
  * giving a whole high-rank gather to one thread. Wrapped indices need not be
  * adjacent, but every stencil contribution is still included exactly once.
  *
@@ -160,7 +160,13 @@ struct GatherParticles
  * interpolation weights. Its methods expect a supported fixed-order B-spline
  * policy, or the runtime policy that dispatches to those fixed-order policies.
  */
-template <class Interpolation, class Positions, class Results, class Mesh, class Result, bool Add>
+template <class Interpolation,
+          class Positions,
+          class Results,
+          class Mesh,
+          class Result,
+          bool        Add,
+          std::size_t Partitions>
 struct GatherStencilSum
 {
     using Real       = typename Interpolation::scalar_type;
@@ -171,7 +177,7 @@ struct GatherStencilSum
     Positions                    positions;
     Results                      results;
     Mesh                         mesh;
-    static constexpr std::size_t partitions = 32;  ///< One partition per CUDA warp lane.
+    static constexpr std::size_t partitions = Partitions;  ///< One partition per native lane.
 
     /** @brief Add one partition's contribution using the selected spline order.
      * Runtime order dispatch is confined to the interpolation task, avoiding
@@ -192,7 +198,7 @@ struct GatherStencilSum
         else
             accumulate_fixed(interpolation, particle, part, value);
     }
-    /** @brief Traverse stencil slots part, part+32, ... and add all output components.
+    /** @brief Traverse stencil slots part, part+partitions, ... and add all output components.
      * The tensor-product weight is computed once per slot and reused across
      * component-major mesh grids. Partitioning slots rather than wrapped mesh
      * indices preserves repeated contributions on grids smaller than a stencil.
@@ -269,19 +275,31 @@ void submit_device_gather(const Interpolation&                                  
     // Small result vectors can avoid warp reductions and repeated stencil
     // construction. Large derivative bundles retain cooperative gathering.
     if constexpr (Result::size > 4 && SumExecutionPolicy<Executor> &&
-                  (requires {
-                       requires std::same_as<Interpolation,
-                                            typename Interpolation::separable_interpolation>;
-                   } ||
-                   requires {
-                       requires std::same_as<Interpolation,
-                                            typename Interpolation::dispatched_interpolation>;
-                   }))
+                  (
+                      requires {
+                          requires std::same_as<Interpolation,
+                                                typename Interpolation::separable_interpolation>;
+                      } ||
+                      requires {
+                          requires std::same_as<Interpolation,
+                                                typename Interpolation::dispatched_interpolation>;
+                      }))
     {
-        using Task = GatherStencilSum<Interpolation, Positions, Results, Mesh, Result, Add>;
-        executor.reduce_sum(positions.size(),
-                            Task::partitions,
-                            Task{interpolation, cell, shape, positions, results, mesh});
+        dispatch_sum_partitions(executor,
+                                [&](auto width)
+                                {
+                                    using Task = GatherStencilSum<Interpolation,
+                                                                  Positions,
+                                                                  Results,
+                                                                  Mesh,
+                                                                  Result,
+                                                                  Add,
+                                                                  decltype(width)::value>;
+                                    executor.reduce_sum(
+                                        positions.size(),
+                                        Task::partitions,
+                                        Task{interpolation, cell, shape, positions, results, mesh});
+                                });
     }
     else
         executor.for_each(

@@ -1,9 +1,9 @@
-#include <cuda_runtime.h>
+#include "../common/gpu_backend.hpp"
+using namespace test_support;
 
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <libewald/backends/cufft.hpp>
 #include <libewald/backends/fftw.hpp>
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/multipole_reciprocal_strain.hpp>
@@ -17,9 +17,9 @@
 namespace
 {
 using namespace libewald;
-void check(cudaError_t status)
+void check(gpuError_t status)
 {
-    if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    if (status != gpuSuccess) throw std::runtime_error(gpuGetErrorString(status));
 }
 
 // Rank-five float pairs exercise direct and shared preparation independently of
@@ -52,15 +52,15 @@ __global__ void pair_device(Kernel kernel, float* output)
     for (std::size_t c = 0; c < result.size; ++c) output[c] = result(c);
 }
 template <class Kernel>
-void check_pair(const CudaExecutor& executor)
+void check_pair(const GpuExecutor& executor)
 {
-    Kernel            kernel(.7f);
-    const auto        expected = pair_values(kernel);
-    CudaBuffer<float> device(30, executor);
+    Kernel           kernel(.7f);
+    const auto       expected = pair_values(kernel);
+    GpuBuffer<float> device(30, executor);
     pair_device<<<1, 1>>>(kernel, device.data());
-    check(cudaGetLastError());
+    check(gpuGetLastError());
     std::array<float, 30> actual{};
-    check(cudaMemcpy(actual.data(), device.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    check(gpuMemcpy(actual.data(), device.data(), sizeof(actual), gpuMemcpyDeviceToHost));
     double error = 0, norm = 0;
     for (std::size_t c = 0; c < 30; ++c)
     {
@@ -68,7 +68,7 @@ void check_pair(const CudaExecutor& executor)
         error += std::pow(double(actual[c]) - expected(c), 2);
         norm += std::pow(double(expected(c)), 2);
     }
-    if (std::sqrt(error / norm) > 3e-5) throw std::runtime_error("Rank-five CPU/CUDA mismatch");
+    if (std::sqrt(error / norm) > 3e-5) throw std::runtime_error("Rank-five CPU/GPU mismatch");
 }
 
 // A nonseparable, operator-free kernel goes through both complete direct and
@@ -89,7 +89,7 @@ struct DecomposedCoupledYukawa : test_support::CoupledYukawa<float>
 };
 
 template <class Kernel = test_support::CoupledYukawa<float>>
-void check_plans(const CudaExecutor& gpu,
+void check_plans(const GpuExecutor&  gpu,
                  FftTransform        transform       = FftTransform::complex,
                  MeshDifferentiation differentiation = MeshDifferentiation::spectral)
 {
@@ -116,17 +116,17 @@ void check_plans(const CudaExecutor& gpu,
     typename Kernel::zero_mode_context_type context{{}, cell.volume()};
     context.total(0) = .3f;
     context.total(1) = .6f;
-    CudaBuffer<R> dp(6, gpu), ds(4, gpu), dr(4, gpu);
-    check(cudaMemcpy(dp.data(), positions.data(), 6 * sizeof(R), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(ds.data(), sources.data(), 4 * sizeof(R), cudaMemcpyHostToDevice));
+    GpuBuffer<R> dp(6, gpu), ds(4, gpu), dr(4, gpu);
+    check(gpuMemcpy(dp.data(), positions.data(), 6 * sizeof(R), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(ds.data(), sources.data(), 4 * sizeof(R), gpuMemcpyHostToDevice));
     TensorFieldView<const R, 3>       p(dp.data(), 2);
     TensorFieldView<const R, 2>       s(ds.data(), 2);
     TensorFieldView<R, 2>             r(dr.data(), 2);
     std::array                        cpu_out{FieldOutput<R>{expected.view(), context}};
     std::array                        gpu_out{FieldOutput<R>{r, context}};
     const std::vector<FieldKernel<R>> cpu_kernels{kernel};
-    const std::vector<FieldKernel<R, CudaExecutor>> gpu_kernels{kernel};
-    const auto                                      compare = [&](auto& cp, auto& gp)
+    const std::vector<FieldKernel<R, GpuExecutor>> gpu_kernels{kernel};
+    const auto                                     compare = [&](auto& cp, auto& gp)
     {
         auto cw = cp.make_workspace(cpu);
         auto gw = gp.make_workspace(gpu);
@@ -138,11 +138,11 @@ void check_plans(const CudaExecutor& gpu,
             gp.evaluate_into(p, s, gpu_out, gw, AllPairsNeighborList(2), gpu, stage);
             gpu.synchronize();
             std::array<R, 4> actual;
-            check(cudaMemcpy(actual.data(), dr.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+            check(gpuMemcpy(actual.data(), dr.data(), sizeof(actual), gpuMemcpyDeviceToHost));
             for (std::size_t c = 0; c < 4; ++c)
                 if (!std::isfinite(actual[c]) || std::abs(actual[c] - expected.data()[c]) >
                                                      3e-5f * (1 + std::abs(expected.data()[c])))
-                    throw std::runtime_error("Operator-free CPU/CUDA plan mismatch");
+                    throw std::runtime_error("Operator-free CPU/GPU plan mismatch");
         }
     };
     PreparedPlan direct_cpu(cell, EwaldCutoffs<R>{3, 2}, cpu_kernels, cpu);
@@ -158,7 +158,7 @@ void check_plans(const CudaExecutor& gpu,
     PreparedPlan                    mesh_gpu(cell,
                                              parameters,
                                              gpu_kernels,
-                                             CufftBackend<R>{transform},
+                                             GpuFftBackend<R>{transform},
                                              DynamicBSplineInterpolation<R>(4),
                                              gpu);
     compare(mesh_cpu, mesh_gpu);
@@ -190,11 +190,11 @@ void check_plans(const CudaExecutor& gpu,
     sum.evaluate_into(p, gpu_out, sum_work, gpu);
     gpu.synchronize();
     std::array<R, 4> accumulated;
-    check(cudaMemcpy(accumulated.data(), dr.data(), sizeof(accumulated), cudaMemcpyDeviceToHost));
+    check(gpuMemcpy(accumulated.data(), dr.data(), sizeof(accumulated), gpuMemcpyDeviceToHost));
     for (std::size_t c = 0; c < 4; ++c)
         if (!std::isfinite(accumulated[c]) || std::abs(accumulated[c] - 2 * expected.data()[c]) >
                                                   3e-5f * (1 + std::abs(2 * expected.data()[c])))
-            throw std::runtime_error("CPU/CUDA reciprocal accumulator mismatch");
+            throw std::runtime_error("CPU/GPU reciprocal accumulator mismatch");
     lattice(0, 0) = R{8};
     const PeriodicCell<R> changed_cell(lattice);
     context.volume = changed_cell.volume();
@@ -234,7 +234,7 @@ void check_padded_field(const std::vector<float>& actual,
 }
 
 void check_potential_accumulator(
-    const CudaExecutor& gpu,
+    const GpuExecutor&  gpu,
     FftTransform        transform,
     MeshDifferentiation differentiation = MeshDifferentiation::spectral)
 {
@@ -262,8 +262,8 @@ void check_potential_accumulator(
                            cpu);
     PreparedPlan      device(cell,
                              parameters,
-                             std::vector<FieldKernel<R, CudaExecutor>>{kernel},
-                             CufftBackend<R>(transform),
+                             std::vector<FieldKernel<R, GpuExecutor>>{kernel},
+                             GpuFftBackend<R>(transform),
                              interpolation,
                              gpu);
     TensorField<R, 3> positions(2);
@@ -277,9 +277,9 @@ void check_potential_accumulator(
     for (std::size_t i = 0; i < 30; ++i) sources.data()[i] = .01f * (int(i % 7) - 3);
     std::vector<R>               expected(4 * 55, 7.f), actual(expected.size(), 7.f);
     TensorFieldView<R, 55>       expected_view(expected.data(), 2, {1, 4});
-    CudaBuffer<R>                dp(std::span<const R>(positions.data(), 6), gpu);
-    CudaBuffer<R>                ds(std::span<const R>(sources.data(), 30), gpu);
-    CudaBuffer<R>                dr(std::span<const R>(actual), gpu);
+    GpuBuffer<R>                 dp(std::span<const R>(positions.data(), 6), gpu);
+    GpuBuffer<R>                 ds(std::span<const R>(sources.data(), 30), gpu);
+    GpuBuffer<R>                 dr(std::span<const R>(actual), gpu);
     TensorFieldView<const R, 3>  p(dp.data(), 2);
     TensorFieldView<const R, 15> s(ds.data(), 2);
     TensorFieldView<R, 55>       r(dr.data(), 2, {1, 4});
@@ -297,13 +297,13 @@ void check_potential_accumulator(
     const auto compare = [&](R scale, const char* message)
     {
         gpu.synchronize();
-        check(cudaMemcpy(
-            actual.data(), dr.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+        check(
+            gpuMemcpy(actual.data(), dr.data(), actual.size() * sizeof(R), gpuMemcpyDeviceToHost));
         check_padded_field(actual, expected, 2, 55, scale, message);
     };
     device.evaluate_into(
         p, s, output, dw, AllPairsNeighborList(2), gpu, EwaldStage::reciprocal_space);
-    compare(1.f, "CPU/CUDA padded 55-component reciprocal mismatch");
+    compare(1.f, "CPU/GPU padded 55-component reciprocal mismatch");
     device.evaluate_into(p,
                          s,
                          output,
@@ -312,7 +312,7 @@ void check_potential_accumulator(
                          gpu,
                          EwaldStage::reciprocal_space,
                          WriteMode::add);
-    compare(2.f, "CPU/CUDA additive 55-component reciprocal mismatch");
+    compare(2.f, "CPU/GPU additive 55-component reciprocal mismatch");
     const auto        spectrum = device.source_spectrum(dw);
     const std::size_t channels = differentiation == MeshDifferentiation::mesh_weights ? 1 : 15;
     if (spectrum.components != channels || spectrum.differentiation != differentiation ||
@@ -327,17 +327,17 @@ void check_potential_accumulator(
     device.accumulate_reciprocal_from_spectrum(
         device.source_spectrum(dw), copied_work, work, gpu, -.2f);
     sum.evaluate_into(p, output, work, gpu);
-    compare(.5f, "CPU/CUDA scalar-potential accumulator mismatch");
+    compare(.5f, "CPU/GPU scalar-potential accumulator mismatch");
     sum.clear(work, gpu);
     device.accumulate_reciprocal_from_spectrum(
         device.source_spectrum(dw), copied_work, work, gpu, .5f);
     sum.evaluate_into(p, output, work, gpu, WriteMode::add);
-    compare(1.f, "CPU/CUDA additive scalar-potential accumulator mismatch");
+    compare(1.f, "CPU/GPU additive scalar-potential accumulator mismatch");
 }
 
 // Different source ranks share a single potential channel and result map in
 // weights mode. Compare their accumulated field with separate FFTW evaluations.
-void check_weight_source_accumulation(const CudaExecutor& gpu, FftTransform transform)
+void check_weight_source_accumulation(const GpuExecutor& gpu, FftTransform transform)
 {
     using R = float;
     // Zero-extra-derivative bundles explicitly share a physical output layout
@@ -370,14 +370,14 @@ void check_weight_source_accumulation(const CudaExecutor& gpu, FftTransform tran
                                                          cpu);
     PreparedPlan          device_dipole(cell,
                                         parameters,
-                                        std::vector<FieldKernel<R, CudaExecutor>>{dipole},
-                                        CufftBackend<R>(transform),
+                                        std::vector<FieldKernel<R, GpuExecutor>>{dipole},
+                                        GpuFftBackend<R>(transform),
                                         interpolation,
                                         gpu);
     PreparedPlan          device_quadrupole(cell,
                                             parameters,
-                                            std::vector<FieldKernel<R, CudaExecutor>>{quadrupole},
-                                            CufftBackend<R>(transform),
+                                            std::vector<FieldKernel<R, GpuExecutor>>{quadrupole},
+                                            GpuFftBackend<R>(transform),
                                             interpolation,
                                             gpu);
     constexpr std::size_t n = 3;
@@ -412,10 +412,10 @@ void check_weight_source_accumulation(const CudaExecutor& gpu, FftTransform tran
     for (std::size_t c = 0; c < 3; ++c)
         for (std::size_t p = 0; p < n; ++p)
             expected[c * (n + 2) + p] = .7f * dipole_field(p, c) - .2f * quadrupole_field(p, c);
-    CudaBuffer<R>               dp(std::span<const R>(positions.data(), 3 * n), gpu);
-    CudaBuffer<R>               ds(std::span<const R>(dipoles.data(), 3 * n), gpu);
-    CudaBuffer<R>               qs(std::span<const R>(quadrupoles.data(), 6 * n), gpu);
-    CudaBuffer<R>               dr(std::span<const R>(actual), gpu);
+    GpuBuffer<R>                dp(std::span<const R>(positions.data(), 3 * n), gpu);
+    GpuBuffer<R>                ds(std::span<const R>(dipoles.data(), 3 * n), gpu);
+    GpuBuffer<R>                qs(std::span<const R>(quadrupoles.data(), 6 * n), gpu);
+    GpuBuffer<R>                dr(std::span<const R>(actual), gpu);
     TensorFieldView<const R, 3> p(dp.data(), n), d(ds.data(), n);
     TensorFieldView<const R, 6> q(qs.data(), n);
     TensorFieldView<R, 3>       r(dr.data(), n, {1, n + 2});
@@ -448,21 +448,21 @@ void check_weight_source_accumulation(const CudaExecutor& gpu, FftTransform tran
                 throw std::runtime_error("Multipole weight spectrum is not scalar");
         sum.evaluate_into(p, output, work, gpu, pass == 0 ? WriteMode::overwrite : WriteMode::add);
         gpu.synchronize();
-        check(cudaMemcpy(
-            actual.data(), dr.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+        check(
+            gpuMemcpy(actual.data(), dr.data(), actual.size() * sizeof(R), gpuMemcpyDeviceToHost));
         check_padded_field(actual,
                            expected,
                            n,
                            3,
                            R(pass + 1),
-                           "CPU/CUDA dipole-quadrupole weight accumulation mismatch");
+                           "CPU/GPU dipole-quadrupole weight accumulation mismatch");
     }
 }
 
 template <class Real>
-void check_real_fft(const CudaExecutor& gpu)
+void check_real_fft(const GpuExecutor& gpu)
 {
-    const CufftBackend<Real> real(FftTransform::real), complex;
+    const GpuFftBackend<Real> real(FftTransform::real), complex;
     for (const GridShape shape : {GridShape{5, 6, 7}, GridShape{6, 5, 8}, GridShape{1, 2, 1}})
     {
         const auto count = 3 * shape.point_count();
@@ -479,22 +479,22 @@ void check_real_fft(const CudaExecutor& gpu)
         SpatialView<Real> spatial(a.data(), shape, 3, FftTransform::real);
         for (std::size_t i = 0; i < count; ++i)
             b[2 * i] = spatial.real(i) = Real(std::cos(.17 * double(i)));
-        check(cudaMemcpy(
-            actual.view().data(), a.data(), a.size() * sizeof(Real), cudaMemcpyHostToDevice));
-        check(cudaMemcpy(
-            expected.view().data(), b.data(), b.size() * sizeof(Real), cudaMemcpyHostToDevice));
-        CudaBuffer<std::byte> scratch(std::max({rf.workspace_size(),
-                                                rb.workspace_size(),
-                                                cf.workspace_size(),
-                                                cb.workspace_size()}),
-                                      gpu);
-        const auto            compare = [&](bool spectral)
+        check(gpuMemcpy(
+            actual.view().data(), a.data(), a.size() * sizeof(Real), gpuMemcpyHostToDevice));
+        check(gpuMemcpy(
+            expected.view().data(), b.data(), b.size() * sizeof(Real), gpuMemcpyHostToDevice));
+        GpuBuffer<std::byte> scratch(std::max({rf.workspace_size(),
+                                               rb.workspace_size(),
+                                               cf.workspace_size(),
+                                               cb.workspace_size()}),
+                                     gpu);
+        const auto           compare = [&](bool spectral)
         {
             gpu.synchronize();
-            check(cudaMemcpy(
-                a.data(), actual.view().data(), a.size() * sizeof(Real), cudaMemcpyDeviceToHost));
-            check(cudaMemcpy(
-                b.data(), expected.view().data(), b.size() * sizeof(Real), cudaMemcpyDeviceToHost));
+            check(gpuMemcpy(
+                a.data(), actual.view().data(), a.size() * sizeof(Real), gpuMemcpyDeviceToHost));
+            check(gpuMemcpy(
+                b.data(), expected.view().data(), b.size() * sizeof(Real), gpuMemcpyDeviceToHost));
             const double tolerance     = std::same_as<Real, float> ? 2e-3 : 1e-10;
             const auto   require_close = [&](Real x, Real y)
             {
@@ -521,7 +521,7 @@ void check_real_fft(const CudaExecutor& gpu)
 }
 
 template <class Kernel>
-void check_strain_preparation(const CudaExecutor& gpu, FftTransform kind = FftTransform::complex)
+void check_strain_preparation(const GpuExecutor& gpu, FftTransform kind = FftTransform::complex)
 {
     using Real = detail::kernel_scalar_t<Kernel>;
     const OpenMPExecutor cpu(2);
@@ -536,7 +536,7 @@ void check_strain_preparation(const CudaExecutor& gpu, FftTransform kind = FftTr
     DynamicBSplineInterpolation<Real>                                         interpolation(4);
     PreparedReciprocalStrain<Kernel, OpenMPExecutor, decltype(interpolation)> reference(
         cell, parameters, kernel, weights, interpolation, cpu);
-    PreparedReciprocalStrain<Kernel, CudaExecutor, decltype(interpolation)> prepared(
+    PreparedReciprocalStrain<Kernel, GpuExecutor, decltype(interpolation)> prepared(
         cell, parameters, kernel, weights, interpolation, gpu, kind);
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{8};
     const PeriodicCell<Real> changed_cell(lattice);
@@ -546,33 +546,33 @@ void check_strain_preparation(const CudaExecutor& gpu, FftTransform kind = FftTr
     std::vector<Real> coefficients(2 * count);
     for (std::size_t i = 0; i < count; ++i) coefficients[2 * i] = Real{0.3};
     const auto         stored = spectral_grid(parameters.grid, kind).point_count() * 3;
-    CudaBuffer<Real>   device_coefficients(std::span<const Real>(coefficients.data(), 2 * stored),
+    GpuBuffer<Real>    device_coefficients(std::span<const Real>(coefficients.data(), 2 * stored),
                                            gpu);
     MeshSpectrum<Real> host_spectrum{
         {coefficients.data(), count}, changed_cell, parameters.grid, 3};
     MeshSpectrum<Real> device_spectrum{
         {device_coefficients.data(), stored}, changed_cell, parameters.grid, 3, kind};
-    auto                           host_work   = reference.make_workspace(cpu);
-    auto                           device_work = prepared.make_workspace(gpu);
-    Tensor<Real, 3, 3>             expected{};
-    CudaBuffer<Tensor<Real, 3, 3>> result(1, gpu);
+    auto                          host_work   = reference.make_workspace(cpu);
+    auto                          device_work = prepared.make_workspace(gpu);
+    Tensor<Real, 3, 3>            expected{};
+    GpuBuffer<Tensor<Real, 3, 3>> result(1, gpu);
     reference.evaluate_into(host_spectrum, host_spectrum, &expected, host_work, cpu);
     prepared.evaluate_into(device_spectrum, device_spectrum, result.data(), device_work, gpu);
     gpu.synchronize();
     Tensor<Real, 3, 3> actual{};
-    check(cudaMemcpy(&actual, result.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    check(gpuMemcpy(&actual, result.data(), sizeof(actual), gpuMemcpyDeviceToHost));
     for (std::size_t component = 0; component < 9; ++component)
         if (!std::isfinite(actual.data()[component]) ||
             std::abs(actual.data()[component] - expected.data()[component]) >
                 3e-5f * (1 + std::abs(expected.data()[component])))
-            throw std::runtime_error("CPU/CUDA reciprocal strain preparation mismatch");
+            throw std::runtime_error("CPU/GPU reciprocal strain preparation mismatch");
 }
-void check_factored_strain(const CudaExecutor& gpu, FftTransform transform)
+void check_factored_strain(const GpuExecutor& gpu, FftTransform transform)
 {
     using R             = float;
     using Interpolation = DynamicBSplineInterpolation<R>;
     using Host   = PreparedMultipoleReciprocalStrain<OpenMPExecutor, Interpolation, 1, 2, 3, 4>;
-    using Device = PreparedMultipoleReciprocalStrain<CudaExecutor, Interpolation, 1, 2, 3, 4>;
+    using Device = PreparedMultipoleReciprocalStrain<GpuExecutor, Interpolation, 1, 2, 3, 4>;
     const OpenMPExecutor cpu(2);
     Tensor<R, 3, 3>      lattice{};
     for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
@@ -581,7 +581,7 @@ void check_factored_strain(const CudaExecutor& gpu, FftTransform transform)
     const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3};
     const auto                      stored = spectral_grid(parameters.grid, transform);
     std::array<std::vector<R>, 4>   coefficients;
-    std::array<CudaBuffer<R>, 4>    buffers;
+    std::array<GpuBuffer<R>, 4>     buffers;
     const auto                      make_host = [&](std::size_t index)
     {
         const auto rank = index + 1, size = (rank + 1) * (rank + 2) / 2;
@@ -600,7 +600,7 @@ void check_factored_strain(const CudaExecutor& gpu, FftTransform transform)
                 values.real(c * stored.point_count() + i)      = .02f * R(c + 1) * std::cos(phase);
                 values.imaginary(c * stored.point_count() + i) = -.02f * R(c + 1) * std::sin(phase);
             }
-        buffers[index] = CudaBuffer<R>(std::span<const R>(data), gpu);
+        buffers[index] = GpuBuffer<R>(std::span<const R>(data), gpu);
         return MeshSpectrum<R>{
             {data.data(), data.size() / 2}, cell, parameters.grid, size, transform};
     };
@@ -608,27 +608,27 @@ void check_factored_strain(const CudaExecutor& gpu, FftTransform transform)
     auto               device_spectra = spectra;
     for (std::size_t i = 0; i < 4; ++i)
         device_spectra[i].coefficients = {buffers[i].data(), buffers[i].size() / 2};
-    Host                        host(cell, parameters, .7f, Interpolation(4), cpu, transform);
-    Device                      device(cell, parameters, .7f, Interpolation(4), gpu, transform);
-    auto                        hw = host.make_workspace(cpu);
-    auto                        dw = device.make_workspace(gpu);
-    const Host::weights_type    weights{.7f, -.3f, .2f, -.09f};
-    Tensor<R, 3, 3>             expected{}, actual{};
-    CudaBuffer<Tensor<R, 3, 3>> output(1, gpu);
+    Host                       host(cell, parameters, .7f, Interpolation(4), cpu, transform);
+    Device                     device(cell, parameters, .7f, Interpolation(4), gpu, transform);
+    auto                       hw = host.make_workspace(cpu);
+    auto                       dw = device.make_workspace(gpu);
+    const Host::weights_type   weights{.7f, -.3f, .2f, -.09f};
+    Tensor<R, 3, 3>            expected{}, actual{};
+    GpuBuffer<Tensor<R, 3, 3>> output(1, gpu);
     host.evaluate_into(spectra, weights, &expected, hw, cpu);
     device.evaluate_into(device_spectra, weights, output.data(), dw, gpu);
     gpu.synchronize();
-    check(cudaMemcpy(&actual, output.data(), sizeof(actual), cudaMemcpyDeviceToHost));
+    check(gpuMemcpy(&actual, output.data(), sizeof(actual), gpuMemcpyDeviceToHost));
     for (std::size_t ab = 0; ab < 9; ++ab)
         if (!std::isfinite(actual.data()[ab]) || std::abs(actual.data()[ab] - expected.data()[ab]) >
                                                      3e-5f * (1 + std::abs(expected.data()[ab])))
-            throw std::runtime_error("CPU/CUDA factored multipole strain mismatch");
+            throw std::runtime_error("CPU/GPU factored multipole strain mismatch");
 }
 // Compare the device's partitioned neighbour rows with the original per-target
 // loop. Non-unit source/translation strides, an empty row, row lengths beyond a
 // warp, padded outputs, and additive writes must all preserve the same fields.
 template <class Kernel>
-void check_parallel_realspace(const CudaExecutor& gpu, const Kernel& kernel, std::size_t n)
+void check_parallel_realspace(const GpuExecutor& gpu, const Kernel& kernel, std::size_t n)
 {
     using R          = typename Kernel::source_type::value_type;
     using Source     = typename Kernel::source_type;
@@ -668,23 +668,20 @@ void check_parallel_realspace(const CudaExecutor& gpu, const Kernel& kernel, std
     Tensor<R, 3>         translation{};
     ExternalNeighborList rows(
         offsets.data(), 2, indices.data(), 2, images.data(), 2, n, &translation, 1);
-    CudaBuffer<R>           dp(3 * n, gpu), ds(sources.size(), gpu), dr(expected.size(), gpu);
-    CudaBuffer<std::size_t> drows(offsets.size(), gpu), di(indices.size(), gpu),
+    GpuBuffer<R>           dp(3 * n, gpu), ds(sources.size(), gpu), dr(expected.size(), gpu);
+    GpuBuffer<std::size_t> drows(offsets.size(), gpu), di(indices.size(), gpu),
         dt(images.size(), gpu);
-    CudaBuffer<Tensor<R, 3>> translations(1, gpu);
-    check(cudaMemcpy(dp.data(), positions.data(), 3 * n * sizeof(R), cudaMemcpyHostToDevice));
+    GpuBuffer<Tensor<R, 3>> translations(1, gpu);
+    check(gpuMemcpy(dp.data(), positions.data(), 3 * n * sizeof(R), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(ds.data(), sources.data(), sources.size() * sizeof(R), gpuMemcpyHostToDevice));
     check(
-        cudaMemcpy(ds.data(), sources.data(), sources.size() * sizeof(R), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(
-        dr.data(), expected.data(), expected.size() * sizeof(R), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(drows.data(),
-                     offsets.data(),
-                     offsets.size() * sizeof(std::size_t),
-                     cudaMemcpyHostToDevice));
-    check(cudaMemcpy(
-        di.data(), indices.data(), indices.size() * sizeof(std::size_t), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(
-        dt.data(), images.data(), images.size() * sizeof(std::size_t), cudaMemcpyHostToDevice));
+        gpuMemcpy(dr.data(), expected.data(), expected.size() * sizeof(R), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(
+        drows.data(), offsets.data(), offsets.size() * sizeof(std::size_t), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(
+        di.data(), indices.data(), indices.size() * sizeof(std::size_t), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(
+        dt.data(), images.data(), images.size() * sizeof(std::size_t), gpuMemcpyHostToDevice));
     ExternalNeighborList device_rows(
         drows.data(), 2, di.data(), 2, dt.data(), 2, n, translations.data(), 1);
     TensorFieldView<const R, 3> device_positions(dp.data(), n);
@@ -720,8 +717,8 @@ void check_parallel_realspace(const CudaExecutor& gpu, const Kernel& kernel, std
         else
             run.template operator()<true>();
         std::vector<R> actual(expected.size());
-        check(cudaMemcpy(
-            actual.data(), dr.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+        check(
+            gpuMemcpy(actual.data(), dr.data(), actual.size() * sizeof(R), gpuMemcpyDeviceToHost));
         const R tolerance = std::same_as<R, float> ? R{4e-5} : R{2e-11};
         for (std::size_t i = 0; i < actual.size(); ++i)
             if (!std::isfinite(actual[i]) ||
@@ -732,7 +729,7 @@ void check_parallel_realspace(const CudaExecutor& gpu, const Kernel& kernel, std
 // Test gathering independently of FFTs: odd meshes, periodic wrap, stencils
 // larger than a mesh axis, and component-major outputs with padding.
 template <class R, std::size_t Components>
-void check_parallel_gather(const CudaExecutor& gpu)
+void check_parallel_gather(const GpuExecutor& gpu)
 {
     constexpr std::size_t n = 7;
     const GridShape       shape{6, 5, 7};
@@ -747,8 +744,8 @@ void check_parallel_gather(const CudaExecutor& gpu)
         positions(i, 1) = R{6.9} + R{.11} * R(i);
         positions(i, 2) = R{.1} + R{.31} * R(i);
     }
-    CudaBuffer<R> dp(3 * n, gpu), output((n + 2) * Components, gpu);
-    check(cudaMemcpy(dp.data(), positions.data(), 3 * n * sizeof(R), cudaMemcpyHostToDevice));
+    GpuBuffer<R> dp(3 * n, gpu), output((n + 2) * Components, gpu);
+    check(gpuMemcpy(dp.data(), positions.data(), 3 * n * sizeof(R), gpuMemcpyHostToDevice));
     TensorFieldView<const R, 3> device_positions(dp.data(), n);
     for (auto transform : {FftTransform::complex, FftTransform::real})
     {
@@ -756,9 +753,9 @@ void check_parallel_gather(const CudaExecutor& gpu)
         std::vector<R> grid(Components * shape.x * shape.y * pitch, R{-99});
         SpatialView<R> mesh(grid.data(), shape, Components, transform);
         for (std::size_t i = 0; i < mesh.size(); ++i) mesh.real(i) = R(int(i % 31) - 15) * R{.03};
-        CudaBuffer<R> device_grid(grid.size(), gpu);
-        check(cudaMemcpy(
-            device_grid.data(), grid.data(), grid.size() * sizeof(R), cudaMemcpyHostToDevice));
+        GpuBuffer<R> device_grid(grid.size(), gpu);
+        check(gpuMemcpy(
+            device_grid.data(), grid.data(), grid.size() * sizeof(R), gpuMemcpyHostToDevice));
         SpatialView<R> device_mesh(device_grid.data(), shape, Components, transform);
         for (auto order : {2, 5, 8})
         {
@@ -766,10 +763,10 @@ void check_parallel_gather(const CudaExecutor& gpu)
             std::vector<R> expected((n + 2) * Components, R{7}), actual(expected.size());
             TensorFieldView<R, Components> expected_view(expected.data(), n, {1, n + 2});
             TensorFieldView<R, Components> output_view(output.data(), n, {1, n + 2});
-            check(cudaMemcpy(output.data(),
-                             expected.data(),
-                             expected.size() * sizeof(R),
-                             cudaMemcpyHostToDevice));
+            check(gpuMemcpy(output.data(),
+                            expected.data(),
+                            expected.size() * sizeof(R),
+                            gpuMemcpyHostToDevice));
             const auto run = [&]<bool Add>()
             {
                 detail::submit_mesh_gather<Add>(interpolation,
@@ -784,8 +781,8 @@ void check_parallel_gather(const CudaExecutor& gpu)
             };
             run.template operator()<false>();
             run.template operator()<true>();
-            check(cudaMemcpy(
-                actual.data(), output.data(), actual.size() * sizeof(R), cudaMemcpyDeviceToHost));
+            check(gpuMemcpy(
+                actual.data(), output.data(), actual.size() * sizeof(R), gpuMemcpyDeviceToHost));
             const R tolerance = std::same_as<R, float> ? R{3e-6} : R{3e-13};
             for (std::size_t i = 0; i < actual.size(); ++i)
                 if (!std::isfinite(actual[i]) ||
@@ -798,10 +795,10 @@ void check_parallel_gather(const CudaExecutor& gpu)
 int main()
 {
     int count{};
-    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) return 77;
+    if (gpuGetDeviceCount(&count) != gpuSuccess || count == 0) return 77;
     try
     {
-        const libewald::CudaExecutor gpu(0);
+        const test_support::GpuExecutor gpu(0);
         check_parallel_gather<double, 19>(gpu);
         check_parallel_gather<float, 55>(gpu);
         check_parallel_realspace(gpu,

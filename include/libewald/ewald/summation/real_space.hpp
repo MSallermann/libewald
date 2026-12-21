@@ -222,14 +222,14 @@ template <class Kernel,
           class Neighbors,
           class Results,
           class Executor,
-          bool Add>
+          bool        Add,
+          std::size_t Partitions>
 struct RealSpaceTargetSum
 {
     using value_type = typename Kernel::result_type;
     RealSpaceTarget<Kernel, Positions, Sources, Neighbors, Results, Executor, Add> target;
-    // A fixed number of independent partial sums; the executor owns their
-    // scheduling. CUDA maps these 32 partial sums onto one warp per target.
-    static constexpr std::size_t partitions = 32;
+    // The submitting executor selects one partition per native warp/wave lane.
+    static constexpr std::size_t partitions = Partitions;
 
     LIBEWALD_HOST_DEVICE void accumulate(std::size_t row, std::size_t part, value_type& value) const
     {
@@ -402,12 +402,23 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                            neighbors.neighbors(std::size_t{})[std::size_t{}];
                        })
     {
-        using Task =
-            RealSpaceTargetSum<Kernel, Positions, Sources, Neighbors, Results, Executor, Add>;
-        executor.reduce_sum(
-            positions.size(),
-            Task::partitions,
-            Task{{cell, kernel, cutoff, positions, sources, neighbors, results, {}}});
+        dispatch_sum_partitions(
+            executor,
+            [&](auto width)
+            {
+                using Task = RealSpaceTargetSum<Kernel,
+                                                Positions,
+                                                Sources,
+                                                Neighbors,
+                                                Results,
+                                                Executor,
+                                                Add,
+                                                decltype(width)::value>;
+                executor.reduce_sum(
+                    positions.size(),
+                    Task::partitions,
+                    Task{{cell, kernel, cutoff, positions, sources, neighbors, results, {}}});
+            });
     }
     else
         executor.for_each(positions.size(),

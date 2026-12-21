@@ -63,7 +63,7 @@ and compiled kernel libraries. The [installation guide](docs/installation.rst)
 contains complete downstream CMake examples for both interfaces.
 
 Both precisions are supported; see [scalar precision](docs/precision.rst).
-The [CUDA guide](docs/cuda.rst) describes device execution, and the installation
+The [CUDA guide](docs/cuda.rst) and [HIP guide](docs/hip.rst) describe device execution, and the installation
 guide explains the separate native and C/Python CUDA build options.
 
 ## Build and test the C++ library

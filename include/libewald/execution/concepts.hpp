@@ -75,7 +75,7 @@ struct SumTaskProbe
 }  // namespace detail
 
 /**
- * @brief Common CPU/CUDA interface for indexed loop execution.
+ * @brief Common CPU/GPU interface for indexed loop execution.
  *
  * for_each(count, callback) invokes callback(index) once for each index.
  * synchronize() waits for completion; synchronous executors implement a no-op.
@@ -93,7 +93,7 @@ concept ExecutionPolicy = requires(const Executor& executor, std::size_t count) 
  * reduce_sum(rows, terms, task) computes one sum per row for a SumReductionTask.
  * Empty sums store zero. Callbacks obey the
  * same memory/lifetime rules as for_each(). Accumulator storage belongs to the
- * backend: host workers use local values; CUDA lanes cooperate in a warp.
+ * backend: host workers use local values; GPU lanes cooperate in a warp/wave.
  * Floating-point addition order may differ between backends.
  */
 template <class Executor>
@@ -116,4 +116,21 @@ concept HostExecutionPolicy =
         { executor.for_each_worker(count, detail::WorkerExecutionProbe{}) } -> std::same_as<void>;
     };
 
+namespace detail
+{
+/** @brief Specialize cooperative numerical tasks for an executor's native width.
+ * This optional scheduling hint does not extend the execution-policy contract.
+ * Executors without it receive one partition, which is correct for arbitrary
+ * sum implementations. GPU executors provide a compile-time width selected
+ * from their device properties, avoiding a fixed CUDA lane count in kernels.
+ */
+template <class Executor, class Callback>
+void dispatch_sum_partitions(const Executor& executor, Callback&& callback)
+{
+    if constexpr (requires { executor.dispatch_reduction_width(callback); })
+        executor.dispatch_reduction_width(callback);
+    else
+        callback(std::integral_constant<std::size_t, 1>{});
+}
+}  // namespace detail
 }  // namespace libewald

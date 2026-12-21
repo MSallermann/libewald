@@ -33,7 +33,7 @@ struct AtomicAddMeshValue
     template <class Real>
     LIBEWALD_HOST_DEVICE void operator()(Real& destination, Real value) const
     {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || (defined(__HIP_DEVICE_COMPILE__) && __HIP_DEVICE_COMPILE__)
         atomicAdd(&destination, value);
 #else
         static_assert(std::atomic_ref<Real>::required_alignment <= alignof(Real));

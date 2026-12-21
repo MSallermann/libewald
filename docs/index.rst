@@ -19,6 +19,7 @@ a complete calculation, its inputs, and what the returned field means.
    python
    c_api
    cuda
+   hip
 
 .. toctree::
    :maxdepth: 1

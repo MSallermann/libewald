@@ -362,24 +362,30 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                     // construction and result reduction. Keep the same row
                     // contractions, but let one worker handle the particle.
                     // Large derivative bundles retain warp-parallel gathering.
-                    constexpr bool        small_gather = Result::size <= 4 &&
-                                                         PreparedResult::input_components <= 4 &&
-                                                         PreparedResult::max_order <= 1;
-                    constexpr std::size_t partitions =
-                        HostExecutionPolicy<Executor> || small_gather ? 1 : 32;
-                    Task task{fixed,
-                              g.cell,
-                              g.grid,
-                              result_terms.data(),
-                              result_terms.size(),
-                              positions,
-                              results,
-                              mesh,
-                              partitions};
-                    if constexpr (partitions == 1)
-                        executor.for_each(positions.size(), task);
+                    constexpr bool small_gather = Result::size <= 4 &&
+                                                  PreparedResult::input_components <= 4 &&
+                                                  PreparedResult::max_order <= 1;
+                    auto           submit       = [&](auto width)
+                    {
+                        constexpr std::size_t partitions = decltype(width)::value;
+                        Task                  task{fixed,
+                                                   g.cell,
+                                                   g.grid,
+                                                   result_terms.data(),
+                                                   result_terms.size(),
+                                                   positions,
+                                                   results,
+                                                   mesh,
+                                                   partitions};
+                        if constexpr (partitions == 1)
+                            executor.for_each(positions.size(), task);
+                        else
+                            executor.reduce_sum(positions.size(), partitions, task);
+                    };
+                    if constexpr (HostExecutionPolicy<Executor> || small_gather)
+                        submit(std::integral_constant<std::size_t, 1>{});
                     else
-                        executor.reduce_sum(positions.size(), partitions, task);
+                        dispatch_sum_partitions(executor, submit);
                 }
             });
     }
