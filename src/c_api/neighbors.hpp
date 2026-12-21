@@ -65,7 +65,8 @@ class Neighbors final : public ew_neighbor_list
                 v.translation_count(),
                 precision<R>,
                 std::same_as<E, OpenMPExecutor> ? EW_HOST_MEMORY : EW_DEVICE_MEMORY,
-                device_};
+                device_,
+                v.reference_positions()};
     }
 };
 }  // namespace libewald::detail::c_api

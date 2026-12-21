@@ -6,6 +6,7 @@
  * work remains instantiated for each concrete kernel model; only the coarse
  * stage boundary is type-erased.
  */
+#include <libewald/detail/evaluation/capabilities.hpp>
 #include <libewald/detail/mesh/differentiated.hpp>
 #include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/detail/mesh/tasks.hpp>
@@ -126,7 +127,7 @@ struct Scratch
     virtual void validate(const Executor&) const = 0;
 };
 template <class Real, class Executor, class Interpolation>
-struct KernelInterface
+struct KernelInterface : ReciprocalCapabilities<Real, Executor, Interpolation>
 {
     using G                                                   = GeometryView<Real, Interpolation>;
     virtual ~KernelInterface()                                = default;
@@ -139,6 +140,7 @@ struct KernelInterface
             throw std::invalid_argument("Kernel does not declare a mesh decomposition");
         return result_components();
     }
+    virtual std::size_t minimum_mesh_weight_spline_order() const noexcept { return 0; }
     virtual std::size_t mesh_source_components(MeshDifferentiation mode) const
     {
         if (mode != MeshDifferentiation::spectral)
@@ -150,18 +152,6 @@ struct KernelInterface
     /// Preparation-only descriptions of differential channel meaning, not device data.
     virtual std::vector<Real>                  mesh_map_signature(bool) const { return {}; }
     virtual std::unique_ptr<KernelInterface>   prepare(const G&, bool, const Executor&) const = 0;
-    virtual Real                               potential_expansion_sign() const               = 0;
-    virtual std::unique_ptr<KernelInterface>   prepare_factored(const G&,
-                                                                bool,
-                                                                const Executor&) const        = 0;
-    virtual void                               potential_modes(const G&,
-                                                               ComplexView<Real>,
-                                                               ComplexView<Real>,
-                                                               const Executor&) const         = 0;
-    virtual void                               expand_potential(const G&,
-                                                                ComplexView<Real>,
-                                                                ComplexView<Real>,
-                                                                const Executor&) const        = 0;
     virtual std::unique_ptr<Scratch<Executor>> make_scratch(const G&,
                                                             bool,
                                                             bool,
@@ -186,21 +176,20 @@ struct KernelInterface
                                                        SpatialView<Real>,
                                                        const Executor&) const                 = 0;
     virtual void modes(const G&, ComplexView<Real>, ComplexView<Real>, const Executor&) const = 0;
-    virtual const std::type_info& reciprocal_output_layout() const                            = 0;
-    virtual void                  gather(const G&,
-                                         const FieldView<const Real>&,
-                                         const FieldView<Real>&,
-                                         SpatialView<Real>,
-                                         WriteMode,
-                                         const Executor&) const                               = 0;
-    virtual void                  local(const G&,
-                                        const FieldView<const Real>&,
-                                        const FieldView<const Real>&,
-                                        const FieldOutput<Real>&,
-                                        const EvaluationNeighbors&,
-                                        EwaldStage,
-                                        WriteMode,
-                                        const Executor&) const                                = 0;
+    virtual void gather(const G&,
+                        const FieldView<const Real>&,
+                        const FieldView<Real>&,
+                        SpatialView<Real>,
+                        WriteMode,
+                        const Executor&) const                                                = 0;
+    virtual void local(const G&,
+                       const FieldView<const Real>&,
+                       const FieldView<const Real>&,
+                       const FieldOutput<Real>&,
+                       const EvaluationNeighbors&,
+                       EwaldStage,
+                       WriteMode,
+                       const Executor&) const                                                 = 0;
 };
 template <class Kernel, class Executor, class Interpolation>
 class KernelModel final
@@ -283,6 +272,7 @@ class KernelModel final
 
    public:
     explicit KernelModel(Kernel kernel) : kernel_(std::move(kernel)) {}
+    bool supports_reciprocal_accumulation() const noexcept override { return true; }
     Real potential_expansion_sign() const override
     {
         if constexpr (factorizable)
@@ -361,6 +351,15 @@ class KernelModel final
             return Differential::ResultMap::input_components;
         else
             throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+    }
+    std::size_t minimum_mesh_weight_spline_order() const noexcept override
+    {
+        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            return std::max(Differential::SourceMap::max_order,
+                            Differential::ResultMap::max_order) +
+                   2;
+        else
+            return 0;
     }
     std::size_t mesh_source_components(MeshDifferentiation mode) const override
     {

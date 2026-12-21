@@ -29,7 +29,7 @@ int main()
         const std::vector<FieldKernel> kernels{FieldKernel(Kernel(Real{0.7}))};
         libewald::PreparedPlan         plan(
             cell,
-            libewald::ParticleMeshParameters<Real>{{32, 32, 32}, Real{6}, Real{5}},
+            libewald::ParticleMeshParameters<Real>{{32, 32, 32}, {Real{5}, Real{6}}},
             kernels,
             libewald::CufftBackend<Real>{},
             Interpolation{4},

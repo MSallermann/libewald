@@ -60,9 +60,10 @@ class PreparedPlan final : public ew_plan
                 e);
         if constexpr (!std::same_as<B, NoFft>)
             return Core(cell<R>(c),
-                        ParticleMeshParameters<R>{{o.grid[0], o.grid[1], o.grid[2]},
-                                                  static_cast<R>(o.reciprocal_cutoff),
-                                                  static_cast<R>(o.real_cutoff)},
+                        ParticleMeshParameters<R>{
+                            {o.grid[0], o.grid[1], o.grid[2]},
+                            {static_cast<R>(o.real_cutoff), static_cast<R>(o.reciprocal_cutoff)},
+                            differentiation(o.differentiation)},
                         fields,
                         std::move(b),
                         DynamicBSplineInterpolation<R>(o.spline_order),
@@ -116,9 +117,16 @@ class PreparedPlan final : public ew_plan
     {
         return std::make_unique<Work>(*this, executor<E>(e));
     }
-    void update(const ew_cell& c, const ew_execution& e) override
+    void update(const ew_cell& c, const ew_execution& e, ew_workspace* scratch) override
     {
-        core_.update_cell(cell<R>(c), executor<E>(e));
+        if (scratch)
+        {
+            auto* work = dynamic_cast<Work*>(scratch);
+            if (!work) throw std::invalid_argument("Workspace type mismatch");
+            core_.update_cell(cell<R>(c), work->core, executor<E>(e));
+        }
+        else
+            core_.update_cell(cell<R>(c), executor<E>(e));
     }
     void assign_spectrum(const ew_tensor_view& p,
                          const ew_tensor_view& s,
@@ -155,7 +163,9 @@ class PreparedPlan final : public ew_plan
                     spline_order_,
                     scalar_,
                     x.backend,
-                    x.device_id};
+                    x.device_id,
+                    static_cast<ew_fft_transform>(view.transform),
+                    static_cast<ew_mesh_differentiation>(view.differentiation)};
         }
         else
             throw StatusError(EW_UNSUPPORTED, "PME is unavailable in this build");
@@ -193,7 +203,8 @@ class PreparedPlan final : public ew_plan
             {
                 memory(neighbors->memory_space, neighbors->device_id, x);
                 if (!neighbors->offsets) throw std::invalid_argument("Null CSR storage");
-                if (!neighbors->source_indices || !neighbors->translation_indices)
+                if (positions.size() != 0 &&
+                    (!neighbors->source_indices || !neighbors->translation_indices))
                     throw std::invalid_argument("Null image index storage");
                 if (!neighbors->translations && neighbors->translation_count != 0)
                     throw std::invalid_argument("Null translation storage");

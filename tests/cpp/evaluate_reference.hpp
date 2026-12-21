@@ -76,7 +76,7 @@ template <detail::EwaldSummationKernel Kernel,
     std::vector<FieldKernel<Real, Executor, I>> kernels{FieldKernel<Real, Executor, I>(kernel)};
     PreparedPlan<Real, Executor, Backend, I>    plan(
         cell,
-        ParticleMeshParameters<Real>{grid, cutoffs.reciprocal_space, cutoffs.real_space},
+        ParticleMeshParameters<Real>{grid, {cutoffs.real_space, cutoffs.reciprocal_space}},
         kernels,
         std::move(fft_backend),
         std::move(interpolation),

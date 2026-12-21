@@ -112,7 +112,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         using Backend       = FftwBackend<Real>;
         using Interpolation = BSplineMeshInterpolation<4, Real>;
         static_assert(std::same_as<typename Backend::buffer_type::value_type, Real>);
-        const ParticleMeshParameters<Real> parameters{{13, 13, 13}, Real{2.25}, Real{3.25}};
+        const ParticleMeshParameters<Real> parameters{{13, 13, 13}, {Real{3.25}, Real{2.25}}};
         std::vector<libewald::FieldKernel<Real,
                                           libewald::OpenMPExecutor,
                                           std::remove_cvref_t<decltype(Interpolation{})>>>

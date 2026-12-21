@@ -20,7 +20,7 @@ device-accessible storage.
        FieldKernel{libewald::CoulombPotentialKernel<Real>{Real{0.7}}}};
    libewald::PreparedPlan plan(
        cell,
-       libewald::ParticleMeshParameters<Real>{{32, 32, 32}, Real{8}, Real{6}},
+       libewald::ParticleMeshParameters<Real>{{32, 32, 32}, {Real{6}, Real{8}}},
        kernels, libewald::CufftBackend<Real>{}, Interpolation{4}, executor);
    auto workspace = plan.make_workspace(executor);
 

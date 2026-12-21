@@ -44,11 +44,17 @@ extern "C"
         const size_t*    shape;    ///< Host tensor extents, excluding particles.
         const ptrdiff_t* strides;  ///< Host scalar-element strides, including the particle axis.
     } ew_kernel_field;
-    /** @brief Borrowed component-major interleaved complex storage (real, imaginary). */
+    /** @brief Borrowed component-major FFT storage.
+     * For EW_K_MODES and retained spectra, size counts interleaved complex values.
+     * For EW_K_SCATTER/EW_K_GATHER, size counts logical spatial values, excluding
+     * padding. geometry.transform selects interleaved complex storage or real
+     * rows padded to 2*(grid[2]/2+1) scalars. Spatial components each contain
+     * grid[0]*grid[1]*grid[2] logical values.
+     */
     typedef struct
     {
         void*  data;  ///< Borrowed logical-origin pointer.
-        size_t size;  ///< Number of complex values (twice as many scalars).
+        size_t size;  ///< Logical spatial or complex spectral count, as specified by the operation.
     } ew_kernel_mesh;
     /** @brief Shared prepared geometry; arrays of vectors are packed xyz in the kernel precision.
      */
@@ -67,9 +73,11 @@ extern "C"
         const void* wavevectors;   ///< Executor-accessible packed xyz direct reciprocal vectors.
         size_t      mode_count;    ///< Number of direct reciprocal vectors.
         const void* translations;  ///< Executor-accessible packed xyz periodic image translations.
-        size_t      translation_count;  ///< Number of periodic translations.
-        const void* corrections;        ///< Executor-accessible mesh correction factors.
-        size_t      correction_count;   ///< Number of mesh correction factors.
+        size_t      translation_count;            ///< Number of periodic translations.
+        const void* corrections;                  ///< Executor-accessible mesh correction factors.
+        size_t      correction_count;             ///< Number of mesh correction factors.
+        ew_fft_transform        transform;        ///< FFT storage and spectral extent.
+        ew_mesh_differentiation differentiation;  ///< PME derivative strategy.
     } ew_kernel_geometry;
     /** @brief Coarse stage operations; never called once per particle or mesh point. */
     typedef enum
@@ -116,14 +124,16 @@ extern "C"
     /** @brief Borrowed retained Fourier coefficients and their assignment metadata. */
     typedef struct
     {
-        ew_kernel_mesh coefficients;
-        ew_cell        cell;
-        size_t         grid[3];
-        size_t         components;
-        size_t         spline_order;
-        ew_scalar_type scalar_type;
-        ew_backend     backend;
-        int            device_id;
+        ew_kernel_mesh          coefficients;
+        ew_cell                 cell;
+        size_t                  grid[3];
+        size_t                  components;
+        size_t                  spline_order;
+        ew_scalar_type          scalar_type;
+        ew_backend              backend;
+        int                     device_id;
+        ew_fft_transform        transform;
+        ew_mesh_differentiation differentiation;
     } ew_kernel_spectrum;
     /** @brief Compiled reduction state; all callbacks operate on whole reductions. */
     typedef struct
@@ -145,6 +155,26 @@ extern "C"
                                                     const ew_tensor_view*,
                                                     const ew_execution*,
                                                     ew_kernel_strain_implementation*);
+    /** @brief Preparation-only differential mesh channel metadata.
+     * Query with NULL signature buffers and zero capacities to obtain sizes.
+     * A second call copies signatures into caller-owned host buffers in the
+     * kernel precision. Counts measure scalars. Signatures describe channel
+     * meaning and must compare equal before two kernels can share assignment.
+     */
+    typedef struct
+    {
+        size_t source_components;
+        size_t result_components;
+        void*  source_signature;
+        size_t source_capacity;
+        size_t source_size;
+        void*  result_signature;
+        size_t result_capacity;
+        size_t result_size;
+    } ew_kernel_mesh_layout;
+    typedef ew_status (*ew_kernel_mesh_layout_fn)(const void*,
+                                                  ew_mesh_differentiation,
+                                                  ew_kernel_mesh_layout*);
     /** @brief Factory-produced kernel implementation descriptor, copied by adoption. */
     struct ew_kernel_implementation
     {
@@ -166,7 +196,10 @@ extern "C"
         ew_kernel_spatial_derivative_fn
             spatial_derivative_bundle;  ///< Optional derivative-bundle constructor.
         ew_kernel_strain_create_fn
-            reciprocal_strain;  ///< Optional global Fourier reduction factory.
+                                 reciprocal_strain;  ///< Optional global Fourier reduction factory.
+        ew_kernel_mesh_layout_fn mesh_layout;        ///< Optional for spectral-only kernels.
+        size_t
+            mesh_weight_min_spline_order;  ///< Zero if unsupported; otherwise minimum spline order.
     };
     /** @brief Adopt compiled kernel state on success; on failure the caller retains ownership. */
     ew_status ew_kernel_adopt(const ew_kernel_implementation* implementation, ew_kernel** result);

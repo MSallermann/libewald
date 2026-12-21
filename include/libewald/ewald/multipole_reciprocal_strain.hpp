@@ -332,7 +332,7 @@ class PreparedMultipoleReciprocalStrain
         std::vector<std::size_t> points;
         const auto corrections = detail::prepare_mesh_modes(cell,
                                                             parameters.grid,
-                                                            parameters.reciprocal_space_cutoff,
+                                                            parameters.cutoffs.reciprocal_space,
                                                             *window_,
                                                             e,
                                                             [&](std::size_t point, const auto& k)

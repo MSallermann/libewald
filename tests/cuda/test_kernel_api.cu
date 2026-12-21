@@ -148,7 +148,7 @@ void check_plans(const GpuExecutor&  gpu,
     PreparedPlan direct_cpu(cell, EwaldCutoffs<R>{3, 2}, cpu_kernels, cpu);
     PreparedPlan direct_gpu(cell, EwaldCutoffs<R>{3, 2}, gpu_kernels, gpu);
     compare(direct_cpu, direct_gpu);
-    const ParticleMeshParameters<R> parameters{{12, 12, 12}, 2, 3, differentiation};
+    const ParticleMeshParameters<R> parameters{{12, 12, 12}, {3, 2}, differentiation};
     PreparedPlan                    mesh_cpu(cell,
                                              parameters,
                                              cpu_kernels,
@@ -251,7 +251,7 @@ void check_potential_accumulator(
     lattice(1, 2) = -.31f;
     lattice(2, 0) = .17f;
     const PeriodicCell<R>                cell(lattice);
-    const ParticleMeshParameters<R>      parameters{{8, 7, 9}, 2, 3, differentiation};
+    const ParticleMeshParameters<R>      parameters{{8, 7, 9}, {3, 2}, differentiation};
     const DynamicBSplineInterpolation<R> interpolation(
         differentiation == MeshDifferentiation::mesh_weights ? 7 : 4);
     PreparedPlan      host(cell,
@@ -354,7 +354,8 @@ void check_weight_source_accumulation(const GpuExecutor& gpu, FftTransform trans
     lattice(1, 2) = -.31f;
     lattice(2, 0) = .17f;
     const PeriodicCell<R>           cell(lattice);
-    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3, MeshDifferentiation::mesh_weights};
+    const ParticleMeshParameters<R> parameters{
+        {8, 7, 9}, {3, 2}, MeshDifferentiation::mesh_weights};
     const DynamicBSplineInterpolation<R> interpolation(7);
     PreparedPlan                         host_dipole(cell,
                                                      parameters,
@@ -528,7 +529,7 @@ void check_strain_preparation(const GpuExecutor& gpu, FftTransform kind = FftTra
     Tensor<Real, 3, 3>   lattice{};
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{6};
     const PeriodicCell<Real>           cell(lattice);
-    const ParticleMeshParameters<Real> parameters{{12, 12, 12}, 2, 3};
+    const ParticleMeshParameters<Real> parameters{{12, 12, 12}, {3, 2}};
     const Kernel                       kernel(Real{0.8});
     typename Kernel::result_type       weights{};
     for (std::size_t component = 0; component < weights.size; ++component)
@@ -578,7 +579,7 @@ void check_factored_strain(const GpuExecutor& gpu, FftTransform transform)
     for (int a = 0; a < 3; ++a) lattice(a, a) = 6;
     lattice(0, 1) = .3f;
     const PeriodicCell<R>           cell(lattice);
-    const ParticleMeshParameters<R> parameters{{8, 7, 9}, 2, 3};
+    const ParticleMeshParameters<R> parameters{{8, 7, 9}, {3, 2}};
     const auto                      stored = spectral_grid(parameters.grid, transform);
     std::array<std::vector<R>, 4>   coefficients;
     std::array<GpuBuffer<R>, 4>     buffers;
@@ -726,6 +727,47 @@ void check_parallel_realspace(const GpuExecutor& gpu, const Kernel& kernel, std:
                 throw std::runtime_error("Parallel real-space row mismatch");
     }
 }
+// Cached image identities must survive movement across a half-cell boundary.
+void check_verlet_image_reuse(const GpuExecutor& gpu)
+{
+    using R = double;
+    Tensor<R, 3, 3> lattice;
+    for (int axis = 0; axis < 3; ++axis) lattice(axis, axis) = 2.;
+    const PeriodicCell<R>  cell(lattice);
+    std::array<R, 6>       positions{.99, 0., 0., 0., 0., 0.};
+    const std::array<R, 2> charges{1., -1.};
+    GpuBuffer<R>           p(6, gpu), q(2, gpu), output(2, gpu);
+    check(gpuMemcpy(p.data(), positions.data(), sizeof(positions), gpuMemcpyHostToDevice));
+    check(gpuMemcpy(q.data(), charges.data(), sizeof(charges), gpuMemcpyHostToDevice));
+    const TensorFieldView<const R, 3>  points(p.data(), 2);
+    const TensorFieldView<const R>     sources(q.data(), 2);
+    VerletNeighborList<R, GpuExecutor> neighbors;
+    neighbors.rebuild(cell, points, 1.2, .2, gpu);
+    const std::vector<FieldKernel<R, GpuExecutor>> kernels{SymmetricMultipoleKernel<0, 0, R>(.3)};
+    PreparedPlan     plan(cell, EwaldCutoffs<R>{1.2, 3.}, kernels, gpu);
+    auto             work = plan.make_workspace(gpu);
+    const std::array fields{FieldOutput<R>{TensorFieldView<R>(output.data(), 2), {}}};
+    for (const R position : {1.01, -.99})
+    {
+        positions[0] = position;
+        check(gpuMemcpy(p.data(), positions.data(), sizeof(positions), gpuMemcpyHostToDevice));
+        if (neighbors.needs_rebuild(cell, points, 1.2, gpu))
+            throw std::runtime_error("Unexpected rebuild inside the Verlet skin");
+        std::array<R, 2> expected, actual;
+        plan.evaluate_into(
+            points, sources, fields, work, AllPairsNeighborList(2), gpu, EwaldStage::real_space);
+        gpu.synchronize();
+        check(gpuMemcpy(expected.data(), output.data(), sizeof(expected), gpuMemcpyDeviceToHost));
+        plan.evaluate_into(
+            points, sources, fields, work, neighbors.view(), gpu, EwaldStage::real_space);
+        gpu.synchronize();
+        check(gpuMemcpy(actual.data(), output.data(), sizeof(actual), gpuMemcpyDeviceToHost));
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            if (!std::isfinite(actual[i]) || std::abs(actual[i] - expected[i]) > 1e-12)
+                throw std::runtime_error("Cached GPU Verlet images changed across wrapping");
+    }
+}
+
 // Test gathering independently of FFTs: odd meshes, periodic wrap, stencils
 // larger than a mesh axis, and component-major outputs with padding.
 template <class R, std::size_t Components>
@@ -799,6 +841,7 @@ int main()
     try
     {
         const test_support::GpuExecutor gpu(0);
+        check_verlet_image_reuse(gpu);
         check_parallel_gather<double, 19>(gpu);
         check_parallel_gather<float, 55>(gpu);
         check_parallel_realspace(gpu,

@@ -84,7 +84,7 @@ void profile(std::size_t count, int threads, int trials, bool shared)
         std::vector<FieldKernel<Real, OpenMPExecutor, Interpolation>> kernels{kernel};
         return PreparedPlan<Real, OpenMPExecutor, FftwBackend<Real>, Interpolation>(
             cell,
-            ParticleMeshParameters<Real>{{32, 32, 32}, Real(2.5), Real(.25)},
+            ParticleMeshParameters<Real>{{32, 32, 32}, {Real(.25), Real(2.5)}},
             kernels,
             FftwBackend<Real>(1),
             interpolation,

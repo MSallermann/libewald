@@ -14,7 +14,7 @@ extern "C"
 {
 #endif
 /** @brief Version of the C descriptor and kernel extension ABI. */
-#define EW_ABI_VERSION 7u
+#define EW_ABI_VERSION 9u
     /** @brief Result of a C operation; details are available through ew_last_error(). */
     typedef enum
     {
@@ -41,6 +41,18 @@ extern "C"
         EW_DIRECT = 0,
         EW_PME    = 1
     } ew_method;
+    /** @brief PME FFT storage; zero preserves full complex transforms. */
+    typedef enum
+    {
+        EW_FFT_COMPLEX = 0,
+        EW_FFT_REAL    = 1
+    } ew_fft_transform;
+    /** @brief How PME spatial derivatives are evaluated. */
+    typedef enum
+    {
+        EW_DIFFERENTIATION_SPECTRAL     = 0,
+        EW_DIFFERENTIATION_MESH_WEIGHTS = 1
+    } ew_mesh_differentiation;
     /** @brief Contribution to evaluate. */
     typedef enum
     {
@@ -130,20 +142,24 @@ extern "C"
         const void*      translations;         ///< Packed xyz Cartesian translations.
         size_t           translation_count;
         ew_scalar_type   translation_scalar_type;
-        ew_memory_space  memory_space;  ///< Address space containing numerical values.
-        int              device_id;     ///< CUDA device ordinal; -1 for host storage.
+        ew_memory_space  memory_space;    ///< Address space containing numerical values.
+        int              device_id;       ///< CUDA device ordinal; -1 for host storage.
+        const void* reference_positions;  ///< Optional packed xyz build positions, in translation
+                                          ///< precision.
     } ew_neighbor_view;
     /** @brief Precision, cutoffs, and reciprocal algorithm fixed during preparation. */
     typedef struct
     {
-        uint32_t       abi_version;        ///< Set to EW_ABI_VERSION.
-        ew_scalar_type scalar_type;        ///< Scalar precision of numerical storage.
-        ew_method      method;             ///< Direct reciprocal sum or particle mesh.
-        double         real_cutoff;        ///< Positive real-space truncation radius.
-        double         reciprocal_cutoff;  ///< Positive reciprocal-space truncation radius.
-        size_t         grid[3];            ///< PME grid extents along the three fractional axes.
-        size_t         spline_order;       ///< B-spline order 1..8; order 2 is trilinear.
-        size_t         fft_threads;        ///< Positive FFTW thread count for PME; ignored by CUDA.
+        uint32_t         abi_version;        ///< Set to EW_ABI_VERSION.
+        ew_scalar_type   scalar_type;        ///< Scalar precision of numerical storage.
+        ew_method        method;             ///< Direct reciprocal sum or particle mesh.
+        double           real_cutoff;        ///< Positive real-space truncation radius.
+        double           reciprocal_cutoff;  ///< Positive reciprocal-space truncation radius.
+        size_t           grid[3];            ///< PME grid extents along the three fractional axes.
+        size_t           spline_order;       ///< B-spline order 1..8; order 2 is trilinear.
+        size_t           fft_threads;  ///< Positive FFTW thread count for PME; ignored by CUDA.
+        ew_fft_transform transform;    ///< PME FFT storage; ignored for direct sums.
+        ew_mesh_differentiation differentiation;  ///< PME derivative strategy.
     } ew_plan_options;
     /** @brief Kernel metadata; returned shape pointers remain valid while the kernel lives. */
     typedef struct
@@ -155,6 +171,17 @@ extern "C"
         const size_t*  source_shape;  ///< Source tensor extents; empty for a scalar.
         const size_t*  result_shape;  ///< Result tensor extents; empty for a scalar.
     } ew_kernel_info;
+    /** @brief Optional kernel features, inspectable without preparing a plan.
+     * Spectral differentiation is always supported. Mesh weights require a nonzero
+     * minimum not exceeding maximum_spline_order, and an adequate selected order.
+     */
+    typedef struct
+    {
+        size_t minimum_mesh_weight_spline_order;  ///< Zero if no mesh decomposition.
+        size_t maximum_spline_order;              ///< Maximum supported by the C plan API.
+        int    spatial_derivative_bundles;
+        int    reciprocal_strain;
+    } ew_kernel_capabilities;
     /** @brief Last error on this host thread; valid until a subsequent error changes it. */
     const char* ew_last_error(void);
     /** @brief Return this library's extension ABI version. */
@@ -174,11 +201,13 @@ extern "C"
     void ew_kernel_destroy(ew_kernel* kernel);
     /** @brief Borrow precision, backend and tensor-shape metadata. */
     ew_status ew_kernel_get_info(const ew_kernel* kernel, ew_kernel_info* result);
+    /** @brief Query optional features and interpolation requirements. */
+    ew_status ew_kernel_get_capabilities(const ew_kernel* kernel, ew_kernel_capabilities* result);
     /** @brief Construct a spatial-derivative bundle from a kernel that supports it. */
     ew_status ew_kernel_spatial_derivative_bundle_create(const ew_kernel* base,
                                                          size_t           derivative_order,
                                                          ew_kernel**      result);
-    /** @brief Number of packed spatial derivative channels through ``order``. */
+    /** @brief Number of packed spatial derivative channels through ``order``; zero on overflow. */
     size_t ew_spatial_derivative_channel_count(size_t order);
     /** @brief Map an unordered Cartesian derivative index to a packed channel.
      * ``index[0..2]`` contains the x, y, and z derivative counts.  The result
@@ -227,6 +256,13 @@ extern "C"
     /** @brief Transactional cell update. Finish outstanding uses first; recreate workspaces and
      * neighbors afterwards. */
     ew_status ew_plan_update_cell(ew_plan* plan, const ew_cell* cell, const ew_executor* executor);
+    /** @brief Update the cell and refresh one workspace, retaining its FFT buffers.
+     * Other workspaces and retained spectra become stale. Failure leaves the plan unchanged.
+     */
+    ew_status ew_plan_update_cell_with_workspace(ew_plan*           plan,
+                                                 const ew_cell*     cell,
+                                                 ew_workspace*      workspace,
+                                                 const ew_executor* executor);
     /** @brief Allocate independent scratch for this preparation state. */
     ew_status ew_workspace_create(const ew_plan*     plan,
                                   const ew_executor* executor,

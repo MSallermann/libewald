@@ -265,9 +265,10 @@ struct Buffer
             if (!type.is(py::dtype::of<std::size_t>()) || shape.size() != index_components)
                 throw py::type_error("neighbor index arrays must use native uintp");
             for (std::size_t axis = 0; axis < shape.size(); ++axis)
-                if (strides[axis] !=
-                    static_cast<std::ptrdiff_t>(itemsize) *
-                        static_cast<std::ptrdiff_t>(axis + 1 == shape.size() ? 1 : shape[axis + 1]))
+                if (shape[0] != 0 &&
+                    strides[axis] != static_cast<std::ptrdiff_t>(itemsize) *
+                                         static_cast<std::ptrdiff_t>(
+                                             axis + 1 == shape.size() ? 1 : shape[axis + 1]))
                     throw py::value_error("neighbor index arrays must be contiguous");
         }
         else
@@ -381,7 +382,9 @@ struct PreparedPlanHandle
                        const Executor&                      executor,
                        const py::object&                    grid,
                        std::size_t                          order,
-                       std::size_t                          fft_threads)
+                       std::size_t                          fft_threads,
+                       ew_fft_transform                     transform,
+                       ew_mesh_differentiation              differentiation)
         : kernels(std::move(fields))
     {
         if (kernels.empty()) throw py::value_error("kernel list is empty");
@@ -393,6 +396,8 @@ struct PreparedPlanHandle
         options.reciprocal_cutoff = reciprocal_cutoff;
         options.spline_order      = order;
         options.fft_threads       = fft_threads;
+        options.transform         = transform;
+        options.differentiation   = differentiation;
         if (!grid.is_none())
         {
             auto sizes = grid.cast<std::array<std::size_t, 3>>();
@@ -432,10 +437,14 @@ struct PreparedPlanHandle
         }
         check(synchronized);
     }
-    void update_cell(const py::object& lattice, const Executor& executor)
+    void update_cell(const py::object& lattice, const Executor& executor, Workspace* workspace)
     {
         const auto geometry = cell(lattice);
-        check(ew_plan_update_cell(handle.get(), &geometry, executor.handle.get()));
+        if (workspace)
+            check(ew_plan_update_cell_with_workspace(
+                handle.get(), &geometry, workspace->handle.get(), executor.handle.get()));
+        else
+            check(ew_plan_update_cell(handle.get(), &geometry, executor.handle.get()));
     }
     void evaluate(const py::object&              positions,
                   const py::object&              sources,
@@ -510,13 +519,19 @@ struct PreparedPlanHandle
                 throw py::value_error("neighbor translations must have shape (T,3)");
             if (translations->scalar != p.scalar)
                 throw py::value_error("neighbor translations must match the field dtype");
+            if (translations->shape[0] != 0 &&
+                (translations->strides[1] != static_cast<std::ptrdiff_t>(translations->itemsize) ||
+                 (translations->shape[0] > 1 &&
+                  translations->strides[0] !=
+                      static_cast<std::ptrdiff_t>(3 * translations->itemsize))))
+                throw py::value_error("neighbor translations must be contiguous packed xyz rows");
             rows.kind           = EW_CSR_IMAGE_NEIGHBORS;
             rows.offsets        = static_cast<const std::size_t*>(offsets->data);
             rows.offsets_stride = offsets->strides[0];
             rows.source_indices = static_cast<const std::size_t*>(images->data);
             rows.source_stride  = images->strides[0];
             rows.translation_indices =
-                images->data ? static_cast<const std::size_t*>(images->data) + 1 : nullptr;
+                images->shape[0] ? static_cast<const std::size_t*>(images->data) + 1 : nullptr;
             rows.translation_stride      = images->strides[0];
             rows.translations            = translations->data;
             rows.translation_count       = translations->shape[0];
@@ -580,7 +595,8 @@ struct ReciprocalStrainHandle
                            const Executor&            executor,
                            std::array<std::size_t, 3> grid,
                            std::size_t                order,
-                           const py::object&          weights)
+                           const py::object&          weights,
+                           ew_fft_transform           transform)
         : kernel(std::move(k))
     {
         ew_plan_options options{};
@@ -588,6 +604,7 @@ struct ReciprocalStrainHandle
         options.scalar_type       = kernel->info.scalar_type;
         options.method            = EW_PME;
         options.real_cutoff       = 1;
+        options.transform         = transform;
         options.reciprocal_cutoff = cutoff;
         options.spline_order      = order;
         std::copy(grid.begin(), grid.end(), options.grid);
@@ -691,6 +708,12 @@ PYBIND11_MODULE(_core, m)
 {
     if (ew_abi_version() != EW_ABI_VERSION) throw std::runtime_error("libewald C ABI mismatch");
     m.doc() = "Prepared Ewald evaluation through the public C API.";
+    py::enum_<ew_fft_transform>(m, "FftTransform")
+        .value("complex", EW_FFT_COMPLEX)
+        .value("real", EW_FFT_REAL);
+    py::enum_<ew_mesh_differentiation>(m, "MeshDifferentiation")
+        .value("spectral", EW_DIFFERENTIATION_SPECTRAL)
+        .value("mesh_weights", EW_DIFFERENTIATION_MESH_WEIGHTS);
     py::enum_<ew_stage>(m, "Stage")
         .value("complete", EW_COMPLETE)
         .value("real_space", EW_REAL_SPACE)
@@ -710,7 +733,36 @@ PYBIND11_MODULE(_core, m)
             "backend", [](const Executor& e) { return e.backend == EW_CUDA ? "cuda" : "openmp"; })
         .def_readonly("device", &Executor::device)
         .def_readonly("stream", &Executor::stream);
+    py::class_<ew_kernel_capabilities>(m, "KernelCapabilities")
+        .def_readonly("minimum_mesh_weight_spline_order",
+                      &ew_kernel_capabilities::minimum_mesh_weight_spline_order)
+        .def_readonly("maximum_spline_order", &ew_kernel_capabilities::maximum_spline_order)
+        .def_property_readonly("spatial_derivative_bundles",
+                               [](const ew_kernel_capabilities& c)
+                               { return bool(c.spatial_derivative_bundles); })
+        .def_property_readonly("reciprocal_strain",
+                               [](const ew_kernel_capabilities& c)
+                               { return bool(c.reciprocal_strain); })
+        .def_property_readonly(
+            "differentiation_modes",
+            [](const ew_kernel_capabilities& c)
+            {
+                py::tuple modes(c.minimum_mesh_weight_spline_order &&
+                                        c.minimum_mesh_weight_spline_order <= c.maximum_spline_order
+                                    ? 2
+                                    : 1);
+                modes[0] = py::cast(EW_DIFFERENTIATION_SPECTRAL);
+                if (modes.size() == 2) modes[1] = py::cast(EW_DIFFERENTIATION_MESH_WEIGHTS);
+                return modes;
+            });
     py::class_<Kernel, std::shared_ptr<Kernel>>(m, "Kernel")
+        .def_property_readonly("capabilities",
+                               [](const Kernel& k)
+                               {
+                                   ew_kernel_capabilities result{};
+                                   check(ew_kernel_get_capabilities(k.handle.get(), &result));
+                                   return result;
+                               })
         .def_static(
             "from_address",
             [](std::uintptr_t address, py::object owner)
@@ -936,7 +988,8 @@ PYBIND11_MODULE(_core, m)
                       const Executor&,
                       std::array<std::size_t, 3>,
                       std::size_t,
-                      const py::object&>(),
+                      const py::object&,
+                      ew_fft_transform>(),
              py::arg("cell"),
              py::arg("kernel"),
              py::arg("reciprocal_cutoff"),
@@ -944,7 +997,8 @@ PYBIND11_MODULE(_core, m)
              py::kw_only(),
              py::arg("grid"),
              py::arg("spline_order") = 4,
-             py::arg("weights")      = py::none())
+             py::arg("weights")      = py::none(),
+             py::arg("transform")    = EW_FFT_COMPLEX)
         .def("make_workspace", &ReciprocalStrainHandle::make_workspace, py::arg("executor"))
         .def("evaluate_into",
              &ReciprocalStrainHandle::evaluate,
@@ -965,16 +1019,20 @@ PYBIND11_MODULE(_core, m)
                       const Executor&,
                       const py::object&,
                       std::size_t,
-                      std::size_t>(),
+                      std::size_t,
+                      ew_fft_transform,
+                      ew_mesh_differentiation>(),
              py::arg("cell"),
              py::arg("kernels"),
              py::arg("real_cutoff"),
              py::arg("reciprocal_cutoff"),
              py::arg("executor"),
              py::kw_only(),
-             py::arg("grid")         = py::none(),
-             py::arg("spline_order") = 4,
-             py::arg("fft_threads")  = 1)
+             py::arg("grid")            = py::none(),
+             py::arg("spline_order")    = 4,
+             py::arg("fft_threads")     = 1,
+             py::arg("transform")       = EW_FFT_COMPLEX,
+             py::arg("differentiation") = EW_DIFFERENTIATION_SPECTRAL)
         .def("assign_source_spectrum",
              &PreparedPlanHandle::assign_source_spectrum,
              py::arg("positions"),
@@ -983,7 +1041,12 @@ PYBIND11_MODULE(_core, m)
              py::arg("executor"),
              "Assign and forward-transform only. Retain the spectrum for a global reduction.")
         .def("make_workspace", &PreparedPlanHandle::make_workspace, py::arg("executor"))
-        .def("update_cell", &PreparedPlanHandle::update_cell, py::arg("cell"), py::arg("executor"))
+        .def("update_cell",
+             &PreparedPlanHandle::update_cell,
+             py::arg("cell"),
+             py::arg("executor"),
+             py::kw_only(),
+             py::arg("workspace") = nullptr)
         .def("evaluate_into",
              &PreparedPlanHandle::evaluate,
              py::arg("positions"),

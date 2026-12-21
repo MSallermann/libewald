@@ -38,14 +38,14 @@ struct ew_workspace
 };
 struct ew_plan
 {
-    virtual ~ew_plan()                                                                  = default;
-    virtual std::unique_ptr<ew_workspace> workspace(const ew_execution&) const          = 0;
-    virtual void                          update(const ew_cell&, const ew_execution&)   = 0;
-    virtual void                          assign_spectrum(const ew_tensor_view&,
-                                                          const ew_tensor_view&,
-                                                          ew_workspace&,
-                                                          const ew_execution&) const    = 0;
-    virtual ew_kernel_spectrum spectrum(const ew_workspace&, const ew_execution&) const = 0;
+    virtual ~ew_plan()                                                                    = default;
+    virtual std::unique_ptr<ew_workspace> workspace(const ew_execution&) const            = 0;
+    virtual void               update(const ew_cell&, const ew_execution&, ew_workspace*) = 0;
+    virtual void               assign_spectrum(const ew_tensor_view&,
+                                               const ew_tensor_view&,
+                                               ew_workspace&,
+                                               const ew_execution&) const                 = 0;
+    virtual ew_kernel_spectrum spectrum(const ew_workspace&, const ew_execution&) const   = 0;
     virtual void               evaluate(ew_stage,
                                         const ew_tensor_view&,
                                         const ew_tensor_view&,
@@ -54,7 +54,7 @@ struct ew_plan
                                         const ew_neighbor_view*,
                                         ew_workspace&,
                                         const ew_execution&,
-                                        ew_write_mode) const                            = 0;
+                                        ew_write_mode) const                              = 0;
 };
 struct ew_reciprocal_strain
 {

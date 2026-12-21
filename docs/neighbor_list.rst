@@ -66,6 +66,12 @@ particle moves less than half the skin from its reference position. A changed
 cell or cutoff also requires rebuilding it. Rebuilding is explicit and does
 not allocate during evaluation.
 
+Built-in Verlet views retain the reference positions alongside the image rows.
+Image indices stay attached to the build geometry when particles wrap or pair
+displacements cross a centered-cell boundary. Keep this metadata when passing a
+view through an adapter. External rows without reference positions describe
+translations relative to the current centered pair displacement.
+
 CPU and CUDA storage
 --------------------
 

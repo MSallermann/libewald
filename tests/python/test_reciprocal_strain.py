@@ -13,7 +13,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_reciprocal_strain_matches_interpolated_fields():
+@pytest.mark.parametrize("transform", [ew.FftTransform.complex, ew.FftTransform.real])
+def test_reciprocal_strain_matches_interpolated_fields(transform):
     executor = ew.Executor(threads=2)
     cell = np.array([[6.1, 0.4, 0], [0, 6.4, 0.3], [0, 0, 6.7]], dtype=TEST_DTYPE)
     positions = np.array([[0.25, 0.10, 0.15], [1.35, 1.20, 0.6]], dtype=TEST_DTYPE)
@@ -28,7 +29,7 @@ def test_reciprocal_strain_matches_interpolated_fields():
     )
     kernel = ew.MultipoleKernel(0.8, **common)
     strain = ew.MultipoleKernel(0.8, **common, strain=True)
-    options = dict(grid=(12, 14, 16), spline_order=6)
+    options = dict(grid=(12, 14, 16), spline_order=6, transform=transform)
     plan = ew.PreparedPlan(cell, [kernel, strain], 2.0, 2.5, executor, **options)
     source_work = plan.make_workspace(executor)
     target = ew.PreparedPlan(
@@ -74,13 +75,14 @@ def test_reciprocal_strain_matches_interpolated_fields():
         )
 
 
-def test_scalar_reciprocal_strain_energy_finite_difference():
+@pytest.mark.parametrize("transform", [ew.FftTransform.complex, ew.FftTransform.real])
+def test_scalar_reciprocal_strain_energy_finite_difference(transform):
     executor = ew.Executor(threads=1)
     cell = np.array([[6.1, 0.4, 0], [0, 6.4, 0.3], [0, 0, 6.7]], dtype=TEST_DTYPE)
     fractional = np.array([[0.15, 0.2, 0.3], [0.7, 0.4, 0.5]], dtype=TEST_DTYPE)
     charges = np.array([1.0, -1.0], dtype=TEST_DTYPE)
     kernel = ew.CoulombPotentialKernel(0.8, dtype=TEST_DTYPE)
-    options = dict(grid=(16, 16, 16), spline_order=6)
+    options = dict(grid=(16, 16, 16), spline_order=6, transform=transform)
 
     def prepare(lattice):
         plan = ew.PreparedPlan(lattice, [kernel], 2.0, 2.5, executor, **options)

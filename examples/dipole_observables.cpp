@@ -414,7 +414,7 @@ int main()
     const auto direct =
         run("direct", charge_plan, dipole_plan, cell, positions, charges, dipoles, executor);
 #ifdef LIBEWALD_HAS_FFTW
-    const libewald::ParticleMeshParameters<> parameters{{24, 24, 24}, 2.5, 2.};
+    const libewald::ParticleMeshParameters<> parameters{{24, 24, 24}, {2., 2.5}};
     libewald::PreparedPlan                   charge_mesh(cell,
                                                          parameters,
                                                          charge_kernels,

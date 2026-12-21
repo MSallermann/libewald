@@ -30,7 +30,7 @@ Differentiation of mesh weights
 The default ``MeshDifferentiation::spectral`` evaluates derivatives with powers
 of ``i*k``. Select differentiated assignment/interpolation weights explicitly::
 
-    ParticleMeshParameters<double> parameters{{40, 40, 40}, cutoff, real_cutoff};
+    ParticleMeshParameters<double> parameters{{40, 40, 40}, {real_cutoff, cutoff}};
     parameters.differentiation = MeshDifferentiation::mesh_weights;
 
 The physical source and result views do not change. The FFT batches instead

@@ -55,7 +55,7 @@ void measure(size_t source_count, int threads)
         std::vector<FieldKernel<Real, OpenMPExecutor, I>> kernels{kernel};
         return PreparedPlan<Real, OpenMPExecutor, FftwBackend<Real>, I>(
             cell,
-            ParticleMeshParameters<Real>{{32, 32, 32}, Real(2.5), Real(.25)},
+            ParticleMeshParameters<Real>{{32, 32, 32}, {Real(.25), Real(2.5)}},
             kernels,
             FftwBackend<Real>(1),
             interpolation,

@@ -85,6 +85,39 @@ struct Export
             implementation, derivative_order, out);
     }
 
+    static ew_status mesh_layout(const void*             object,
+                                 ew_mesh_differentiation mode,
+                                 ew_kernel_mesh_layout*  layout) noexcept
+    {
+        return bridge::protect(
+            [&]
+            {
+                const auto& model         = *static_cast<const Interface*>(object);
+                const auto  method        = bridge::differentiation(mode);
+                layout->source_components = model.mesh_source_components(method);
+                layout->result_components = model.mesh_result_components(method);
+                const auto copy           = [](const std::vector<R>& signature,
+                                               void*                 buffer,
+                                               std::size_t           capacity,
+                                               std::size_t&          size)
+                {
+                    size = signature.size();
+                    if (!buffer && capacity == 0) return;
+                    if (!buffer || capacity < size)
+                        throw std::invalid_argument("Mesh signature buffer is too small");
+                    std::copy(signature.begin(), signature.end(), static_cast<R*>(buffer));
+                };
+                copy(model.mesh_map_signature(true),
+                     layout->source_signature,
+                     layout->source_capacity,
+                     layout->source_size);
+                copy(model.mesh_map_signature(false),
+                     layout->result_signature,
+                     layout->result_capacity,
+                     layout->result_size);
+            });
+    }
+
     static ew_status invoke(void* object, ew_kernel_operation operation, ew_kernel_call* a) noexcept
     {
         namespace bridge = libewald::detail::c_api;
@@ -134,7 +167,7 @@ struct Export
                         implementation->scatter(g,
                                                 bridge::field<const R>(a->positions),
                                                 bridge::field<const R>(a->sources),
-                                                bridge::mesh<R>(a->input_mesh),
+                                                bridge::spatial_mesh<R>(a->input_mesh, g),
                                                 e);
                         break;
                     case EW_K_MODES:
@@ -145,7 +178,7 @@ struct Export
                         implementation->gather(g,
                                                bridge::field<const R>(a->positions),
                                                bridge::field<R>(a->output),
-                                               bridge::mesh<R>(a->output_mesh),
+                                               bridge::spatial_mesh<R>(a->output_mesh, g),
                                                static_cast<WriteMode>(a->write),
                                                e);
                         break;
@@ -212,9 +245,11 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
             impl.empty_context     = std::is_empty_v<C> && std::is_default_constructible_v<C>;
             impl.object            = static_cast<typename X::Interface*>(object.get());
             impl.invoke            = &X::invoke;
-            impl.destroy_object    = [](void* p) { delete static_cast<typename X::Interface*>(p); };
-            impl.destroy_prepared  = impl.destroy_object;
-            impl.destroy_scratch   = [](void* p) { delete static_cast<typename X::Scratch*>(p); };
+            impl.mesh_layout       = &X::mesh_layout;
+            impl.mesh_weight_min_spline_order = object->minimum_mesh_weight_spline_order();
+            impl.destroy_object   = [](void* p) { delete static_cast<typename X::Interface*>(p); };
+            impl.destroy_prepared = impl.destroy_object;
+            impl.destroy_scratch  = [](void* p) { delete static_cast<typename X::Scratch*>(p); };
             if constexpr (LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER > 0 &&
                           SpatialDerivativeProvider<K, 1>)
                 impl.spatial_derivative_bundle = &X::derive;

@@ -249,3 +249,80 @@ TEST_CASE("Pair observers reuse one operator evaluation and store empty rows",
     REQUIRE(output(1) == Catch::Approx(2 * potential));
     REQUIRE(output(2) == 0.0);
 }
+
+TEST_CASE("Verlet images remain anchored across centered-cell boundaries", "[neighbor_list]")
+{
+    using namespace libewald;
+    const SerialExecutor           executor;
+    const CoulombPotentialKernel<> kernel(0.3);
+    for (const bool skew : {false, true})
+        for (const double sign : {-1., 1.})
+            for (const bool wrapped : {false, true})
+            {
+                Tensor<double, 3, 3> lattice;
+                lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = 2.;
+                if (skew) lattice(0, 1) = .6;
+                const PeriodicCell     cell(lattice);
+                TensorField<double, 3> positions(2);
+                positions(0, 0) = sign * .99;
+                TensorField<double> charges(2);
+                charges(0) = 1.;
+                charges(1) = -1.;
+                VerletNeighborList<double, SerialExecutor> neighbors;
+                neighbors.rebuild(cell, positions, 1.2, .2, executor);
+                positions(0, 0) = sign * 1.01;
+                if (wrapped)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        positions(0, axis) -= lattice(axis, 0);
+                        positions(1, axis) += lattice(axis, 1);
+                    }
+                REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, 1.2, executor));
+                const auto expected = test_support::real_space_reference(
+                    cell, kernel, positions, charges, 1.2, AllPairsNeighborList(2));
+                const auto actual = test_support::real_space_reference(
+                    cell, kernel, positions, charges, 1.2, neighbors.view());
+                for (std::size_t i = 0; i < 2; ++i)
+                    CHECK(actual(i) == Catch::Approx(expected(i)).margin(1e-12));
+            }
+}
+
+TEST_CASE("Prepared and direct real-space entry points reject invalid translation tables",
+          "[neighbor_list][evaluation]")
+{
+    using namespace libewald;
+    const auto                     cell = cubic_cell(6.);
+    const SerialExecutor           executor;
+    const CoulombPotentialKernel<> kernel(.8);
+    TensorField<double, 3>         positions(2);
+    positions(1, 0) = 1.;
+    TensorField<double> charges(2), result(2);
+    charges(0) = 1.;
+    charges(1) = -1.;
+    const std::vector<FieldKernel<double, SerialExecutor>> kernels{kernel};
+    PreparedPlan           plan(cell, EwaldCutoffs<>{2., 2.5}, kernels, executor);
+    auto                   work = plan.make_workspace(executor);
+    const std::array       outputs{FieldOutput<double>{result.view(), {}}};
+    const std::size_t      offsets[]{0, 1, 2}, sources[]{1, 0}, images[]{0, 0};
+    const Tensor<float, 3> wrong_precision[1]{};
+    const std::array       invalid{
+        ExternalNeighborList(offsets, 1, sources, 1, images, 1, 2, wrong_precision, 1),
+        ExternalNeighborList(offsets, 1, sources, 1, images, 1, 2, nullptr, 1, sizeof(double))};
+    for (const auto& neighbors : invalid)
+    {
+        result(0) = result(1) = 17.;
+        REQUIRE_THROWS_AS(
+            evaluate_real_space_into(
+                cell, kernel, 2., positions, charges, result.view(), neighbors, executor),
+            std::invalid_argument);
+        for (const auto stage : {EwaldStage::real_space, EwaldStage::complete})
+        {
+            REQUIRE_THROWS_AS(
+                plan.evaluate_into(
+                    positions.view(), charges.view(), outputs, work, neighbors, executor, stage),
+                std::invalid_argument);
+            CHECK(result(0) == 17.);
+            CHECK(result(1) == 17.);
+        }
+    }
+}

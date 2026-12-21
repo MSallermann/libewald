@@ -28,7 +28,9 @@ static ew_tensor_view view(void* p, size_t rank, const size_t* shape, const ptrd
     ew_tensor_view v = {p, EW_FLOAT64, rank, shape, strides, EW_HOST_MEMORY, -1};
     return v;
 }
-static void run(ew_method method)
+static void run(ew_method               method,
+                ew_fft_transform        transform,
+                ew_mesh_differentiation differentiation)
 {
     ew_executor*  e    = NULL;
     ew_kernel*    k[2] = {NULL, NULL};
@@ -56,10 +58,17 @@ static void run(ew_method method)
                                        EW_OPENMP,
                                        EW_KERNEL_DEFAULT},
         &k[1]));
+    ew_kernel_capabilities caps;
+    OK(ew_kernel_get_capabilities(k[1], &caps));
+    CHECK(caps.minimum_mesh_weight_spline_order == 4 && caps.maximum_spline_order == 8);
+    CHECK(ew_kernel_get_capabilities(NULL, &caps) == EW_INVALID_ARGUMENT);
+    CHECK(ew_kernel_get_capabilities(k[1], NULL) == EW_INVALID_ARGUMENT);
     const double dipole[3] = {.7, .3, 0};
     OK(ew_multipole_context_create(EW_FLOAT64, dipole, 216, 1, &c));
     const ew_cell   cell = {{6, 0, 0, 0, 6, 0, 0, 0, 6}};
     ew_plan_options opts = {EW_ABI_VERSION, EW_FLOAT64, method, 3, 2, {12, 12, 12}, 4, 2};
+    opts.transform       = transform;
+    opts.differentiation = differentiation;
     OK(ew_plan_create(&cell, &opts, k, 2, e, &plan));
     ew_kernel_destroy(k[0]);
     ew_kernel_destroy(k[1]); /* The plan retains the implementations. */
@@ -78,6 +87,27 @@ static void run(ew_method method)
     OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
     memcpy(reference, f, sizeof f);
     memcpy(gradient, g, sizeof g);
+    /* Translation precision is checked before any field or FFT output is written. */
+    const size_t           bad_offsets[] = {0, 1, 2}, bad_sources[] = {1, 0}, bad_images[] = {0, 0};
+    const float            bad_translations[3] = {0};
+    const ew_neighbor_view bad_neighbors       = {EW_CSR_IMAGE_NEIGHBORS,
+                                                  2,
+                                                  bad_offsets,
+                                                  sizeof(size_t),
+                                                  bad_sources,
+                                                  sizeof(size_t),
+                                                  bad_images,
+                                                  sizeof(size_t),
+                                                  bad_translations,
+                                                  1,
+                                                  EW_FLOAT32,
+                                                  EW_HOST_MEMORY,
+                                                  -1,
+                                                  NULL};
+    CHECK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &bad_neighbors, w, e, EW_OVERWRITE) ==
+          EW_INVALID_ARGUMENT);
+    CHECK(memcmp(reference, f, sizeof f) == 0);
+    CHECK(memcmp(gradient, g, sizeof g) == 0);
     CHECK(isfinite(f[0]) && fabs(f[0]) > 1e-8);
     OK(ew_evaluate(plan, EW_REAL_SPACE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
     for (ew_stage stage = EW_RECIPROCAL_SPACE; stage <= EW_ZERO_MODE; stage++)
@@ -104,6 +134,11 @@ static void run(ew_method method)
     sv.strides                 = reverse;
     OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
     for (size_t i = 0; i < 3; i++) CHECK(fabs(f[i] - reference[i + 3]) < 2e-12);
+    /* Refreshing a selected workspace preserves evaluation in every PME mode. */
+    OK(ew_plan_update_cell_with_workspace(plan, &cell, w, e));
+    OK(ew_evaluate(plan, EW_COMPLETE, &pv, &sv, out, 2, &all, w, e, EW_OVERWRITE));
+    for (size_t i = 0; i < 3; i++) CHECK(fabs(f[i] - reference[i + 3]) < 2e-12);
+    CHECK(ew_plan_update_cell_with_workspace(plan, &cell, NULL, e) == EW_INVALID_ARGUMENT);
     /* A cell update rejects the old workspace before writing. */
     OK(ew_plan_update_cell(plan, &cell, e));
     f[0] = 123;
@@ -206,6 +241,12 @@ static void reciprocal_reduction(void)
     OK(ew_plan_assign_source_spectrum(plan, &p, &s, work, e));
     OK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e));
     for (size_t i = 0; i < 9; ++i) CHECK(fabs(result[i] - (fields[i] - fields[9 + i])) < 2e-13);
+    OK(ew_plan_update_cell_with_workspace(plan, &cell, work, e));
+    CHECK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e) ==
+          EW_INVALID_ARGUMENT);
+    OK(ew_plan_assign_source_spectrum(plan, &p, &s, work, e));
+    OK(ew_reciprocal_strain_evaluate(reduction, plan, work, plan, work, &out, scratch, e));
+    for (size_t i = 0; i < 9; ++i) CHECK(fabs(result[i] - (fields[i] - fields[9 + i])) < 2e-13);
     /* The reduction retains its kernel; scratch can outlive the preparation. */
     ew_kernel_destroy(kernel);
     ew_reciprocal_strain_destroy(reduction);
@@ -219,10 +260,19 @@ static void reciprocal_reduction(void)
 int main(void)
 {
     CHECK(ew_abi_version() == EW_ABI_VERSION);
+    CHECK(ew_spatial_derivative_channel_count(SIZE_MAX) == 0);
+    size_t overflow_index[3] = {0, SIZE_MAX, 0}, untouched_channel = 123;
+    CHECK(ew_spatial_derivative_channel(SIZE_MAX, overflow_index, &untouched_channel) ==
+          EW_INVALID_ARGUMENT);
+    CHECK(untouched_channel == 123);
     check_packed_result_shapes();
-    run(EW_DIRECT);
+    run(EW_DIRECT, EW_FFT_COMPLEX, EW_DIFFERENTIATION_SPECTRAL);
 #ifdef LIBEWALD_HAS_FFTW
-    run(EW_PME);
+    for (ew_fft_transform transform = EW_FFT_COMPLEX; transform <= EW_FFT_REAL; ++transform)
+        for (ew_mesh_differentiation mode = EW_DIFFERENTIATION_SPECTRAL;
+             mode <= EW_DIFFERENTIATION_MESH_WEIGHTS;
+             ++mode)
+            run(EW_PME, transform, mode);
 #endif
     ew_kernel* invalid = NULL;
     CHECK(ew_yukawa_create(&(ew_yukawa_kernel_options){EW_ABI_VERSION,

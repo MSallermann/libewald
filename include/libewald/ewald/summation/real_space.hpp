@@ -74,11 +74,7 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
         const std::size_t source = entry.source;
         assert(source < positions.size());
         assert(entry.translation < neighbors.translation_count());
-        Tensor<Real, 3> displacement;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            displacement(axis) = positions[target](axis) - positions[source](axis);
-        const auto centered = centered_displacement(cell, displacement);
-        auto       image    = centered;
+        auto image = neighbor_displacement(cell, positions, neighbors, target, source);
         for (std::size_t axis = 0; axis < 3; ++axis)
             image(axis) += image_translations[entry.translation](axis);
         const Real distance_squared =
@@ -482,9 +478,8 @@ void evaluate_real_space_into(const PeriodicCell<detail::kernel_scalar_t<Kernel>
         throw std::invalid_argument("Real-space particle counts do not match");
     if (write > WriteMode::add) throw std::invalid_argument("Invalid real-space write mode");
     if (positions.size() == 0) return;
-    if (!neighbors.translations() ||
-        neighbors.translation_scalar_size() != sizeof(detail::kernel_scalar_t<Kernel>))
-        throw std::invalid_argument("Real-space neighbors need a matching translation table");
+    detail::validate_real_space_neighbors<detail::kernel_scalar_t<Kernel>>(neighbors,
+                                                                           positions.size());
     const auto p      = detail::borrow_field(positions);
     const auto s      = detail::borrow_field(sources);
     const auto submit = [&]<bool Add>()

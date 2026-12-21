@@ -175,8 +175,23 @@ arbitrary host C callbacks inside GPU kernels.
 Sharing requires the same source shape and scalar precision, cell, cutoff,
 interpolation, and positions. Output shapes and kernel types may differ. The
 stage ABI fixes structure-factor and mesh layouts; custom exporters must honor
-those conventions. ``export_kernel`` handles that automatically. ABI version
-and descriptor size are checked when adopting an implementation. If the C++
+those conventions. ``export_kernel`` handles that automatically.
+``ew_plan_options.transform`` selects ``EW_FFT_COMPLEX`` (zero/default) or
+``EW_FFT_REAL``; ``differentiation`` selects ``EW_DIFFERENTIATION_SPECTRAL``
+(zero/default) or ``EW_DIFFERENTIATION_MESH_WEIGHTS``. Geometry and retained
+spectra carry both settings. Scatter/gather mesh sizes count logical spatial
+values, excluding padding; mode-operation sizes count complex coefficients.
+Real spatial rows have ``2*(grid[2]/2+1)`` scalars, and the spectral last extent
+is ``grid[2]/2+1``.
+
+The optional ``mesh_layout`` callback describes the component counts and source
+and result differential maps. It fills caller-owned host signature buffers;
+query their sizes first with NULL buffers and zero capacities. Kernels sharing
+source assignment must report identical source signatures. ``export_kernel``
+provides this callback automatically. Custom spectral-only exporters may leave
+it NULL.
+
+ABI version and descriptor size are checked when adopting an implementation. If the C++
 kernel satisfies ``SpatialDerivativeProvider<Kernel, 1>``, ``export_kernel``
 also advertises the generic spatial-derivative bundle operation. Callers can
 then pass the returned kernel to ``ew_kernel_spatial_derivative_bundle_create``
@@ -221,5 +236,25 @@ The extension descriptor now includes an optional ``reciprocal_strain`` factory.
 ``export_kernel`` provides it for kernels satisfying ``StrainKernel``. Custom
 exporters can leave it NULL, in which case creation returns ``EW_UNSUPPORTED``.
 The current ABI also incorporates potential-relative multipole orders and their
-scalar order-zero layout: **ABI version 7 requires rebuilding
-C/Python extensions and clients against the matching headers and library**.
+scalar order-zero layout. ABI version 9 adds optional packed build positions to
+``ew_neighbor_view`` so Verlet image indices stay valid across periodic wrapping.
+It also adds transform/differentiation settings and differential mesh layout
+metadata to the extension boundary.
+Leave ``reference_positions`` NULL for externally supplied rows relative to the
+current centered displacement; views returned by the built-in Verlet list fill
+it automatically. **Rebuild C/Python extensions and clients against the matching
+headers and library when upgrading to ABI version 9**.
+
+The shared library SONAME tracks ``EW_ABI_VERSION``. ABI 9 also adds kernel
+capability metadata. Old clients must be rebuilt; do not redirect an older
+SONAME to the new library.
+
+Use ``ew_kernel_get_capabilities`` before preparing a plan to inspect derivative
+bundle and reciprocal-strain support, the minimum mesh-weight spline order
+(zero means unsupported), and the maximum spline order accepted by the C API.
+Custom exporters set ``mesh_weight_min_spline_order`` and provide ``mesh_layout``
+when they support mesh-weight differentiation.
+
+``ew_plan_update_cell_with_workspace`` refreshes a selected current workspace
+while retaining its FFT storage. Other workspaces and borrowed spectra become
+stale. Update boundary contexts and rebuild neighbor lists after a cell change.

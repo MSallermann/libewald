@@ -234,7 +234,7 @@ TEST_CASE("Field and strain share the forward FFT and batch the inverse transfor
     sources(1, 1) = 0.6;
     const OpenMPExecutor           executor(2);
     const AllPairsNeighborList     neighbors(2);
-    const ParticleMeshParameters<> parameters{{9, 9, 9}, 2.3, 7.2};
+    const ParticleMeshParameters<> parameters{{9, 9, 9}, {7.2, 2.3}};
     int                            forwards = 0, backwards = 0;
     std::vector<
         libewald::FieldKernel<double,
@@ -524,7 +524,7 @@ void check_fourier_strain()
     const auto                     cell = cell_for_strain();
     const Kernel                   kernel(0.7);
     const StrainDerivativeKernel   derivative(kernel);
-    const ParticleMeshParameters<> parameters{{10, 10, 10}, 2.3, 7.2};
+    const ParticleMeshParameters<> parameters{{10, 10, 10}, {7.2, 2.3}};
     TensorField<double, 3>         positions(3);
     for (std::size_t p = 0; p < 3; ++p)
         for (std::size_t c = 0; c < 3; ++c) positions(p, c) = 0.3 + 0.41 * p + 0.13 * c;
@@ -641,7 +641,7 @@ TEST_CASE("Prepared reciprocal strain can reduce a tesseral target spectrum",
     const auto                     cell = cell_for_strain();
     const Kernel                   kernel(0.7);
     const StrainDerivativeKernel   derivative(kernel);
-    const ParticleMeshParameters<> parameters{{10, 10, 10}, 2.3, 7.2};
+    const ParticleMeshParameters<> parameters{{10, 10, 10}, {7.2, 2.3}};
     TensorField<double, 3>         positions(3);
     for (std::size_t p = 0; p < 3; ++p)
         for (std::size_t c = 0; c < 3; ++c) positions(p, c) = 0.3 + 0.41 * p + 0.13 * c;
@@ -916,7 +916,7 @@ TEST_CASE("Factored multipole strain matches all ordered rank pairs", "[strain][
     using Interpolation = DynamicBSplineInterpolation<double>;
     using Reduction = PreparedMultipoleReciprocalStrain<OpenMPExecutor, Interpolation, 1, 2, 3, 4>;
     const OpenMPExecutor                 executor(2);
-    const ParticleMeshParameters<double> parameters{{7, 8, 9}, 2.2, 3};
+    const ParticleMeshParameters<double> parameters{{7, 8, 9}, {3, 2.2}};
     const Interpolation                  interpolation(5);
     const Reduction::weights_type        weights{.7, -.3, .2, -.09};
     for (const auto transform : {FftTransform::complex, FftTransform::real})

@@ -203,6 +203,9 @@ class ExternalNeighborList
      * @param translation_scalar_size Size in bytes of one translation scalar,
      * normally ``sizeof(float)`` or ``sizeof(double)``. This parameter is not
      * a count of scalar components.
+     * @param reference_positions Optional packed xyz build positions, in the same precision.
+     * Cached image indices then refer to centered reference displacements plus each
+     * particle's periodically wrapped movement from its reference position.
      *
      * The pointer arguments identify the logical element at index zero. This
      * makes negative strides possible, provided every address reached through
@@ -217,7 +220,8 @@ class ExternalNeighborList
                                               std::size_t        particle_count,
                                               const void*        translations,
                                               std::size_t        translation_count,
-                                              std::size_t        translation_scalar_size) noexcept
+                                              std::size_t        translation_scalar_size,
+                                              const void* reference_positions = nullptr) noexcept
         : offsets_(offsets),
           offset_stride_(offset_stride),
           source_indices_(source_indices),
@@ -227,7 +231,8 @@ class ExternalNeighborList
           count_(particle_count),
           translations_(translations),
           translation_count_(translation_count),
-          translation_scalar_size_(translation_scalar_size)
+          translation_scalar_size_(translation_scalar_size),
+          reference_positions_(reference_positions)
     {
     }
 
@@ -297,6 +302,14 @@ class ExternalNeighborList
     {
         return translations_;
     }
+    /** @brief Optional packed xyz positions fixing the origin of cached image indices.
+     * Null selects images relative to the current centered pair displacement.
+     * Otherwise values use the translation precision and remain alive with the rows.
+     */
+    [[nodiscard]] LIBEWALD_HOST_DEVICE const void* reference_positions() const noexcept
+    {
+        return reference_positions_;
+    }
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t translation_count() const noexcept
     {
         return translation_count_;
@@ -326,6 +339,7 @@ class ExternalNeighborList
     const void*        translations_;
     std::size_t        translation_count_;
     std::size_t        translation_scalar_size_;
+    const void*        reference_positions_;
 };
 
 /**
@@ -415,6 +429,58 @@ concept RealSpaceNeighborList =
 
 namespace detail
 {
+/** @brief Validate translation metadata before submitting any numerical work.
+ * Raw row/index contents remain the provider's responsibility, including on devices.
+ */
+template <std::floating_point Real, RealSpaceNeighborList Neighbors>
+void validate_real_space_neighbors(const Neighbors& neighbors,
+                                   std::size_t      count,
+                                   bool             allow_unbound_all_pairs = false)
+{
+    if (neighbors.particle_count() != count)
+        throw std::invalid_argument("Neighbor-list particle count does not match");
+    if (count == 0) return;
+    if constexpr (std::same_as<Neighbors, AllPairsNeighborList>)
+        if (allow_unbound_all_pairs) return;
+    if (!neighbors.translations() || neighbors.translation_scalar_size() != sizeof(Real) ||
+        reinterpret_cast<std::uintptr_t>(neighbors.translations()) % alignof(Real))
+        throw std::invalid_argument("Real-space neighbors need a matching translation table");
+    if constexpr (requires { neighbors.reference_positions(); })
+        if (reinterpret_cast<std::uintptr_t>(neighbors.reference_positions()) % alignof(Real))
+            throw std::invalid_argument("Neighbor reference positions are misaligned");
+}
+
+/** @brief Keep a cached image attached to its reference pair across periodic wrapping. */
+template <class Real, class Positions, class Neighbors>
+LIBEWALD_HOST_DEVICE Tensor<Real, 3> neighbor_displacement(const PeriodicCell<Real>& cell,
+                                                           const Positions&          positions,
+                                                           const Neighbors&          neighbors,
+                                                           std::size_t               target,
+                                                           std::size_t               source)
+{
+    Tensor<Real, 3> displacement;
+    if constexpr (requires { neighbors.reference_positions(); })
+        if (const auto* data = static_cast<const Real*>(neighbors.reference_positions()))
+        {
+            Tensor<Real, 3> target_movement, source_movement;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                displacement(axis)    = data[3 * target + axis] - data[3 * source + axis];
+                target_movement(axis) = positions(target, axis) - data[3 * target + axis];
+                source_movement(axis) = positions(source, axis) - data[3 * source + axis];
+            }
+            auto result     = centered_displacement(cell, displacement);
+            target_movement = centered_displacement(cell, target_movement);
+            source_movement = centered_displacement(cell, source_movement);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                result(axis) += target_movement(axis) - source_movement(axis);
+            return result;
+        }
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        displacement(axis) = positions(target, axis) - positions(source, axis);
+    return centered_displacement(cell, displacement);
+}
+
 // Count and fill use the same search, preserving row order on both backends.
 template <bool Fill, class Real, class Positions>
 struct BuildVerletRow
@@ -595,7 +661,8 @@ class VerletNeighborList
 
     /** @brief Check cell, count, cutoff, and maximum displacement against half the skin.
      * Periodically wrapped coordinates are supported. Conservatively reports a
-     * rebuild for displacement outside the centered fractional-cell bound.
+     * rebuild for movements larger than half the skin. Cached images stay anchored
+     * to the build positions even when a pair crosses a centered-cell boundary.
      * @param cell Current periodic cell.
      * @param positions Current positions in the executor's accessible memory.
      * @param cutoff Requested exact real-space cutoff.
@@ -644,7 +711,8 @@ class VerletNeighborList
                 count_,
                 translations_.data(),
                 translations_.size(),
-                sizeof(Real)};
+                sizeof(Real),
+                reference_.data()};
     }
     /// @brief Return the number of particles represented by this list.
     [[nodiscard]] std::size_t particle_count() const noexcept { return count_; }
@@ -657,6 +725,8 @@ class VerletNeighborList
     }
     /// @brief Borrow the candidate translation table in executor-accessible storage.
     [[nodiscard]] const void* translations() const noexcept { return translations_.data(); }
+    /// @brief Packed reference positions anchoring the cached periodic image indices.
+    [[nodiscard]] const void* reference_positions() const noexcept { return reference_.data(); }
     /// @brief Return the number of candidate translations.
     [[nodiscard]] std::size_t translation_count() const noexcept { return translations_.size(); }
     /// @brief Return the scalar size of entries in the translation table.

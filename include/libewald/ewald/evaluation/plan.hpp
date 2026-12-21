@@ -4,8 +4,8 @@
  */
 #include <functional>
 #include <initializer_list>
+#include <libewald/detail/evaluation/accumulator.hpp>
 #include <libewald/detail/evaluation/dispatch.hpp>
-#include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
 #include <libewald/ewald/mesh/spectrum.hpp>
@@ -18,11 +18,6 @@ namespace detail::evaluation
 {
 struct KernelAccess;
 }
-/** @brief Select direct Ewald without linking an FFT implementation. */
-struct NoFft
-{
-};
-
 /** @brief A compiled kernel in a runtime-sized list of requested fields.
  * Construct directly from any complete Ewald kernel. The wrapper owns the kernel;
  * copies share its immutable implementation. Numerical loops remain specialized
@@ -53,6 +48,18 @@ class FieldKernel
                   std::move(kernel)))
     {
     }
+    /// @brief Minimum interpolation order, or zero when the strategy is unsupported.
+    std::size_t minimum_spline_order(MeshDifferentiation mode) const
+    {
+        switch (mode)
+        {
+            case MeshDifferentiation::spectral:
+                return 1;
+            case MeshDifferentiation::mesh_weights:
+                return implementation_->minimum_mesh_weight_spline_order();
+        }
+        throw std::invalid_argument("Invalid mesh differentiation");
+    }
     /// @brief Tensor shape accepted by this kernel (without the particle axis).
     std::span<const std::size_t> source_shape() const { return implementation_->source_shape(); }
     /// @brief Tensor shape produced by this kernel (without the particle axis).
@@ -67,46 +74,6 @@ struct KernelAccess
     {
         return FieldKernel<R, E, I>(std::move(p));
     }
-};
-template <class Backend, class Executor>
-struct Mesh
-{
-    Backend                     backend;
-    typename Backend::plan_type forward, backward;
-    Mesh(GridShape grid, std::size_t sources, std::size_t results, Backend b, const Executor& e)
-        : backend(std::move(b)),
-          forward(backend.make_plan(grid, sources, FftDirection::forward, e)),
-          backward(backend.make_plan(grid, results, FftDirection::backward, e))
-    {
-    }
-    FftTransform transform() const
-    {
-        if constexpr (requires { forward.transform(); })
-            return forward.transform();
-        else
-            return FftTransform::complex;
-    }
-    void validate(const Executor& e) const
-    {
-        forward.validate(e);
-        backward.validate(e);
-    }
-};
-template <class Executor>
-struct Mesh<NoFft, Executor>
-{
-};
-template <class Backend, class Executor>
-struct MeshWork : libewald::detail::FftWorkspace<Backend, Executor>
-{
-    MeshWork(const Mesh<Backend, Executor>& m, const Executor& e)
-        : libewald::detail::FftWorkspace<Backend, Executor>(m.backend, m.forward, m.backward, e)
-    {
-    }
-};
-template <class Executor>
-struct MeshWork<NoFft, Executor>
-{
 };
 }  // namespace detail::evaluation
 
@@ -128,46 +95,7 @@ class PreparedPlan
     using Interface = detail::evaluation::KernelInterface<Real, Executor, Interpolation>;
     using G         = detail::evaluation::Geometry<Real, Executor, Interpolation>;
     using Mesh      = detail::evaluation::Mesh<Backend, Executor>;
-    struct State
-    {
-        G                                       geometry;
-        std::vector<std::unique_ptr<Interface>> kernels;
-        std::vector<Real>                       source_map_signature;
-        State(PeriodicCell<Real>                                        cell,
-              EwaldCutoffs<Real>                                        cutoffs,
-              GridShape                                                 grid,
-              Interpolation                                             interpolation,
-              bool                                                      mesh,
-              const auto&                                               prototypes,
-              const Executor&                                           e,
-              std::shared_ptr<const detail::MeshWindow<Real, Executor>> window = {},
-              FftTransform        transform       = FftTransform::complex,
-              bool                factored        = false,
-              bool                expansion       = false,
-              MeshDifferentiation differentiation = MeshDifferentiation::spectral)
-            : geometry(cell,
-                       cutoffs,
-                       grid,
-                       interpolation,
-                       mesh,
-                       e,
-                       std::move(window),
-                       transform,
-                       differentiation)
-        {
-            for (const auto& kernel : prototypes)
-                kernels.push_back(factored ? kernel->prepare_factored(geometry, expansion, e)
-                                           : kernel->prepare(geometry, mesh, e));
-            if (differentiation == MeshDifferentiation::mesh_weights)
-                source_map_signature = prototypes.front()->mesh_map_signature(true);
-            geometry.release_host();
-        }
-        void validate(const Executor& e) const
-        {
-            geometry.validate(e);
-            for (const auto& k : kernels) k->validate(e);
-        }
-    };
+    using State     = detail::evaluation::PreparedState<Real, Executor, Interpolation>;
     EwaldCutoffs<Real>                            cutoffs_;
     GridShape                                     grid_{};
     Interpolation                                 interpolation_;
@@ -199,6 +127,27 @@ class PreparedPlan
             prototypes_.push_back(kernel.implementation_);
         }
         return components;
+    }
+
+    std::shared_ptr<State> prepare_updated_state(PeriodicCell<Real> cell, const Executor& e) const
+    {
+        state_->validate(e);
+        if constexpr (!std::same_as<Backend, NoFft>)
+            if (mesh_) mesh_->validate(e);
+        e.synchronize();
+        return std::make_shared<State>(
+            cell,
+            cutoffs_,
+            grid_,
+            interpolation_,
+            prototypes_,
+            e,
+            detail::evaluation::PreparationOptions{
+                (bool(mesh_) ? detail::evaluation::PreparationMode::mesh
+                             : detail::evaluation::PreparationMode::direct),
+                state_->geometry.transform,
+                differentiation_},
+            state_->geometry.window);
     }
 
    public:
@@ -243,135 +192,8 @@ class PreparedPlan
      * Source shapes may differ; output layouts, cell, grid and interpolation must
      * match. Calls on a workspace must be ordered on the same executor/stream.
      */
-    class ReciprocalAccumulator
-    {
-        friend class PreparedPlan;
-        using Memory = detail::ExecutionMemory<Executor>;
-        struct Binding
-        {
-            std::vector<std::shared_ptr<const State>> states;
-            std::vector<std::shared_ptr<const State>> potentials;
-            std::shared_ptr<Mesh>                     mesh;
-            std::vector<std::size_t>                  offsets;
-        };
-        std::shared_ptr<const Binding> binding_;
-        explicit ReciprocalAccumulator(std::shared_ptr<const Binding> binding)
-            : binding_(std::move(binding))
-        {
-        }
-
-       public:
-        /** @brief Independent accumulation buffer; clear before each evaluation. */
-        class Workspace
-        {
-            friend class ReciprocalAccumulator;
-            friend class PreparedPlan;
-            std::shared_ptr<const Binding>              binding;
-            typename Backend::buffer_type               spectrum;
-            typename Backend::buffer_type               potential, temporary;
-            typename Memory::template Buffer<std::byte> scratch;
-            bool                                        accumulating = false;
-            Workspace(std::shared_ptr<const Binding> b, const Executor& e)
-                : binding(std::move(b)),
-                  spectrum(binding->mesh->backend.make_buffer(
-                      binding->mesh->backward.required_buffer_size(), e)),
-                  potential(binding->mesh->backend.make_buffer(
-                      binding->potentials.empty()
-                          ? 0
-                          : binding->offsets.size() *
-                                binding->states.front()->geometry.spectral_points(),
-                      e)),
-                  temporary(binding->mesh->backend.make_buffer(potential.size(), e)),
-                  scratch(Memory::template allocate<std::byte>(
-                      binding->mesh->backward.workspace_size(), e))
-            {
-            }
-            void validate(const Executor& e) const
-            {
-                binding->mesh->validate(e);
-                spectrum.validate(e);
-                if (!binding->potentials.empty())
-                {
-                    potential.validate(e);
-                    temporary.validate(e);
-                }
-                Memory::validate(scratch, e);
-            }
-
-           public:
-            Workspace(Workspace&&)                 = default;
-            Workspace& operator=(Workspace&&)      = default;
-            Workspace(const Workspace&)            = delete;
-            Workspace& operator=(const Workspace&) = delete;
-        };
-        /// @brief Allocate one shared output grid and inverse-transform scratch.
-        Workspace make_workspace(const Executor& e) const { return Workspace(binding_, e); }
-        /// @brief Start a new sum, including an empty sum if no sources are added.
-        void clear(Workspace& work, const Executor& e) const
-        {
-            if (work.binding != binding_)
-                throw std::invalid_argument("Accumulator workspace mismatch");
-            work.validate(e);
-            auto& target = binding_->potentials.empty() ? work.spectrum : work.potential;
-            e.for_each(target.size(),
-                       detail::AccumulateMeshSpectrum<Real, true>{target.view(), {nullptr, 0}});
-            work.accumulating = true;
-        }
-        /** @brief Inverse-transform the sum once and gather to target positions.
-         * Contexts are unused. This consumes the accumulated spectrum; clear before
-         * adding more sources or evaluating again. All output shapes are checked
-         * before the inverse transform or any output write.
-         */
-        void evaluate_into(const FieldView<const Real>&       positions,
-                           std::span<const FieldOutput<Real>> outputs,
-                           Workspace&                         work,
-                           const Executor&                    e,
-                           WriteMode                          write = WriteMode::overwrite) const
-        {
-            if (work.binding != binding_ || !work.accumulating)
-                throw std::invalid_argument("Accumulator must be cleared before evaluation");
-            if (write > WriteMode::add) throw std::invalid_argument("Invalid write mode");
-            (void)positions.template as<3>();
-            const auto& state = *binding_->states.front();
-            if (outputs.size() != state.kernels.size())
-                throw std::invalid_argument("Accumulator output count mismatch");
-            for (std::size_t i = 0; i < outputs.size(); ++i)
-                if (outputs[i].field.size() != positions.size() ||
-                    !std::ranges::equal(outputs[i].field.shape(), state.kernels[i]->result_shape()))
-                    throw std::invalid_argument("Accumulator output shape mismatch");
-            work.validate(e);
-            state.validate(e);
-            if (!binding_->potentials.empty())
-            {
-                const auto& potential = *binding_->potentials.front();
-                potential.validate(e);
-                const auto points = state.geometry.spectral_points();
-                for (std::size_t i = 0; i < outputs.size(); ++i)
-                    potential.kernels[i]->expand_potential(
-                        potential.geometry,
-                        work.potential.view().subview(i * points, points),
-                        work.spectrum.view().subview(
-                            binding_->offsets[i] * points,
-                            state.kernels[i]->result_components() * points),
-                        e);
-            }
-            work.accumulating = false;
-            binding_->mesh->backward.execute(
-                work.spectrum, {work.scratch.data(), work.scratch.size()}, e);
-            const auto points = state.geometry.spectral_points();
-            for (std::size_t i = 0; i < outputs.size(); ++i)
-                state.kernels[i]->gather(state.geometry,
-                                         positions,
-                                         outputs[i].field,
-                                         SpatialView<Real>(work.spectrum.view().data() +
-                                                               2 * binding_->offsets[i] * points,
-                                                           state.geometry.grid,
-                                                           state.kernels[i]->result_components(),
-                                                           state.geometry.transform),
-                                         write,
-                                         e);
-        }
-    };
+    using ReciprocalAccumulator =
+        detail::evaluation::ReciprocalAccumulator<Real, Executor, Backend, Interpolation>;
 
     /** @brief Bind this plan and additional source plans to a shared inverse FFT.
      * Stateful interpolation policies must support equality comparison; stateless
@@ -384,6 +206,14 @@ class PreparedPlan
         requires(!std::same_as<Backend, NoFft>)
     {
         if (!mesh_) throw std::invalid_argument("Reciprocal accumulation requires PME");
+        const auto validate_capability = [](const PreparedPlan& p)
+        {
+            for (const auto& kernel : p.prototypes_)
+                if (!kernel->supports_reciprocal_accumulation())
+                    throw std::invalid_argument("Kernel does not support reciprocal accumulation");
+        };
+        validate_capability(*this);
+        for (const PreparedPlan& other : others) validate_capability(other);
         auto binding     = std::make_shared<typename ReciprocalAccumulator::Binding>();
         binding->mesh    = mesh_;
         binding->offsets = offsets_;
@@ -441,17 +271,20 @@ class PreparedPlan
                 if (prototypes_[i]->potential_expansion_sign() !=
                     p.prototypes_[i]->potential_expansion_sign())
                     throw std::invalid_argument("Incompatible potential expansion conventions");
-            binding->potentials.push_back(std::make_shared<State>(p.cell(),
-                                                                  p.cutoffs_,
-                                                                  p.grid_,
-                                                                  p.interpolation_,
-                                                                  true,
-                                                                  p.prototypes_,
-                                                                  e,
-                                                                  p.state_->geometry.window,
-                                                                  p.mesh_->transform(),
-                                                                  true,
-                                                                  binding->potentials.empty()));
+            binding->potentials.push_back(std::make_shared<State>(
+                p.cell(),
+                p.cutoffs_,
+                p.grid_,
+                p.interpolation_,
+                p.prototypes_,
+                e,
+                detail::evaluation::PreparationOptions{
+                    (binding->potentials.empty()
+                         ? detail::evaluation::PreparationMode::potential_expansion
+                         : detail::evaluation::PreparationMode::factored_potential),
+                    p.mesh_->transform(),
+                    MeshDifferentiation::spectral},
+                p.state_->geometry.window));
         };
         append(*this);
         for (const PreparedPlan& p : others) append(p);
@@ -564,8 +397,16 @@ class PreparedPlan
         : cutoffs_(cutoffs)
     {
         prepare_kernels(kernels);
-        state_ =
-            std::make_shared<State>(cell, cutoffs_, grid_, interpolation_, false, prototypes_, e);
+        state_ = std::make_shared<State>(
+            cell,
+            cutoffs_,
+            grid_,
+            interpolation_,
+            prototypes_,
+            e,
+            detail::evaluation::PreparationOptions{detail::evaluation::PreparationMode::direct,
+                                                   FftTransform::complex,
+                                                   MeshDifferentiation::spectral});
     }
     /// @brief Prepare PME; interpolation and FFT backend remain replaceable policies.
     PreparedPlan(PeriodicCell<Real>                                             cell,
@@ -575,7 +416,7 @@ class PreparedPlan
                  Interpolation                                                  interpolation,
                  const Executor&                                                e)
         requires(!std::same_as<Backend, NoFft>)
-        : cutoffs_{parameters.real_space_cutoff, parameters.reciprocal_space_cutoff},
+        : cutoffs_{parameters.cutoffs.real_space, parameters.cutoffs.reciprocal_space},
           grid_(parameters.grid),
           interpolation_(std::move(interpolation)),
           differentiation_(parameters.differentiation)
@@ -593,18 +434,16 @@ class PreparedPlan
         }
         sources = prototypes_.front()->mesh_source_components(differentiation_);
         mesh_   = std::make_shared<Mesh>(grid_, sources, results, std::move(backend), e);
-        state_  = std::make_shared<State>(cell,
-                                          cutoffs_,
-                                          grid_,
-                                          interpolation_,
-                                          true,
-                                          prototypes_,
-                                          e,
-                                          nullptr,
-                                          mesh_->transform(),
-                                          false,
-                                          false,
-                                          differentiation_);
+        state_  = std::make_shared<State>(
+            cell,
+            cutoffs_,
+            grid_,
+            interpolation_,
+            prototypes_,
+            e,
+            detail::evaluation::PreparationOptions{
+                detail::evaluation::PreparationMode::mesh, mesh_->transform(), differentiation_},
+            nullptr);
     }
     /// @brief Allocate independent scratch outside the evaluation loop.
     Workspace make_workspace(const Executor& e) const { return Workspace(*this, e); }
@@ -669,22 +508,7 @@ class PreparedPlan
     /// afterwards.
     void update_cell(PeriodicCell<Real> cell, const Executor& e)
     {
-        state_->validate(e);
-        if constexpr (!std::same_as<Backend, NoFft>)
-            if (mesh_) mesh_->validate(e);
-        e.synchronize();
-        auto state = std::make_shared<State>(cell,
-                                             cutoffs_,
-                                             grid_,
-                                             interpolation_,
-                                             bool(mesh_),
-                                             prototypes_,
-                                             e,
-                                             state_->geometry.window,
-                                             state_->geometry.transform,
-                                             false,
-                                             false,
-                                             differentiation_);
+        auto state = prepare_updated_state(cell, e);
         state_     = std::move(state);
     }
     /** @brief Replace cell-dependent data and refresh one workspace, retaining FFT storage.
@@ -695,22 +519,7 @@ class PreparedPlan
     {
         if (work.state != state_ || work.mesh != mesh_)
             throw std::invalid_argument("Cell update requires the current plan workspace");
-        state_->validate(e);
-        if constexpr (!std::same_as<Backend, NoFft>)
-            if (mesh_) mesh_->validate(e);
-        e.synchronize();
-        auto state = std::make_shared<State>(cell,
-                                             cutoffs_,
-                                             grid_,
-                                             interpolation_,
-                                             bool(mesh_),
-                                             prototypes_,
-                                             e,
-                                             state_->geometry.window,
-                                             state_->geometry.transform,
-                                             false,
-                                             false,
-                                             differentiation_);
+        auto state = prepare_updated_state(cell, e);
         std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
         for (const auto& kernel : state->kernels)
             scratch.push_back(
@@ -745,10 +554,10 @@ class PreparedPlan
             throw std::invalid_argument("Source tensor shape does not match the plan");
         if (work.state != state_ || work.mesh != mesh_)
             throw std::invalid_argument("Workspace belongs to another plan or an earlier cell");
-        if ((stage == EwaldStage::complete || stage == EwaldStage::real_space) &&
-            std::visit([](const auto& n) { return n.particle_count(); }, neighbors) !=
-                positions.size())
-            throw std::invalid_argument("Neighbor-list particle count does not match");
+        if (stage == EwaldStage::complete || stage == EwaldStage::real_space)
+            std::visit([&](const auto& n)
+                       { detail::validate_real_space_neighbors<Real>(n, positions.size(), true); },
+                       neighbors);
         for (std::size_t i = 0; i < field_count(); ++i)
         {
             const auto& k = *state_->kernels[i];

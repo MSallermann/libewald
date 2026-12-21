@@ -437,7 +437,7 @@ Row benchmark_particle_mesh(const libewald::PeriodicCell<>&           cell,
     const std::vector<FieldKernel> kernels{FieldKernel(kernel)};
     const libewald::PreparedPlan   plan(
         cell,
-        libewald::ParticleMeshParameters<>{grid, cutoffs.reciprocal_space, cutoffs.real_space},
+        libewald::ParticleMeshParameters<>{grid, {cutoffs.real_space, cutoffs.reciprocal_space}},
         kernels,
         libewald::FftwBackend<>{executor.concurrency()},
         Interpolation(Order),

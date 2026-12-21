@@ -119,6 +119,8 @@ extern "C"
                             impl->context_alignment &&
                             (impl->context_alignment & (impl->context_alignment - 1)) == 0,
                         "Invalid context schema");
+                require(!impl->mesh_weight_min_spline_order || impl->mesh_layout,
+                        "Mesh-weight capability requires a layout callback");
                 auto       result = std::make_unique<ew_kernel>();
                 const auto shape =
                     [](std::size_t rank, const std::size_t* extents, std::vector<std::size_t>& dest)
@@ -162,6 +164,19 @@ extern "C"
                 *out = k->implementation.info;
             });
     }
+    ew_status ew_kernel_get_capabilities(const ew_kernel* k, ew_kernel_capabilities* out)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(k && out, "Null kernel/output");
+                const auto& impl = k->implementation;
+                *out             = {impl.mesh_weight_min_spline_order,
+                                    8,
+                                    impl.spatial_derivative_bundle != nullptr,
+                                    impl.reciprocal_strain != nullptr};
+            });
+    }
     ew_status ew_kernel_spatial_derivative_bundle_create(const ew_kernel* base,
                                                          size_t           derivative_order,
                                                          ew_kernel**      out)
@@ -184,15 +199,24 @@ extern "C"
     size_t ew_spatial_derivative_channel_count(size_t order)
     {
         const size_t limit = std::numeric_limits<size_t>::max();
-        size_t       total = 0;
-        for (size_t current = 0;; ++current)
+        if (order > limit - 3) return 0;
+        size_t factors[] = {order + 1, order + 2, order + 3};
+        // Cancel before multiplying: the final binomial coefficient may fit
+        // even when its numerator does not.
+        for (size_t divisor : {size_t(2), size_t(3)})
+            for (auto& factor : factors)
+                if (factor % divisor == 0)
+                {
+                    factor /= divisor;
+                    break;
+                }
+        size_t result = 1;
+        for (auto factor : factors)
         {
-            if (current > (limit - 1) / 2 || current + 2 > limit / (current + 1)) return 0;
-            const size_t count = (current + 1) * (current + 2) / 2;
-            if (total > limit - count) return 0;
-            total += count;
-            if (current == order) return total;
+            if (result > limit / factor) return 0;
+            result *= factor;
         }
+        return result;
     }
     ew_status ew_spatial_derivative_channel(size_t       max_order,
                                             const size_t index[3],
@@ -206,25 +230,22 @@ extern "C"
         const size_t order = index[0] + index[1] + index[2];
         if (order > max_order)
             return ew_report_error(EW_INVALID_ARGUMENT, "Derivative order exceeds bundle order");
+        const size_t limit  = std::numeric_limits<size_t>::max();
+        const size_t offset = order ? ew_spatial_derivative_channel_count(order - 1) : 0;
+        if (order && offset == 0)
+            return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
         const size_t remainder = order - index[0];
-        if (remainder > std::numeric_limits<size_t>::max() / (remainder + 1))
+        if (remainder == limit)
             return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
-        const size_t before_x = remainder * (remainder + 1) / 2;
-        if (before_x > std::numeric_limits<size_t>::max() - remainder)
+        const size_t a = remainder % 2 ? remainder : remainder / 2;
+        const size_t b = remainder % 2 ? (remainder + 1) / 2 : remainder + 1;
+        if (a > limit / b) return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
+        const size_t before_x = a * b;
+        const size_t tail     = remainder - index[1];
+        if (before_x > limit - tail)
             return ew_report_error(EW_INVALID_ARGUMENT, "Derivative index overflow");
-        const size_t local  = before_x + remainder - index[1];
-        size_t       offset = 0;
-        for (size_t lower = 0; lower < order; ++lower)
-        {
-            if (lower > (std::numeric_limits<size_t>::max() - 1) / 2 ||
-                lower + 2 > std::numeric_limits<size_t>::max() / (lower + 1))
-                return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
-            const size_t count = (lower + 1) * (lower + 2) / 2;
-            if (offset > std::numeric_limits<size_t>::max() - count)
-                return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
-            offset += count;
-        }
-        if (offset > std::numeric_limits<size_t>::max() - local)
+        const size_t local = before_x + tail;
+        if (offset > limit - local)
             return ew_report_error(EW_INVALID_ARGUMENT, "Derivative channel overflow");
         *channel = offset + local;
         return EW_OK;
@@ -352,9 +373,13 @@ extern "C"
                 positive(o->real_cutoff, o->scalar_type);
                 positive(o->reciprocal_cutoff, o->scalar_type);
                 if (o->method == EW_PME)
+                {
+                    (void)bridge::transform(o->transform);
+                    (void)bridge::differentiation(o->differentiation);
                     require(o->spline_order >= 1 && o->spline_order <= 8 &&
                                 (e->execution.backend != EW_OPENMP || o->fft_threads > 0),
                             "Invalid spline order or FFT threads");
+                }
                 for (size_t i = 0; i < count; ++i)
                     require(k[i] && k[i]->implementation.info.scalar_type == o->scalar_type &&
                                 k[i]->implementation.info.backend == e->execution.backend,
@@ -374,7 +399,19 @@ extern "C"
             [&]
             {
                 require(p && c && e, "Null update argument");
-                p->update(*c, e->execution);
+                p->update(*c, e->execution, nullptr);
+            });
+    }
+    ew_status ew_plan_update_cell_with_workspace(ew_plan*           p,
+                                                 const ew_cell*     c,
+                                                 ew_workspace*      w,
+                                                 const ew_executor* e)
+    {
+        return bridge::protect(
+            [&]
+            {
+                require(p && c && w && e, "Null update argument");
+                p->update(*c, e->execution, w);
             });
     }
     ew_status ew_workspace_create(const ew_plan* p, const ew_executor* e, ew_workspace** out)
@@ -420,6 +457,8 @@ extern "C"
                         "Kernel precision/backend mismatch");
                 positive(o->reciprocal_cutoff, o->scalar_type);
                 require(o->spline_order >= 1 && o->spline_order <= 8, "Invalid spline order");
+                (void)bridge::transform(o->transform);
+                (void)bridge::differentiation(o->differentiation);
                 if (!k->implementation.reciprocal_strain)
                     throw bridge::StatusError(EW_UNSUPPORTED,
                                               "Kernel does not export reciprocal strain reduction");

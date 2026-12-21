@@ -15,7 +15,14 @@ std::unique_ptr<ew_plan> make_cpu_plan(const ew_cell&         c,
     {
 #ifdef LIBEWALD_HAS_FFTW
         return std::make_unique<bridge::PreparedPlan<R, OpenMPExecutor, FftwBackend<R>>>(
-            c, o, k, n, e, FftwBackend<R>(o.method == EW_PME ? o.fft_threads : 1));
+            c,
+            o,
+            k,
+            n,
+            e,
+            FftwBackend<R>(
+                o.method == EW_PME ? o.fft_threads : 1,
+                o.method == EW_PME ? bridge::transform(o.transform) : FftTransform::complex));
 #else
         return std::make_unique<bridge::PreparedPlan<R, OpenMPExecutor, NoFft>>(
             c, o, k, n, e, NoFft{});

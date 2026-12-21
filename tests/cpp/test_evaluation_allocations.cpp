@@ -1,12 +1,13 @@
 // A standalone process keeps allocation instrumentation out of Catch and other tests.
 #include <libewald/c/api.h>
-#include <libewald/c/kernels/scalar.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <libewald/c/export.hpp>
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/symmetric_multipole.hpp>
 #include <new>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
@@ -81,7 +82,7 @@ int main()
     measure(direct);
 #ifdef LIBEWALD_HAS_FFTW
     PreparedPlan mesh(cell,
-                      ParticleMeshParameters<>{{12, 12, 12}, 2, 3},
+                      ParticleMeshParameters<>{{12, 12, 12}, {3, 2}},
                       kernels,
                       FftwBackend<>(2),
                       DynamicBSplineInterpolation<>(4),
@@ -93,20 +94,20 @@ int main()
     ew_plan*      plan = nullptr;
     ew_workspace* work = nullptr;
     check(ew_executor_create(EW_OPENMP, 2, -1, nullptr, &e));
-    const ew_coulomb_kernel_options kernel_options{EW_ABI_VERSION,
-                                                   sizeof(ew_coulomb_kernel_options),
-                                                   .7,
-                                                   EW_FLOAT64,
-                                                   EW_OPENMP,
-                                                   EW_KERNEL_DEFAULT};
-    check(ew_coulomb_create(&kernel_options, &k));
+    // This scalar multipole declares differential maps as well as spectral stages.
+    check(c_api::export_kernel<OpenMPExecutor>(
+        &k, "allocation-test.scalar.v1", [] { return SymmetricMultipoleKernel<0, 0>(.7); }));
+    ew_context* context = nullptr;
+    check(c_api::export_context(&context,
+                                "allocation-test.scalar.v1",
+                                [] { return MultipoleZeroModeContext<double>{{}, 216}; }));
     const ew_cell        c{{6, 0, 0, 0, 6, 0, 0, 0, 6}};
     ew_plan_options      options{EW_ABI_VERSION, EW_FLOAT64, EW_DIRECT, 3, 2, {12, 12, 12}, 4, 2};
     const size_t         ps[2] = {2, 3}, ss[1] = {2};
     const ptrdiff_t      pt[2] = {24, 8}, st[1] = {8};
     const ew_tensor_view cp{positions.data(), EW_FLOAT64, 2, ps, pt, EW_HOST_MEMORY, -1},
         cs{sources.data(), EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1};
-    const ew_output        co{{first.data(), EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1}, nullptr};
+    const ew_output        co{{first.data(), EW_FLOAT64, 1, ss, st, EW_HOST_MEMORY, -1}, context};
     const ew_neighbor_view n{EW_ALL_PAIRS,
                              2,
                              nullptr,
@@ -121,22 +122,29 @@ int main()
                              EW_HOST_MEMORY,
                              -1};
     for (auto method : {EW_DIRECT, EW_PME})
-    {
+        for (auto transform : {EW_FFT_COMPLEX, EW_FFT_REAL})
+            for (auto differentiation :
+                 {EW_DIFFERENTIATION_SPECTRAL, EW_DIFFERENTIATION_MESH_WEIGHTS})
+            {
 #ifndef LIBEWALD_HAS_FFTW
-        if (method == EW_PME) continue;
+                if (method == EW_PME) continue;
 #endif
-        options.method = method;
-        check(ew_plan_create(&c, &options, &k, 1, e, &plan));
-        check(ew_workspace_create(plan, e, &work));
-        check(ew_evaluate(plan, EW_COMPLETE, &cp, &cs, &co, 1, &n, work, e, EW_OVERWRITE));
-        recording = true;
-        for (int i = 0; i < 5; ++i)
-            check(ew_evaluate(plan, EW_COMPLETE, &cp, &cs, &co, 1, &n, work, e, EW_OVERWRITE));
-        recording = false;
-        ew_workspace_destroy(work);
-        ew_plan_destroy(plan);
-    }
+                options.method          = method;
+                options.transform       = transform;
+                options.differentiation = differentiation;
+                check(ew_plan_create(&c, &options, &k, 1, e, &plan));
+                check(ew_workspace_create(plan, e, &work));
+                check(ew_evaluate(plan, EW_COMPLETE, &cp, &cs, &co, 1, &n, work, e, EW_OVERWRITE));
+                recording = true;
+                for (int i = 0; i < 5; ++i)
+                    check(ew_evaluate(
+                        plan, EW_COMPLETE, &cp, &cs, &co, 1, &n, work, e, EW_OVERWRITE));
+                recording = false;
+                ew_workspace_destroy(work);
+                ew_plan_destroy(plan);
+            }
     ew_kernel_destroy(k);
+    ew_context_destroy(context);
     ew_executor_destroy(e);
     if (allocations != 0)
     {

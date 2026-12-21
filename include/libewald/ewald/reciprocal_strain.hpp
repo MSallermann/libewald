@@ -317,7 +317,7 @@ class PreparedReciprocalStrain
     /**
      * @brief Prepare the per-mode reciprocal strain operators and target weights.
      *
-     * `parameters.grid` and `parameters.reciprocal_space_cutoff` determine
+     * `parameters.grid` and `parameters.cutoffs.reciprocal_space` determine
      * the mesh and the active Fourier modes.  `cell` supplies the reciprocal
      * wavevectors, volume, and metadata against which input spectra are
      * checked.  `kernel` supplies the reciprocal strain response and its
@@ -405,7 +405,7 @@ class PreparedReciprocalStrain
         std::vector<std::size_t>     points;
         const auto corrections = detail::prepare_mesh_modes(cell_,
                                                             grid_,
-                                                            parameters.reciprocal_space_cutoff,
+                                                            parameters.cutoffs.reciprocal_space,
                                                             *window_,
                                                             e,
                                                             [&](std::size_t point, const auto& k)

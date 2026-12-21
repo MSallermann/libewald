@@ -72,6 +72,30 @@ ew_execution describe(const E& e)
         return {EW_CUDA, 0, e.device(), e.stream()};
 #endif
 }
+inline FftTransform transform(ew_fft_transform value)
+{
+    switch (value)
+    {
+        case EW_FFT_COMPLEX:
+            return FftTransform::complex;
+        case EW_FFT_REAL:
+            return FftTransform::real;
+        default:
+            throw std::invalid_argument("Invalid FFT transform");
+    }
+}
+inline MeshDifferentiation differentiation(ew_mesh_differentiation value)
+{
+    switch (value)
+    {
+        case EW_DIFFERENTIATION_SPECTRAL:
+            return MeshDifferentiation::spectral;
+        case EW_DIFFERENTIATION_MESH_WEIGHTS:
+            return MeshDifferentiation::mesh_weights;
+        default:
+            throw std::invalid_argument("Invalid mesh differentiation");
+    }
+}
 template <class R>
 PeriodicCell<R> cell(const ew_cell& c)
 {
@@ -99,6 +123,8 @@ evaluation::GeometryView<R, DynamicBSplineInterpolation<R>> geometry(const ew_ke
             static_cast<R>(g.real_cutoff),
             {g.grid[0], g.grid[1], g.grid[2]},
             DynamicBSplineInterpolation<R>(g.spline_order),
+            transform(g.transform),
+            differentiation(g.differentiation),
             {static_cast<const V*>(g.host_wavevectors), g.host_mode_count},
             {static_cast<const R*>(g.host_corrections), g.host_correction_count},
             {static_cast<const V*>(g.wavevectors), g.mode_count},
@@ -121,7 +147,9 @@ ew_kernel_geometry describe(const evaluation::GeometryView<R, DynamicBSplineInte
             g.translations.data(),
             g.translations.size(),
             g.corrections.data(),
-            g.corrections.size()};
+            g.corrections.size(),
+            static_cast<ew_fft_transform>(g.transform),
+            static_cast<ew_mesh_differentiation>(g.differentiation)};
 }
 template <class R>
 FieldView<R> field(const ew_kernel_field& f)
@@ -148,6 +176,20 @@ ew_kernel_mesh describe(ComplexView<R> m)
 {
     return {m.data(), m.size()};
 }
+// Spatial counts exclude padding; geometry supplies the physical layout.
+template <class R>
+ew_kernel_mesh describe(SpatialView<R> m)
+{
+    return {m.data(), m.size()};
+}
+template <class R>
+SpatialView<R> spatial_mesh(ew_kernel_mesh                                                     m,
+                            const evaluation::GeometryView<R, DynamicBSplineInterpolation<R>>& g)
+{
+    const auto points = g.grid.point_count();
+    if (!points || m.size % points != 0) throw std::invalid_argument("Invalid C spatial mesh size");
+    return {static_cast<R*>(m.data), g.grid, m.size / points, g.transform};
+}
 inline EvaluationNeighbors neighbors(const ew_neighbor_view& n)
 {
     if (n.kind == EW_ALL_PAIRS) return AllPairsNeighborList(n.particle_count);
@@ -170,7 +212,8 @@ inline EvaluationNeighbors neighbors(const ew_neighbor_view& n)
                                     n.particle_count,
                                     n.translations,
                                     n.translation_count,
-                                    sizeof(float));
+                                    sizeof(float),
+                                    n.reference_positions);
     if (n.translation_scalar_type == EW_FLOAT64)
         return ExternalNeighborList(n.offsets,
                                     stride(n.offsets_stride),
@@ -181,7 +224,8 @@ inline EvaluationNeighbors neighbors(const ew_neighbor_view& n)
                                     n.particle_count,
                                     n.translations,
                                     n.translation_count,
-                                    sizeof(double));
+                                    sizeof(double),
+                                    n.reference_positions);
     throw std::invalid_argument("Invalid neighbor translation precision");
 }
 inline ew_neighbor_view describe(const EvaluationNeighbors& neighbors, const ew_execution& e)
@@ -205,8 +249,9 @@ inline ew_neighbor_view describe(const EvaluationNeighbors& neighbors, const ew_
                 result.translation_indices = n.translation_indices();
                 result.translation_stride =
                     n.translation_stride() * static_cast<std::ptrdiff_t>(sizeof(std::size_t));
-                result.translations      = n.translations();
-                result.translation_count = n.translation_count();
+                result.translations        = n.translations();
+                result.reference_positions = n.reference_positions();
+                result.translation_count   = n.translation_count();
                 result.translation_scalar_type =
                     n.translation_scalar_size() == sizeof(float) ? EW_FLOAT32 : EW_FLOAT64;
             }

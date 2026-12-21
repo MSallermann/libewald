@@ -9,6 +9,11 @@
 
 namespace libewald
 {
+/** @brief Select direct Ewald without linking an FFT implementation. */
+struct NoFft
+{
+};
+
 /** @brief Where declared PME differential operators are evaluated. */
 enum class MeshDifferentiation
 {
@@ -27,9 +32,17 @@ struct EwaldCutoffs
 template <std::floating_point Real = double>
 struct ParticleMeshParameters
 {
-    GridShape           grid;                     ///< Mesh resolution in fractional coordinates.
-    Real                reciprocal_space_cutoff;  ///< Spherical cutoff applied to FFT modes.
-    Real                real_space_cutoff;        ///< Real-space truncation radius.
+    GridShape grid;  ///< Mesh resolution in fractional coordinates.
+    /// Real and reciprocal cutoffs, in the same order as direct Ewald.
+    EwaldCutoffs<Real>  cutoffs;
     MeshDifferentiation differentiation = MeshDifferentiation::spectral;
+
+    /// @brief Require an explicit cutoff record; the former three-number form is rejected.
+    ParticleMeshParameters(GridShape           mesh,
+                           EwaldCutoffs<Real>  limits,
+                           MeshDifferentiation method = MeshDifferentiation::spectral)
+        : grid(mesh), cutoffs(limits), differentiation(method)
+    {
+    }
 };
 }  // namespace libewald

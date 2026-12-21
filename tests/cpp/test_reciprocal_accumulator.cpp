@@ -65,7 +65,7 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
     using Dipole     = SpatialDerivativeBundle<SymmetricMultipoleKernel<1, 1>, 4>;
     using Quadrupole = SpatialDerivativeBundle<SymmetricMultipoleKernel<2, 1>, 4>;
     static_assert(Dipole::result_type::size == 55);
-    const ParticleMeshParameters<double> parameters{{8, 8, 8}, 2, 3};
+    const ParticleMeshParameters<double> parameters{{8, 8, 8}, {3, 2}};
     const auto                           make = [&](auto kernel, auto params, std::size_t order = 5)
     {
         return Plan(cell,
@@ -80,8 +80,8 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
     const MultipoleOptions options{MultipoleKernelConvention::physical_potential, convention};
     auto dipole = make(Dipole(SymmetricMultipoleKernel<1, 1>(.8, options)), parameters);
     // Different splitting parameters and cutoffs must remain source-specific.
-    auto other_parameters                    = parameters;
-    other_parameters.reciprocal_space_cutoff = 3.2;
+    auto other_parameters                     = parameters;
+    other_parameters.cutoffs.reciprocal_space = 3.2;
     auto quadrupole =
         make(Quadrupole(SymmetricMultipoleKernel<2, 1>(.9, options)), other_parameters);
     auto                   dw = dipole.make_workspace(e);
@@ -174,7 +174,7 @@ TEST_CASE("Different multipole sources share one inverse FFT", "[reciprocal_accu
     REQUIRE_THROWS_AS(dipole.make_reciprocal_accumulator({std::cref(wrong_order)}),
                       std::invalid_argument);
     auto wrong_grid = make(Dipole(SymmetricMultipoleKernel<1, 1>(.8)),
-                           ParticleMeshParameters<double>{{10, 8, 8}, 2, 3});
+                           ParticleMeshParameters<double>{{10, 8, 8}, {3, 2}});
     REQUIRE_THROWS_AS(dipole.make_reciprocal_accumulator({std::cref(wrong_grid)}),
                       std::invalid_argument);
     struct DifferentMeaning
@@ -220,7 +220,7 @@ TEST_CASE("Reciprocal accumulation preserves distinct output fields", "[reciproc
     Tensor<double, 3, 3> lattice{};
     for (int i = 0; i < 3; ++i) lattice(i, i) = 6;
     const PeriodicCell<double>           cell(lattice);
-    const ParticleMeshParameters<double> parameters{{6, 7, 8}, 2, 3};
+    const ParticleMeshParameters<double> parameters{{6, 7, 8}, {3, 2}};
     std::vector<FieldKernel<>> kernels{CoulombPotentialKernel<>(.7), CoulombPotentialKernel<>(1.0)};
     const bool                 factored = GENERATE(false, true);
     if (factored) kernels = {SymmetricMultipoleKernel<0>(.7), SymmetricMultipoleKernel<0>(1.0)};
@@ -282,7 +282,7 @@ TEST_CASE("Real transforms preserve multipole bundles, spectra and reciprocal vi
     {
         // Keep PME's cutoff Nyquist-safe. The low-level FFT test separately
         // exercises Hermitian spectra on the Nyquist boundary planes.
-        const ParticleMeshParameters<double> parameters{grid, 2.9, 3};
+        const ParticleMeshParameters<double> parameters{grid, {3, 2.9}};
         const auto                           make = [&](FftTransform transform)
         {
             return PreparedPlan(cell,

@@ -61,6 +61,13 @@ To use PME, supply ``grid=(32, 32, 32), spline_order=6, fft_threads=4`` to the
 same constructor. Orders 1–8 are supported; order 2 is trilinear. Direct plans
 share structure factors; PME plans share source assignment and the forward
 FFT, and batch the inverse transforms across requested outputs.
+Use ``transform=ew.FftTransform.real`` for padded real FFTs with a stored
+half-spectrum, and ``differentiation=ew.MeshDifferentiation.mesh_weights`` to
+evaluate derivatives through assignment/interpolation weights. The defaults are
+``FftTransform.complex`` and ``MeshDifferentiation.spectral``. Mesh-weight
+plans require kernels with a mesh decomposition and matching source differential
+maps. ``PreparedReciprocalStrain`` also accepts ``transform``; its input plans
+use spectral differentiation.
 ``minimum_particle_mesh_grid(cell, reciprocal_cutoff)`` returns the minimum
 odd grid extents covering the reciprocal cutoff.
 
@@ -162,11 +169,12 @@ After changing the cell:
 
 .. code-block:: python
 
-   plan.update_cell(new_cell, executor)
-   workspace = plan.make_workspace(executor)
+   plan.update_cell(new_cell, executor, workspace=workspace)
    context.update(dipoles.sum(axis=0), np.linalg.det(new_cell))
 
-Old workspaces are rejected. Update boundary data and rebuild neighbor lists
+The selected workspace retains its FFT buffers; other workspaces and retained
+spectra become stale. Omitting ``workspace`` invalidates every old workspace.
+Update boundary data and rebuild neighbor lists
 as appropriate. Kernel parameters, cutoffs and the ordered field list remain
 fixed; changing those requires preparing another plan.
 
@@ -188,7 +196,9 @@ Rebuilding is explicit and uses the selected executor. Alternatively pass
 ``neighbors=(offsets, images, translations)``. ``offsets`` is a contiguous
 native ``np.uintp`` row-offset array, ``images`` has shape ``(M, 2)`` and contains
 ``(source, translation_index)`` pairs, and ``translations`` has shape ``(T, 3)``
-in the plan precision. The translation table should cover ``cutoff + skin``.
+in the plan precision, stored as contiguous packed xyz rows. Use
+``np.ascontiguousarray(translations)`` for sliced, reversed, or Fortran-layout
+tables. The translation table should cover ``cutoff + skin``.
 CPU offsets and image bounds are checked; device rows are not downloaded or
 scanned.
 
@@ -300,3 +310,23 @@ contiguous ``(3,3)`` array in executor memory (NumPy on CPU, CUDA Array Interfac
 on GPU). Independent workspaces may be used concurrently; a workspace must not
 be reused while another call is using it. The existing ``strain=True`` kernels
 remain available when particle-resolved strain fields are needed.
+
+Kernel capabilities
+-------------------
+
+Inspect ``kernel.capabilities`` before preparing a plan. Its
+``differentiation_modes`` lists supported strategies;
+``minimum_mesh_weight_spline_order`` is zero for kernels without a mesh
+decomposition, otherwise it gives the required interpolation order.
+``maximum_spline_order`` gives the compiled C API limit. The boolean fields
+``spatial_derivative_bundles`` and ``reciprocal_strain`` indicate whether those
+optional constructors are available. For example:
+
+.. code-block:: python
+
+   caps = kernel.capabilities
+   if MeshDifferentiation.mesh_weights in caps.differentiation_modes:
+       spline_order = max(4, caps.minimum_mesh_weight_spline_order)
+
+In C++, ``FieldKernel::minimum_spline_order(strategy)`` returns the required
+order, or zero when that strategy is unsupported.

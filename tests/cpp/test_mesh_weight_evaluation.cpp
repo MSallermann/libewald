@@ -78,7 +78,7 @@ auto mesh_plan(const Kernel& kernel, GridShape grid, std::size_t order, FftTrans
 {
     return PreparedPlan(
         mesh_cell(),
-        ParticleMeshParameters<double>{grid, 2.8, 2, MeshDifferentiation::mesh_weights},
+        ParticleMeshParameters<double>{grid, {2, 2.8}, MeshDifferentiation::mesh_weights},
         std::vector<FieldKernel<double>>{kernel},
         FftwBackend<>(1, transform),
         DynamicBSplineInterpolation<>(order),
@@ -675,13 +675,13 @@ TEST_CASE("Differentiated SCF spectra feed force bundles before and after cell u
             {
                 // An independently prepared plan detects stale reciprocal core
                 // data or Cartesian-to-fractional derivative transforms.
-                auto fresh = PreparedPlan(
-                    changed,
-                    ParticleMeshParameters<double>{grid, 2.8, 2, MeshDifferentiation::mesh_weights},
-                    std::vector<FieldKernel<double>>{Force(Base(.7))},
-                    FftwBackend<>(1, transform),
-                    DynamicBSplineInterpolation<>(8),
-                    executor);
+                auto fresh = PreparedPlan(changed,
+                                          ParticleMeshParameters<double>{
+                                              grid, {2, 2.8}, MeshDifferentiation::mesh_weights},
+                                          std::vector<FieldKernel<double>>{Force(Base(.7))},
+                                          FftwBackend<>(1, transform),
+                                          DynamicBSplineInterpolation<>(8),
+                                          executor);
                 auto fresh_work = fresh.make_workspace(executor);
                 fresh.evaluate_into(positions.view(),
                                     sources.view(),

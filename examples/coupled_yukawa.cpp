@@ -170,13 +170,13 @@ int main()
 #ifdef LIBEWALD_HAS_FFTW
     // The same custom kernels work together with one source FFT and a batched inverse.
     std::vector<libewald::FieldKernel<>> mesh_plan_kernels{kernel, gradient_kernel, strain_kernel};
-    libewald::PreparedPlan               mesh_plan(cell,
-                                                   ParticleMeshParameters<>{{15, 15, 15}, 2.3, 7.2},
-                                                   mesh_plan_kernels,
-                                                   FftwBackend<>{},
-                                                   DynamicBSplineInterpolation<>(4),
-                                                   executor);
-    auto                                 mesh_workspace = mesh_plan.make_workspace(executor);
+    libewald::PreparedPlan mesh_plan(cell,
+                                     ParticleMeshParameters<>{{15, 15, 15}, {7.2, 2.3}},
+                                     mesh_plan_kernels,
+                                     FftwBackend<>{},
+                                     DynamicBSplineInterpolation<>(4),
+                                     executor);
+    auto                   mesh_workspace = mesh_plan.make_workspace(executor);
     mesh_plan.evaluate_into(positions.view(),
                             sources.view(),
                             std::array{libewald::FieldOutput<double>{field.view(), context},

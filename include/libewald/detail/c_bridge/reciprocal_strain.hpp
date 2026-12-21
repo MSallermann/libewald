@@ -55,12 +55,13 @@ struct ReciprocalStrainExport
                            const ew_execution&    x)
         : core(cell<R>(c),
                {{o.grid[0], o.grid[1], o.grid[2]},
-                static_cast<R>(o.reciprocal_cutoff),
-                static_cast<R>(o.real_cutoff)},
+                {static_cast<R>(o.real_cutoff), static_cast<R>(o.reciprocal_cutoff)},
+                differentiation(o.differentiation)},
                kernel,
                weights(w),
                I(o.spline_order),
-               executor<E>(x)),
+               executor<E>(x),
+               transform(o.transform)),
           order(o.spline_order)
     {
     }
@@ -73,7 +74,9 @@ struct ReciprocalStrainExport
         return {{static_cast<const R*>(s.coefficients.data), s.coefficients.size},
                 cell<R>(s.cell),
                 {s.grid[0], s.grid[1], s.grid[2]},
-                s.components};
+                s.components,
+                transform(s.transform),
+                differentiation(s.differentiation)};
     }
     static ew_status create(const K&                         kernel,
                             const ew_cell&                   c,

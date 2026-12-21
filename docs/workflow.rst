@@ -66,10 +66,16 @@ PME uses the same class and evaluation method:
 
 .. code-block:: cpp
 
+   const libewald::EwaldCutoffs<> cutoffs{6.0, 8.0};
+   const libewald::ParticleMeshParameters<> mesh_parameters{{32, 32, 32}, cutoffs};
    libewald::PreparedPlan plan{
        cell, mesh_parameters, kernels, libewald::FftwBackend<>{4},
        libewald::DynamicBSplineInterpolation<>{4}, executor};
    auto workspace = plan.make_workspace(executor);
+
+Direct and PME preparation share ``EwaldCutoffs{real_space, reciprocal_space}``.
+The former ``ParticleMeshParameters{grid, reciprocal, real}`` constructor is no
+longer accepted; migrate to ``ParticleMeshParameters{grid, {real, reciprocal}}``.
 
 PME assigns the sources once, executes one forward FFT, applies the requested
 operators, and batches all output components in the inverse FFT. Direct Ewald

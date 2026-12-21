@@ -20,6 +20,7 @@ class ImportedKernel final
     std::shared_ptr<ew_kernel> owner_;
     ew_kernel_implementation   impl_{};
     std::shared_ptr<void>      prepared_;
+    std::size_t                result_components_ = 1;
     struct Work final : evaluation::Scratch<E>
     {
         std::shared_ptr<ew_kernel> owner;
@@ -46,6 +47,14 @@ class ImportedKernel final
         a.prepared     = prepared_.get();
         check(impl_.invoke(impl_.object, op, &a));
     }
+    ew_kernel_mesh_layout mesh_layout(MeshDifferentiation mode) const
+    {
+        if (!impl_.mesh_layout)
+            throw std::invalid_argument("Kernel does not declare a mesh decomposition");
+        ew_kernel_mesh_layout layout{};
+        check(impl_.mesh_layout(impl_.object, static_cast<ew_mesh_differentiation>(mode), &layout));
+        return layout;
+    }
     const void* context(ContextView view) const
     {
         const auto& c = view.as<ContextPayload>();
@@ -61,6 +70,7 @@ class ImportedKernel final
     explicit ImportedKernel(ew_kernel* kernel)
     {
         check(ew_kernel_implementation_get(kernel, &impl_));
+        for (auto extent : result_shape()) result_components_ *= extent;
         ew_kernel_retain(kernel);
         owner_ = std::shared_ptr<ew_kernel>(kernel, ew_kernel_destroy);
     }
@@ -72,15 +82,47 @@ class ImportedKernel final
     {
         return {impl_.info.result_shape, impl_.info.result_rank};
     }
-    std::size_t result_components() const override
+    std::size_t result_components() const override { return result_components_; }
+    std::size_t mesh_result_components(MeshDifferentiation mode) const override
     {
-        std::size_t n = 1;
-        for (auto extent : result_shape()) n *= extent;
-        return n;
+        if (mode == MeshDifferentiation::spectral)
+        {
+            std::size_t n = 1;
+            for (auto extent : result_shape()) n *= extent;
+            return n;
+        }
+        return mesh_layout(mode).result_components;
+    }
+    std::size_t minimum_mesh_weight_spline_order() const noexcept override
+    {
+        return impl_.mesh_weight_min_spline_order;
+    }
+    std::size_t mesh_source_components(MeshDifferentiation mode) const override
+    {
+        if (mode == MeshDifferentiation::spectral) return Base::mesh_source_components(mode);
+        return mesh_layout(mode).source_components;
+    }
+    std::vector<R> mesh_map_signature(bool source) const override
+    {
+        auto           layout = mesh_layout(MeshDifferentiation::mesh_weights);
+        std::vector<R> signature(source ? layout.source_size : layout.result_size);
+        if (source)
+        {
+            layout.source_signature = signature.data();
+            layout.source_capacity  = signature.size();
+        }
+        else
+        {
+            layout.result_signature = signature.data();
+            layout.result_capacity  = signature.size();
+        }
+        check(impl_.mesh_layout(impl_.object, EW_DIFFERENTIATION_MESH_WEIGHTS, &layout));
+        return signature;
     }
     std::unique_ptr<Base> prepare(const G& g, bool mesh, const E& e) const override
     {
-        auto           result = std::make_unique<ImportedKernel>(*this);
+        auto result                = std::make_unique<ImportedKernel>(*this);
+        result->result_components_ = mesh_result_components(g.differentiation);
         ew_kernel_call a{};
         a.mesh = mesh;
         call(EW_K_PREPARE, a, &g, e);
@@ -141,7 +183,7 @@ class ImportedKernel final
     void scatter(const G&                  g,
                  const FieldView<const R>& p,
                  const FieldView<const R>& s,
-                 ComplexView<R>            input,
+                 SpatialView<R>            input,
                  const E&                  e) const override
     {
         ew_kernel_call a{};
@@ -160,7 +202,7 @@ class ImportedKernel final
     void gather(const G&                  g,
                 const FieldView<const R>& p,
                 const FieldView<R>&       out,
-                ComplexView<R>            mesh,
+                SpatialView<R>            mesh,
                 WriteMode                 write,
                 const E&                  e) const override
     {

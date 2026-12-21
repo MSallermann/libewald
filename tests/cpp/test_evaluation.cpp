@@ -4,6 +4,7 @@
 #include <libewald/ewald/evaluation.hpp>
 #include <libewald/ewald/strain.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <libewald/kernels/coulomb_potential.hpp>
 #ifdef LIBEWALD_HAS_FFTW
 #include <libewald/backends/fftw.hpp>
 #endif
@@ -14,6 +15,11 @@ static_assert(std::is_constructible_v<ContextView, MultipoleZeroModeContext<>&>)
 static_assert(std::is_constructible_v<ContextView, const MultipoleZeroModeContext<>&>);
 static_assert(!std::is_constructible_v<ContextView, MultipoleZeroModeContext<>&&>);
 static_assert(!std::is_constructible_v<ContextView, const MultipoleZeroModeContext<>&&>);
+
+// The old positional PME cutoffs must fail instead of silently swapping units.
+static_assert(!std::is_constructible_v<ParticleMeshParameters<double>, GridShape, double, double>);
+static_assert(
+    std::is_constructible_v<ParticleMeshParameters<double>, GridShape, EwaldCutoffs<double>>);
 
 namespace
 {
@@ -26,6 +32,18 @@ void same(const A& a, const B& b)
                     Catch::Approx(b[i].data()[j]).margin(std::same_as<R, float> ? 3e-5 : 3e-12));
 }
 }  // namespace
+TEST_CASE("Field kernels report mesh interpolation requirements before preparation", "[evaluation]")
+{
+    const FieldKernel<double> scalar{CoulombPotentialKernel<double>(.7)};
+    REQUIRE(scalar.minimum_spline_order(MeshDifferentiation::spectral) == 1);
+    REQUIRE(scalar.minimum_spline_order(MeshDifferentiation::mesh_weights) == 0);
+    const FieldKernel<double> multipole{CartesianMultipoleKernel<1, 2>(.7)};
+    REQUIRE(multipole.minimum_spline_order(MeshDifferentiation::spectral) == 1);
+    REQUIRE(multipole.minimum_spline_order(MeshDifferentiation::mesh_weights) == 4);
+    REQUIRE_THROWS_AS(multipole.minimum_spline_order(static_cast<MeshDifferentiation>(99)),
+                      std::invalid_argument);
+}
+
 TEST_CASE("Host preparation propagates worker errors", "[evaluation]")
 {
     const OpenMPExecutor executor(2);
@@ -172,7 +190,7 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
     plan.evaluate_into(pos, src, outputs, work, rows, e);
 #ifdef LIBEWALD_HAS_FFTW
     PreparedPlan mesh(cell,
-                      ParticleMeshParameters<R>{{12, 12, 12}, R{2}, R{3}},
+                      ParticleMeshParameters<R>{{12, 12, 12}, {R{3}, R{2}}},
                       kernels,
                       FftwBackend<R>(2),
                       DynamicBSplineInterpolation<R>(4),
@@ -196,7 +214,7 @@ TEST_CASE("Runtime field lists share work and expose additive stages", "[evaluat
     const auto           reference_strain   = d;
     const OpenMPExecutor serial_preparation(1);
     PreparedPlan         fresh(changed_cell,
-                               ParticleMeshParameters<R>{{12, 12, 12}, R{2}, R{3}},
+                               ParticleMeshParameters<R>{{12, 12, 12}, {R{3}, R{2}}},
                                kernels,
                                FftwBackend<R>(2),
                                DynamicBSplineInterpolation<R>(4),

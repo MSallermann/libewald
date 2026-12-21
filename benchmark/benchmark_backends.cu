@@ -102,8 +102,8 @@ Timing run_cpu(const std::string&              method,
     }
     libewald::PreparedPlan plan(
         cell,
-        libewald::ParticleMeshParameters<>{
-            {mesh_size, mesh_size, mesh_size}, reciprocal_cutoff, real_cutoff},
+        libewald::ParticleMeshParameters<>{{mesh_size, mesh_size, mesh_size},
+                                           {real_cutoff, reciprocal_cutoff}},
         kernels,
         libewald::FftwBackend<>{executor.concurrency()},
         Interpolation{6},
@@ -158,14 +158,14 @@ Timing run_cuda(const std::string&              method,
                                               executor);
                        });
     }
-    PreparedPlan plan(
-        cell,
-        ParticleMeshParameters<>{{mesh_size, mesh_size, mesh_size}, reciprocal_cutoff, real_cutoff},
-        kernels,
-        CufftBackend<>{},
-        Interpolation{6},
-        executor);
-    auto workspace = plan.make_workspace(executor);
+    PreparedPlan plan(cell,
+                      ParticleMeshParameters<>{{mesh_size, mesh_size, mesh_size},
+                                               {real_cutoff, reciprocal_cutoff}},
+                      kernels,
+                      CufftBackend<>{},
+                      Interpolation{6},
+                      executor);
+    auto         workspace = plan.make_workspace(executor);
     return measure(executor,
                    [&]
                    {

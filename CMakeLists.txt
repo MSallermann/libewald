@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.18)
 project(libewald VERSION 0.1.0 LANGUAGES C CXX)
+
+# Keep the loader's compatibility boundary in sync with the public C records.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/libewald/c/api.h")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/libewald/c/api.h"
+    LIBEWALD_ABI_DEFINE REGEX "^#define EW_ABI_VERSION [0-9]+u$")
+string(REGEX REPLACE ".*EW_ABI_VERSION ([0-9]+)u" "\\1"
+    LIBEWALD_ABI_VERSION "${LIBEWALD_ABI_DEFINE}")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compiler-includes.txt"
     "${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES}")
@@ -198,8 +206,8 @@ if(LIBEWALD_BUILD_C_API)
     set_target_properties(ewald_c PROPERTIES
         EXPORT_NAME c_api
         POSITION_INDEPENDENT_CODE ON
-        VERSION ${PROJECT_VERSION}
-        SOVERSION 0)
+        VERSION ${LIBEWALD_ABI_VERSION}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}
+        SOVERSION ${LIBEWALD_ABI_VERSION})
     target_link_libraries(ewald_c PRIVATE libewald::ewald)
     target_compile_definitions(ewald_c PRIVATE
         LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER=${LIBEWALD_MAX_BUILTIN_MULTIPOLE_ORDER}
@@ -233,8 +241,8 @@ if(LIBEWALD_BUILD_C_API)
                 LIBEWALD_C_API_CUDA_FLOAT64=$<BOOL:${LIBEWALD_BUILD_C_API_CUDA_FLOAT64}>)
             set_target_properties(${target} PROPERTIES
                 POSITION_INDEPENDENT_CODE ON
-                VERSION ${PROJECT_VERSION}
-                SOVERSION 0
+                VERSION ${LIBEWALD_ABI_VERSION}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}
+                SOVERSION ${LIBEWALD_ABI_VERSION}
                 INSTALL_RPATH "$ORIGIN")
             if(LIBEWALD_ENABLE_CUDA_C_API)
                 target_compile_definitions(${target} PRIVATE LIBEWALD_C_API_CUDA=1)
@@ -534,6 +542,25 @@ if(NOT SKBUILD)
 endif()
 
 if(BUILD_TESTING)
+    # Compile both sides of the extension boundary in ordinary C++ test builds.
+    # Optional C/Python libraries must not hide drift in the core dispatch contract.
+    add_library(test_c_bridge_compile OBJECT tests/cpp/test_c_bridge_compile.cpp)
+    target_link_libraries(test_c_bridge_compile PRIVATE libewald::ewald)
+    target_compile_definitions(test_c_bridge_compile PRIVATE
+        LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER=0)
+    if(LIBEWALD_BUILD_PYTHON)
+        set_target_properties(_core PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/libewald")
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/libewald")
+        configure_file(python/libewald/__init__.py python/libewald/__init__.py COPYONLY)
+        if(LIBEWALD_BUILD_C_API_KERNELS AND LIBEWALD_BUILD_C_API_SCALAR AND
+           LIBEWALD_BUILD_C_API_CPU_FLOAT64)
+            add_test(NAME libewald_python_public_api
+                COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/examples/prepared_plan.py")
+            set_tests_properties(libewald_python_public_api PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/python")
+        endif()
+    endif()
     add_test(NAME libewald_public_api COMMAND example_prepared_plan)
     find_package(Catch2 3 CONFIG QUIET)
     if(NOT Catch2_FOUND)
@@ -612,6 +639,7 @@ if(BUILD_TESTING)
             PROPERTIES HEADER_FILE_ONLY TRUE)
     endif()
     target_link_libraries(test_ewald PRIVATE libewald::ewald Catch2::Catch2WithMain)
+    add_dependencies(test_ewald test_c_bridge_compile)
     if(LIBEWALD_ENABLE_HIGHWAY)
         target_sources(test_ewald PRIVATE tests/cpp/test_mesh_simd.cpp tests/cpp/test_multipole_simd.cpp)
         target_link_libraries(test_ewald PRIVATE libewald::simd)
