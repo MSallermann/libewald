@@ -322,6 +322,92 @@ TEST_CASE("Differentiated mesh forces are gradients of dipole and quadrupole mes
         check_mesh_energy_force<2>(transform);
 }
 
+TEST_CASE("Row-contracted differential meshes preserve wrapped multi-channel stencils",
+          "[mesh_weights][fftw][custom_kernel]")
+{
+    // The grid is smaller than the stencil, so distinct stencil points can
+    // alias the same physical cell. Slice ownership must not drop those adds.
+    const auto                        cell = mesh_cell();
+    const GridShape                   grid{2, 3, 5};
+    const BSplineMeshInterpolation<5> interpolation;
+    const auto                        positions = mesh_positions();
+    TensorField<double, 2>            sources(positions.size());
+    for (std::size_t p = 0; p < sources.size(); ++p)
+    {
+        sources(p, 0) = .3 + .1 * p;
+        sources(p, 1) = -.2 + .05 * p;
+    }
+    DifferentialMap<double, 2, 2, 2, 4> source{};
+    source.add(0, 0, {1, 1, 0}, .3);
+    source.add(1, 1, {0, 0, 2}, -.7);
+    source.add(1, 0, {}, 1.2);
+    source.add(0, 1, {0, 1, 0}, .4);
+    const auto          map    = prepare_fractional(source, cell, grid);
+    const auto          points = grid.point_count();
+    std::vector<double> expected(2 * points);
+    for (std::size_t p = 0; p < positions.size(); ++p)
+    {
+        const auto stencil = derivative_stencil<2>(interpolation, cell, grid, positions[p]);
+        map.for_each_weight(DifferentialSide::source,
+                            stencil,
+                            grid,
+                            [&](std::size_t point, std::size_t in, std::size_t out, double weight)
+                            { expected[out * points + point] += weight * sources(p, in); });
+    }
+    for (const auto transform : {FftTransform::complex, FftTransform::real})
+        for (const std::size_t partitions : {1, 5})
+        {
+            CAPTURE(transform, partitions);
+            std::vector<double> storage(4 * points);
+            SpatialView<double> mesh(storage.data(), grid, 2, transform);
+            detail::DifferentialScatter<BSplineMeshInterpolation<5>,
+                                        decltype(map),
+                                        decltype(positions.view()),
+                                        decltype(sources.view())>
+                scatter{interpolation,
+                        cell,
+                        grid,
+                        map.terms.data(),
+                        map.term_count,
+                        positions.view(),
+                        sources.view(),
+                        partitions};
+            for (std::size_t i = 0; i < positions.size() * partitions; ++i)
+                scatter(i, mesh, detail::AddMeshValue{});
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                REQUIRE(mesh.real(i) == Catch::Approx(expected[i]).epsilon(1.e-12).margin(1.e-14));
+
+            TensorField<double, 2> actual(positions.size()), reference(positions.size());
+            for (std::size_t p = 0; p < positions.size(); ++p)
+            {
+                const auto stencil = derivative_stencil<2>(interpolation, cell, grid, positions[p]);
+                map.for_each_weight(
+                    DifferentialSide::target,
+                    stencil,
+                    grid,
+                    [&](std::size_t point, std::size_t in, std::size_t out, double weight)
+                    { reference(p, out) += weight * mesh.real(in * points + point); });
+            }
+            detail::DifferentialGather<BSplineMeshInterpolation<5>,
+                                       decltype(map),
+                                       decltype(positions.view()),
+                                       decltype(actual.view()),
+                                       Tensor<double, 2>,
+                                       false>
+                gather{interpolation,
+                       cell,
+                       grid,
+                       map.terms.data(),
+                       map.term_count,
+                       positions.view(),
+                       actual.view(),
+                       mesh,
+                       1};
+            for (std::size_t p = 0; p < positions.size(); ++p) gather(p);
+            require_field_close(actual, reference, 1.e-12);
+        }
+}
+
 TEST_CASE("Differentiated 55-component bundles use one Fourier channel at spline orders 7 and 8",
           "[mesh_weights][fftw][derivatives]")
 {

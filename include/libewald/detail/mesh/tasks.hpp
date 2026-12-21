@@ -5,6 +5,16 @@
  *
  * Memory placement and scatter races are handled by the selected executor.
  * This is not an application-facing mesh API.
+ *
+ * Particle tasks perform assignment and interpolation; mode tasks operate on
+ * the spectra between the forward and inverse FFTs. Keeping these as small
+ * callables lets CPU and CUDA executors schedule the same numerical operations
+ * without making interpolation policies or interaction kernels manage threads.
+ *
+ * Meshes and fields are borrowed views in the executor's memory space. Copying
+ * a task copies its view metadata, not the underlying buffers. The caller must
+ * validate sizes/layouts and retain buffers and prepared operators until queued
+ * work completes; these tasks neither validate ownership nor synchronize.
  */
 #include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
@@ -14,12 +24,24 @@
 
 namespace libewald::detail
 {
-/** @brief Clear or accumulate component-major reciprocal coefficients. */
+/** @brief Clear a reciprocal accumulator or add a scaled spectrum to it.
+ * Clear selects the operation at compile time so one callable serves both
+ * accumulator initialization and successive source contributions. The task
+ * works on stored complex coefficients, whether the FFT layout is full or
+ * Hermitian-packed; it does not infer a spatial grid or transform the data.
+ * Source and destination must have matching layouts for accumulation. Separate
+ * submissions updating the same destination require executor ordering.
+ */
 template <class Real, bool Clear>
 struct AccumulateMeshSpectrum
 {
-    ComplexView<Real>         destination, source;
-    Real                      scale = Real{1};
+    ComplexView<Real> destination, source;
+    Real              scale = Real{1};
+    /** @brief Update one flat coefficient, including both its real and imaginary parts.
+     * The executor assigns each i to one invocation, so no atomic addition is
+     * needed within a submission. Clear never reads source or scale, allowing
+     * an empty source view when initializing the accumulator.
+     */
     LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
     {
         if constexpr (Clear)
@@ -34,12 +56,22 @@ struct AccumulateMeshSpectrum
         }
     }
 };
-/// @brief Copy retained Fourier coefficients in the executor's memory space.
+/** @brief Stage a retained source spectrum into a mutable evaluation workspace.
+ * A cached source FFT can be reused by subsequent reciprocal evaluations.
+ * Copying in the executor's memory space avoids a host round trip and leaves
+ * the retained spectrum untouched when the workspace is reused. Views must
+ * have matching coefficient counts/layouts; this is not a layout conversion
+ * or an overlap-safe move between shifted ranges.
+ */
 template <class Real>
 struct CopyMeshSpectrum
 {
-    ComplexView<Real>         destination;
-    ComplexView<const Real>   source;
+    ComplexView<Real>       destination;
+    ComplexView<const Real> source;
+    /** @brief Copy one stored complex coefficient without scaling or conjugation.
+     * Independent indices can be scheduled in parallel. The caller supplies
+     * the coefficient range and orders later consumers after this copy.
+     */
     LIBEWALD_HOST_DEVICE void operator()(std::size_t i) const
     {
         destination.real(i)      = source.real(i);
@@ -47,6 +79,14 @@ struct CopyMeshSpectrum
     }
 };
 
+/** @brief Adapt per-particle interpolation to the executor's scatter interface.
+ * The interpolation policy supplies the stencil; the executor supplies the
+ * mesh and addition policy. That separation permits ordinary or atomic writes
+ * without duplicating assignment mathematics in CPU and CUDA implementations.
+ * Captures borrow/copy policy state according to the executor's memory rules;
+ * points is the logical spatial point count of one component grid, excluding
+ * FFT padding. This task does not clear the mesh before assignment.
+ */
 template <class Interpolation, class Positions, class Sources, class Executor>
 struct ScatterParticles
 {
@@ -58,6 +98,12 @@ struct ScatterParticles
     Positions                                                           positions;
     Sources                                                             sources;
 
+    /** @brief Scatter one particle's source components through their common stencil.
+     * Multiple particles may hit the same mesh element, including repeated
+     * periodic indices within a stencil. add must implement the write policy
+     * appropriate to the executor's scheduling; this wrapper supplies no lock
+     * or reduction buffer of its own.
+     */
     template <class Mesh, class Add>
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle, Mesh mesh, Add add) const
     {
@@ -66,6 +112,15 @@ struct ScatterParticles
     }
 };
 
+/** @brief Gather an entire particle result with one executor invocation.
+ * This path avoids cross-thread reductions for small outputs and preserves
+ * arbitrary interpolation policies that cannot use the B-spline-specific
+ * cooperative gather. gather_particle owns the stencil/contraction algorithm,
+ * including the shared row-wise path for supported small GPU results.
+ * Each invocation owns one output particle, so read-only mesh access needs
+ * no atomic writes. Add selects accumulation into, rather than replacement of,
+ * the existing particle result.
+ */
 template <class Interpolation,
           class Positions,
           class Results,
@@ -82,6 +137,10 @@ struct GatherParticles
     Positions                                                           positions;
     Results                                                             results;
     Mesh                                                                mesh;
+    /** @brief Interpolate one particle and store it using the field view's strides.
+     * Delegation keeps write-mode and custom-policy behavior identical to the
+     * ordinary gather entry point instead of reimplementing either here.
+     */
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
         gather_particle<Add>(
@@ -89,9 +148,18 @@ struct GatherParticles
     }
 };
 
-// Adjacent lanes read adjacent stencil points, then reduce the particle's
-// component vector. This avoids assigning a whole high-rank gather to one
-// thread, without introducing shared scratch or changing interpolation weights.
+/** @brief Cooperatively gather a large result vector through the sum-task interface.
+ * A particle is one reduction row; each of 32 partitions visits a disjoint
+ * subset of its stencil slots. The CUDA executor maps these partitions to a
+ * warp, allowing adjacent lanes to read neighboring stencil points instead of
+ * giving a whole high-rank gather to one thread. Wrapped indices need not be
+ * adjacent, but every stencil contribution is still included exactly once.
+ *
+ * The executor combines partial Result values and calls store once per
+ * particle. The task itself owns no mesh-sized scratch and does not change
+ * interpolation weights. Its methods expect a supported fixed-order B-spline
+ * policy, or the runtime policy that dispatches to those fixed-order policies.
+ */
 template <class Interpolation, class Positions, class Results, class Mesh, class Result, bool Add>
 struct GatherStencilSum
 {
@@ -103,8 +171,14 @@ struct GatherStencilSum
     Positions                    positions;
     Results                      results;
     Mesh                         mesh;
-    static constexpr std::size_t partitions = 32;
+    static constexpr std::size_t partitions = 32;  ///< One partition per CUDA warp lane.
 
+    /** @brief Add one partition's contribution using the selected spline order.
+     * Runtime order dispatch is confined to the interpolation task, avoiding
+     * separate instantiations of an entire prepared PME evaluator for every
+     * order. value is the executor's partial sum, not a particle output buffer;
+     * it is accumulated into rather than cleared here.
+     */
     LIBEWALD_HOST_DEVICE void accumulate(std::size_t particle,
                                          std::size_t part,
                                          Result&     value) const
@@ -118,6 +192,13 @@ struct GatherStencilSum
         else
             accumulate_fixed(interpolation, particle, part, value);
     }
+    /** @brief Traverse stencil slots part, part+32, ... and add all output components.
+     * The tensor-product weight is computed once per slot and reused across
+     * component-major mesh grids. Partitioning slots rather than wrapped mesh
+     * indices preserves repeated contributions on grids smaller than a stencil.
+     * part must be below partitions, and the executor initializes partial sums
+     * to the additive identity before starting the reduction.
+     */
     template <class Fixed>
     LIBEWALD_HOST_DEVICE void accumulate_fixed(const Fixed& fixed,
                                                std::size_t  particle,
@@ -140,6 +221,11 @@ struct GatherStencilSum
                 value.data()[c] += weight * mesh.real(c * points + point);
         }
     }
+    /** @brief Write the reduced vector once, respecting output strides and Add.
+     * Reduction uses a contiguous temporary Result; logical_offsets maps that
+     * vector back into the caller's possibly strided tensor view. Deferring
+     * this write until reduction completes avoids inter-partition output races.
+     */
     LIBEWALD_HOST_DEVICE void store(std::size_t particle, const Result& value) const
     {
         auto       output  = results[particle];
@@ -152,9 +238,19 @@ struct GatherStencilSum
     }
 };
 
-// Select only policies that explicitly identify themselves as supported
-// B-spline implementations. Derived or custom policies retain their own gather
-// semantics. Views are passed by value so device tasks own their view metadata.
+/** @brief Submit either a per-particle or cooperative device gather.
+ * Supported B-spline policies with more than four result components use the
+ * cooperative path when the executor provides sum reductions. Smaller outputs
+ * use one invocation per particle: avoiding reduction and repeated stencil
+ * construction pays off when paired with gather_particle's row contraction.
+ * The size threshold is a scheduling choice, not a restriction on tensor rank
+ * or kernel physics; large derivative bundles retain cooperative gathering.
+ *
+ * Exact policy-type checks prevent derived/custom policies from silently losing
+ * their own interpolation semantics. Unsupported policies or executors fall
+ * back to GatherParticles. Views are captured by value, but their buffers must
+ * outlive the queued work. This function submits work without synchronizing.
+ */
 template <class Result,
           bool Add,
           class Interpolation,
@@ -170,7 +266,9 @@ void submit_device_gather(const Interpolation&                                  
                           Mesh                                                     mesh,
                           const Executor&                                          executor)
 {
-    if constexpr (SumExecutionPolicy<Executor> &&
+    // Small result vectors can avoid warp reductions and repeated stencil
+    // construction. Large derivative bundles retain cooperative gathering.
+    if constexpr (Result::size > 4 && SumExecutionPolicy<Executor> &&
                   (requires {
                        requires std::same_as<Interpolation,
                                             typename Interpolation::separable_interpolation>;
@@ -192,15 +290,30 @@ void submit_device_gather(const Interpolation&                                  
                 interpolation, cell, shape, shape.point_count(), positions, results, mesh});
 }
 
-// A recursive aggregate keeps channel captures trivially copyable on CUDA.
-// std::tuple remains useful on the host for owning plans and selecting channels.
+/** @brief Empty tail terminating a compile-time list of reciprocal output channels.
+ * A recursive aggregate keeps device channel captures trivially copyable when
+ * their members are, without requiring device-side std::tuple traversal or
+ * runtime dispatch. The empty tail lets every nonempty node recurse uniformly.
+ */
 struct EndModeChannels
 {
+    /** @brief Accept and ignore a mode application when no channels remain.
+     * Matching arbitrary arguments makes the recursion terminate without a
+     * branch or special-case call in the preceding channel node.
+     */
     template <class... Args>
     LIBEWALD_HOST_DEVICE void apply(const Args&...) const
     {
     }
 };
+/** @brief One prepared reciprocal operator and its output slice, followed by more channels.
+ * All nodes consume the same source spectrum at a mode, but may produce
+ * different result tensors. offset is measured in component grids, not scalar
+ * elements. operators points to one prepared operator per stored Fourier mode;
+ * policy/kernel capture follows the executor's host/device memory rules.
+ * This layout lets one loaded source vector feed multiple channel operators
+ * and keeps component placement separate from each kernel's mathematics.
+ */
 template <class Kernel, class Executor, class Tail>
 struct ModeChannels
 {
@@ -209,6 +322,14 @@ struct ModeChannels
     const prepared_reciprocal_operator_t<Kernel>*                operators;
     std::size_t                                                  offset;
     Tail                                                         tail;
+    /** @brief Apply this channel at one Fourier mode, overwrite its slice, then visit the tail.
+     * points is the stored spectral point count per component, which may be a
+     * half-spectrum. scale contains the common mesh correction and inverse cell
+     * volume; prepared operators supply the kernel-specific response.
+     * A zero scale skips the operator but still writes zeros, so excluded modes
+     * cannot retain data from an earlier workspace use or evaluate a singular
+     * zero-mode operator. Channel slices must be valid and non-overlapping.
+     */
     template <class Source, class Mesh>
     LIBEWALD_HOST_DEVICE void apply(std::size_t   point,
                                     std::size_t   points,
@@ -228,16 +349,30 @@ struct ModeChannels
         tail.apply(point, points, scale, real, imaginary, output);
     }
 };
+/** @brief Load one Fourier source vector and apply its prepared output-channel list.
+ * Mode-level parallelism gives each invocation exclusive ownership of the same
+ * point in every output component grid. Loading source components once before
+ * traversing channels avoids repeating mesh reads for each result operator.
+ * corrections is the prepared per-mode mesh correction (zero for excluded
+ * modes); inverse_volume supplies the common cell-volume normalization. Both
+ * input and output use component-major stored spectral indexing.
+ */
 template <class Source, class Channels, class SourceMesh, class ResultMesh>
 struct ApplyMeshModes
 {
     using Real = typename Source::value_type;
-    std::size_t               points;
-    const Real*               corrections;
-    Real                      inverse_volume;
-    Channels                  channels;
-    SourceMesh                input;
-    ResultMesh                output;
+    std::size_t points;
+    const Real* corrections;
+    Real        inverse_volume;
+    Channels    channels;
+    SourceMesh  input;
+    ResultMesh  output;
+    /** @brief Evaluate all channels for one stored mode, including explicit zero writes.
+     * Excluded modes need neither source loads nor prepared-operator reads.
+     * They must still pass through the channel list to clear their output
+     * slices before the inverse FFT; merely skipping them would reuse stale
+     * coefficients from previous evaluations.
+     */
     LIBEWALD_HOST_DEVICE void operator()(std::size_t point) const
     {
         Source     real{}, imaginary{};

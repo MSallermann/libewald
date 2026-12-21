@@ -53,6 +53,25 @@ concept MeshBuffer =
 
 namespace detail
 {
+template <class Real>
+struct StridedMeshRow
+{
+    Real*                      values;
+    std::size_t                stride;
+    LIBEWALD_HOST_DEVICE Real& operator()(std::size_t z) const { return values[z * stride]; }
+};
+
+template <class Mesh>
+struct IndexedMeshRow
+{
+    Mesh*                               mesh;
+    std::size_t                         base;
+    LIBEWALD_HOST_DEVICE decltype(auto) operator()(std::size_t z) const
+    {
+        return mesh->real(base + z);
+    }
+};
+
 struct MeshPointVisitorProbe
 {
     template <std::floating_point Real>
@@ -489,6 +508,20 @@ static_assert(MeshInterpolation<CubicBSplineMeshInterpolation<>>);
 
 namespace detail
 {
+// Resolve padded/interleaved storage once per z row. Custom mesh buffers only
+// need real(index); they retain their original logical-index access semantics.
+template <bool Strided = true, class Mesh>
+LIBEWALD_HOST_DEVICE auto mesh_row(Mesh& mesh, std::size_t base)
+{
+    if constexpr (Strided && requires { mesh.value_stride(); })
+    {
+        auto* values = &mesh.real(base);
+        return StridedMeshRow{values, mesh.value_stride()};
+    }
+    else
+        return IndexedMeshRow{&mesh, base};
+}
+
 // The executor selects ordinary or atomic addition. CPU and CUDA evaluate
 // exactly the same assignment stencil.
 template <class Interpolation, class Position, class Source, class Mesh, class Add>
@@ -502,6 +535,25 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
     Mesh&                                                    mesh,
     Add                                                      add)
 {
+#ifdef __CUDA_ARCH__
+    // Hoisting rows benefits scalar GPU assignment. Multi-component trials
+    // regress at larger particle counts, so retain their existing strategy.
+    constexpr bool row_scatter = Source::size == 1;
+#else
+    constexpr bool row_scatter = true;
+#endif
+    // Runtime B-spline policies use the same row-wise implementation as their
+    // fixed-order counterparts; custom interpolation policies stay untouched.
+    if constexpr (row_scatter && requires {
+                      requires std::same_as<Interpolation,
+                                            typename Interpolation::dispatched_interpolation>;
+                  })
+    {
+        interpolation.visit(
+            [&](const auto& fixed)
+            { scatter_particle(fixed, cell, shape, points, position, source, mesh, add); });
+        return;
+    }
     const auto offsets = logical_offsets<0, Source::rank>(source);
     using Real         = typename Interpolation::scalar_type;
 
@@ -527,10 +579,11 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
                     const auto base =
                         c * points +
                         (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
+                    const auto row = mesh_row<row_scatter>(mesh, base);
                     for (std::size_t z = 0; z < Order; ++z)
                     {
-                        const auto point = base + stencil.indices[2][z];
-                        add(mesh.real(point), xy_weight * stencil.weights[2][z] * source_value);
+                        add(row(stencil.indices[2][z]),
+                            xy_weight * stencil.weights[2][z] * source_value);
                     }
                 }
         }
@@ -563,10 +616,14 @@ LIBEWALD_HOST_DEVICE void gather_particle(
 {
     using Real = typename Interpolation::scalar_type;
     Tensor<Real, Result::size> value;
-#ifndef __CUDA_ARCH__
+#ifdef __CUDA_ARCH__
+    constexpr bool row_gather = Result::size <= 4;
+#else
+    constexpr bool row_gather = true;
+#endif
     // Dispatch only the gather, preserving fixed-size separable loops without
     // instantiating an entire PME plan for each runtime spline order.
-    if constexpr (requires {
+    if constexpr (row_gather && requires {
                       requires std::same_as<Interpolation,
                                             typename Interpolation::dispatched_interpolation>;
                   })
@@ -577,9 +634,9 @@ LIBEWALD_HOST_DEVICE void gather_particle(
         return;
     }
     // Tensor-product interpolation factors the weight multiplications and
-    // visits each component grid along its contiguous z axis. The GPU retains
-    // the point-major path below to avoid large per-thread stencil captures.
-    if constexpr (requires {
+    // visits each component grid along its contiguous z axis. Large GPU
+    // outputs retain the point-major fallback to limit per-thread state.
+    if constexpr (row_gather && requires {
                       requires std::same_as<Interpolation,
                                             typename Interpolation::separable_interpolation>;
                   })
@@ -594,16 +651,16 @@ LIBEWALD_HOST_DEVICE void gather_particle(
                     const auto base =
                         c * points +
                         (stencil.indices[0][x] * shape.y + stencil.indices[1][y]) * shape.z;
-                    Real z_sum{};
+                    const auto row = mesh_row(mesh, base);
+                    Real       z_sum{};
                     for (std::size_t z = 0; z < stencil.indices[2].size(); ++z)
-                        z_sum += stencil.weights[2][z] * mesh.real(base + stencil.indices[2][z]);
+                        z_sum += stencil.weights[2][z] * row(stencil.indices[2][z]);
                     y_sum += stencil.weights[1][y] * z_sum;
                 }
                 value(c) += stencil.weights[0][x] * y_sum;
             }
     }
     else
-#endif
         interpolation.for_each_point(cell,
                                      shape,
                                      position,

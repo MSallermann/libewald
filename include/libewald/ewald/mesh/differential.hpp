@@ -2,6 +2,16 @@
 
 /** @file ewald/mesh/differential.hpp
  * @brief Sparse Cartesian differential maps and differentiated mesh weights.
+ *
+ * A mesh decomposition separates a kernel into source derivatives, a core
+ * reciprocal operator, and result derivatives. The maps describe components
+ * and derivatives without assuming a multipole representation. They can act
+ * on Fourier coefficients through powers of i*k, or on assignment/interpolation
+ * weights after prepare_fractional converts them to grid coordinates.
+ *
+ * Maps are assembled and validated on the host. Particle and mode operations
+ * then use fixed-capacity, allocation-free objects on either CPU or device;
+ * those hot paths deliberately do not repeat preparation-time checks.
  */
 
 #include <array>
@@ -13,11 +23,15 @@
 
 namespace libewald
 {
-/** @brief Select source assignment or target interpolation of a differential map. */
+/** @brief Identify which side of the mesh operator supplies differentiated weights.
+ * The distinction determines integration-by-parts parity, not the physical
+ * sign of the kernel. Keeping it explicit prevents applying source parity a
+ * second time when the same map is evaluated spectrally.
+ */
 enum class DifferentialSide
 {
-    source,
-    target
+    source,  ///< Particle sources assigned to mesh channels; odd derivatives change sign.
+    target   ///< Mesh channels interpolated to particle results; no parity correction.
 };
 
 /** @brief Source assignment transfers derivatives to the particle weight by parts.
@@ -25,6 +39,8 @@ enum class DifferentialSide
  * Target interpolation uses these derivatives directly; source assignment
  * multiplies them by (-1)^total_order. Physical signs belong in the map's
  * coefficients, independently of this assignment convention.
+ * Only the parity of the three orders is needed, so this also avoids summing
+ * potentially large unsigned orders. No cell or grid factors enter this sign.
  */
 template <std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr Real differential_weight_sign(
@@ -40,6 +56,12 @@ template <std::floating_point Real>
  * empty map is the zero operator. This aggregate owns no memory dynamically
  * and is trivially copyable. Validate host-built aggregates before device use;
  * evaluation assumes valid indices, orders and term_count.
+ *
+ * Input/output components are flat logical channels, not necessarily Cartesian
+ * tensor entries. The fixed bounds let kernels supply sparse operators without
+ * a dense derivative tensor or per-particle allocation. A Cartesian map and
+ * its prepared grid-coordinate map have the same structure; their coefficients
+ * and the coordinates with respect to which they differentiate differ.
  */
 template <std::floating_point Real,
           std::size_t         InputComponents,
@@ -55,19 +77,29 @@ struct DifferentialMap
     static constexpr std::size_t max_order         = MaxOrder;
     static constexpr std::size_t max_terms         = MaxTerms;
 
+    /** @brief One component-to-component derivative contribution.
+     * The multiindex stores derivative counts rather than an ordered sequence
+     * of axes because Cartesian partial derivatives commute. Multiple terms
+     * may feed the same output, including identical input/output multiindices.
+     */
     struct Term
     {
-        std::size_t                input{};
-        std::size_t                output{};
-        std::array<std::size_t, 3> orders{};
-        Real                       coefficient{};
+        std::size_t                input{};   ///< Logical input component.
+        std::size_t                output{};  ///< Logical output component receiving the sum.
+        std::array<std::size_t, 3> orders{};  ///< Derivative counts along the three map axes.
+        Real coefficient{};  ///< Coupling in this coordinate basis, including signs.
     };
     using term_type = Term;
 
-    std::array<Term, MaxTerms> terms{};
-    std::size_t                term_count{};
+    std::array<Term, MaxTerms> terms{};  ///< Fixed storage; only the active prefix is evaluated.
+    std::size_t                term_count{};  ///< Number of active entries in terms.
 
-    /** @brief Append a checked term on the host. Failure leaves the map unchanged. */
+    /** @brief Append one checked contribution without merging or reordering terms.
+     * Host-side construction checks component bounds, total order, coefficient
+     * finiteness and available capacity. Keeping insertion simple lets callers
+     * assemble maps incrementally; duplicate contributions remain additive.
+     * Throws invalid_argument or length_error, leaving the map unchanged.
+     */
     void add(std::size_t                input,
              std::size_t                output,
              std::array<std::size_t, 3> orders,
@@ -80,7 +112,11 @@ struct DifferentialMap
         terms[term_count++] = term;
     }
 
-    /** @brief Check an aggregate on the host before using unchecked evaluation. */
+    /** @brief Validate the active prefix, including maps built by aggregate initialization.
+     * Public storage permits kernel authors to construct maps without add().
+     * This is the preparation-time boundary that makes unchecked host/device
+     * evaluation safe. Inactive storage is ignored and the map is not modified.
+     */
     void validate() const
     {
         if (term_count > MaxTerms)
@@ -91,6 +127,10 @@ struct DifferentialMap
     /** @brief Require continuous derivatives through the map's maximum order.
      * A degree-(order-1) B-spline is C^(order-2). Call during host plan
      * preparation, before dispatching any fixed-order stencil routine.
+     * The requirement uses the declared MaxOrder, even if the current active
+     * terms have lower order, so the supported operator type has one consistent
+     * smoothness contract as terms change. This prevents knot discontinuities
+     * in the requested particle derivatives; it is not an accuracy estimate.
      */
     void validate_spline_order(std::size_t order) const
     {
@@ -106,6 +146,11 @@ struct DifferentialMap
      * density and target field operators. Source weight parity is already
      * accounted for by integration by parts; it must not be added here.
      * Input and output may alias. Real/imaginary output arrays must be disjoint.
+     * Each input array contains InputComponents entries and each output array
+     * contains OutputComponents entries. Local output sums defer all writes
+     * until every input has been consumed, which enables in-place application
+     * and explicitly zeros components with no contributing terms.
+     * This applies only the differential map, not a core kernel or FFT scaling.
      */
     LIBEWALD_HOST_DEVICE void apply_spectral(const Tensor<Real, 3>& k,
                                              const Real*            input_real,
@@ -141,6 +186,10 @@ struct DifferentialMap
      * points and different terms are separate additive contributions. Use a
      * map returned by prepare_fractional with the same cell/grid as stencil.
      * Source parity is applied here once; consumers simply accumulate weights.
+     * The callback controls storage and synchronization: this traversal neither
+     * clears a mesh nor resolves collisions between particles. Visiting terms
+     * separately preserves sparse maps and repeated indices on grids smaller
+     * than the stencil without introducing an intermediate dense operator.
      */
     template <class Stencil, class Callback>
     LIBEWALD_HOST_DEVICE void for_each_weight(DifferentialSide side,
@@ -168,6 +217,12 @@ struct DifferentialMap
     }
 
    private:
+    /** @brief Enforce the invariants needed by all unchecked term evaluators.
+     * Subtracting each axis order from the remaining budget checks total order
+     * without overflowing an unsigned sum. Finite coefficients are required
+     * so invalid maps fail during host preparation rather than contaminating
+     * a mesh with NaNs or infinities. Shared by insertion and aggregate checks.
+     */
     static void validate_term(const Term& term)
     {
         if (term.input >= InputComponents || term.output >= OutputComponents)
@@ -184,7 +239,15 @@ struct DifferentialMap
     }
 };
 
-/** @brief Source and result differential maps around a user-supplied core operator. */
+/** @brief Factor a mesh kernel into source derivatives, a reciprocal core, and result derivatives.
+ * source maps particle source components to core input channels; result maps
+ * core output channels to particle result components. The core supplies the
+ * reciprocal interaction between those channels. Separating these roles lets
+ * weight differentiation move derivatives to the particle stencils while
+ * retaining the same core physics, including non-multipole kernels.
+ * This aggregate describes the factorization; it performs no preparation,
+ * validation, memory transfer, or evaluation itself.
+ */
 template <class SourceMap, class Core, class ResultMap>
 struct MeshDecomposition
 {
@@ -193,6 +256,7 @@ struct MeshDecomposition
     ResultMap result;
 };
 
+/// @brief Infer the three factor types so kernels can return a decomposition by value.
 template <class SourceMap, class Core, class ResultMap>
 MeshDecomposition(SourceMap, Core, ResultMap) -> MeshDecomposition<SourceMap, Core, ResultMap>;
 
@@ -202,6 +266,16 @@ MeshDecomposition(SourceMap, Core, ResultMap) -> MeshDecomposition<SourceMap, Co
  * same API, with room for at most (MaxOrder+1)(MaxOrder+2)/2 monomials per
  * input term. Equal component/multiindex terms are combined; exact zeros
  * are removed. No source/target parity is inserted during preparation.
+ *
+ * This chain-rule expansion accounts for both mesh spacing and tilted cells:
+ * one Cartesian derivative can involve all three grid axes. Combining equal
+ * monomials after each expansion keeps the fixed storage bounded rather than
+ * retaining every ordered sequence of axis choices. The monomial bound is
+ * the number of degree-M monomials in three variables, not 3^M sequences.
+ *
+ * The input is unchanged. Reprepare when the cell or grid changes, but reuse
+ * the result across particle positions. Invalid maps/grids and non-finite
+ * Jacobians or expansion coefficients throw on the host before device use.
  */
 template <std::floating_point Real, std::size_t I, std::size_t O, std::size_t M, std::size_t T>
 [[nodiscard]] auto prepare_fractional(const DifferentialMap<Real, I, O, M, T>& map,
@@ -287,18 +361,29 @@ template <std::floating_point Real, std::size_t I, std::size_t O, std::size_t M,
  * Derivatives are piecewise polynomial: orders above the degree vanish, and
  * knot values use the same floor-selected branch as BSplineMeshInterpolation.
  * Distributional derivatives at knots are not represented.
+ * The three one-dimensional tables are shared by all map terms at a particle.
+ * Storing these separable factors instead of a full three-dimensional table
+ * avoids duplicating weights for every component and mixed derivative.
  */
 template <std::size_t Order, std::size_t MaxDerivative, std::floating_point Real = double>
 struct DerivativeStencil
 {
     static_assert(Order > 0);
-    using scalar_type                                            = Real;
-    static constexpr std::size_t                  order          = Order;
-    static constexpr std::size_t                  max_derivative = MaxDerivative;
+    using scalar_type                           = Real;
+    static constexpr std::size_t order          = Order;
+    static constexpr std::size_t max_derivative = MaxDerivative;
+    /// @brief Periodically wrapped grid indices for each axis and stencil slot.
     std::array<std::array<std::size_t, Order>, 3> indices{};
+    /// @brief Separable factors indexed by axis, derivative order, and stencil slot.
     std::array<std::array<std::array<Real, Order>, MaxDerivative + 1>, 3> weights{};
 
-    /** @brief Tensor-product weight; each order must be at most MaxDerivative. */
+    /** @brief Multiply the three axis factors for one mixed derivative and stencil point.
+     * orders selects a derivative table per axis; x/y/z are stencil slots,
+     * not wrapped grid indices. All slots must be below Order and each
+     * derivative at most MaxDerivative. No bounds checks, source parity, or
+     * coordinate scaling are applied here: those belong to map preparation
+     * and the source/target traversal that consumes this reusable stencil.
+     */
     [[nodiscard]] LIBEWALD_HOST_DEVICE Real weight(const std::array<std::size_t, 3>& orders,
                                                    std::size_t                       x,
                                                    std::size_t                       y,
@@ -312,6 +397,18 @@ struct DerivativeStencil
  * DynamicBSplineInterpolation::visit can dispatch to this overload on the
  * host before launching a fixed-order device routine. Grid extents must have
  * been validated during plan preparation, and position must be finite.
+ *
+ * Positions are Cartesian. Wrapping and the odd-order half-grid shift match
+ * ordinary B-spline assignment, so the zeroth-derivative weights use the same
+ * stencil. Derivatives are with respect to dimensionless particle grid
+ * coordinates; prepare_fractional supplies the Cartesian chain-rule factors.
+ *
+ * Lower-degree spline weights are saved during the ordinary recurrence, then
+ * differentiated by exact backward differences. This avoids differentiating
+ * every recurrence step for every requested order, while reusing polynomial
+ * values across all derivative tables. Orders above the degree remain zero;
+ * this low-level builder does not enforce the stronger continuity condition
+ * checked by DifferentialMap::validate_spline_order during plan preparation.
  */
 template <std::size_t            MaxDerivative,
           std::size_t            Order,
@@ -349,33 +446,39 @@ template <std::size_t            MaxDerivative,
 
         auto& weights = result.weights[axis];
         weights[0][0] = Real{1};
-        // Differentiate the existing cardinal recurrence using the product
-        // rule. Descending derivative order preserves the previous degree's
-        // lower derivatives during each in-place update.
-        for (std::size_t n = 2; n <= Order; ++n)
+        // The d-th derivative of B_Order is the d-th backward difference
+        // of B_(Order-d). This is an exact spline identity, not a finite-step
+        // approximation to a particle-position derivative.
+        // Save the required lower-order weights while raising the degree,
+        // then form those differences. Unlike differentiating every step of
+        // the recurrence, this computes each lower-degree polynomial once.
+        for (std::size_t n = 1; n <= Order; ++n)
         {
-            const Real        denominator = static_cast<Real>(n - 1);
-            const std::size_t highest     = MaxDerivative < n - 1 ? MaxDerivative : n - 1;
-            for (std::size_t reverse_d = 0; reverse_d <= highest; ++reverse_d)
+            if (n > 1)
             {
-                const std::size_t d          = highest - reverse_d;
-                const Real        derivative = static_cast<Real>(d);
-                weights[d][n - 1]            = offset * weights[d][n - 2] / denominator;
-                if (d != 0) weights[d][n - 1] += derivative * weights[d - 1][n - 2] / denominator;
+                const Real denominator = static_cast<Real>(n - 1);
+                weights[0][n - 1]      = offset * weights[0][n - 2] / denominator;
                 for (std::size_t reverse = 1; reverse <= n - 2; ++reverse)
                 {
                     const std::size_t p = n - reverse - 1;
-                    weights[d][p] = ((offset + static_cast<Real>(reverse)) * weights[d][p - 1] +
-                                     (static_cast<Real>(n - reverse) - offset) * weights[d][p]) /
+                    weights[0][p] = ((offset + static_cast<Real>(reverse)) * weights[0][p - 1] +
+                                     (static_cast<Real>(n - reverse) - offset) * weights[0][p]) /
                                     denominator;
-                    if (d != 0)
-                        weights[d][p] +=
-                            derivative * (weights[d - 1][p - 1] - weights[d - 1][p]) / denominator;
                 }
-                weights[d][0] = (Real{1} - offset) * weights[d][0] / denominator;
-                if (d != 0) weights[d][0] -= derivative * weights[d - 1][0] / denominator;
+                weights[0][0] = (Real{1} - offset) * weights[0][0] / denominator;
             }
+            const std::size_t d = Order - n;
+            if (d > 0 && d <= MaxDerivative)
+                for (std::size_t p = 0; p < n; ++p) weights[d][p] = weights[0][p];
         }
+        // Derivatives above the polynomial degree retain their initial zero.
+        for (std::size_t d = 1; d <= MaxDerivative && d < Order; ++d)
+            for (std::size_t step = 0; step < d; ++step)
+            {
+                for (std::size_t p = Order - d + step; p > 0; --p)
+                    weights[d][p] = weights[d][p - 1] - weights[d][p];
+                weights[d][0] = -weights[d][0];
+            }
     }
     return result;
 }

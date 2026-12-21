@@ -27,39 +27,49 @@ struct DifferentialScatter
     std::size_t                    term_count;
     Positions                      positions;
     Sources                        sources;
+    std::size_t                    partitions = 1;
 
     template <class Mesh, class Add>
-    LIBEWALD_HOST_DEVICE void operator()(std::size_t particle, Mesh mesh, Add add) const
+    LIBEWALD_HOST_DEVICE void operator()(std::size_t index, Mesh mesh, Add add) const
     {
+        const auto particle = index / partitions;
+        const auto part     = index % partitions;
         const auto stencil =
             derivative_stencil<Map::max_order>(fixed, cell, grid, positions[particle]);
         const auto source  = sources[particle];
         const auto offsets = logical_offsets<0, decltype(source)::rank>(source);
         const auto points  = grid.x * grid.y * grid.z;
-        for (std::size_t x = 0; x < Fixed::order; ++x)
+        for (std::size_t x = part; x < Fixed::order; x += partitions)
             for (std::size_t y = 0; y < Fixed::order; ++y)
-                for (std::size_t z = 0; z < Fixed::order; ++z)
+            {
+                // Contract source components into z-derivative coefficients
+                // once per row, rather than repeating the sparse map at every
+                // z point. This works for matrix cores as well as scalar ones.
+                Real row_values[Map::output_components][Map::max_order + 1]{};
+                for (std::size_t t = 0; t < term_count; ++t)
                 {
-                    Real values[Map::output_components]{};
-                    for (std::size_t t = 0; t < term_count; ++t)
-                    {
-                        const auto& term = terms[t];
-                        const auto& d    = term.orders;
-                        // Maps describe derivatives of the spatial kernel. A source-position
-                        // derivative acts on W(node-position), supplying the opposite sign.
-                        const Real sign =
-                            differential_weight_sign<Real>(DifferentialSide::source, d);
-                        values[term.output] +=
-                            sign * term.coefficient * source.data()[offsets[term.input]] *
-                            stencil.weights[0][d[0]][x] * stencil.weights[1][d[1]][y] *
-                            stencil.weights[2][d[2]][z];
-                    }
-                    const auto point =
-                        (stencil.indices[0][x] * grid.y + stencil.indices[1][y]) * grid.z +
-                        stencil.indices[2][z];
-                    for (std::size_t c = 0; c < Map::output_components; ++c)
-                        add(mesh.real(c * points + point), values[c]);
+                    const auto& term = terms[t];
+                    const auto& d    = term.orders;
+                    const Real  sign = differential_weight_sign<Real>(DifferentialSide::source, d);
+                    row_values[term.output][d[2]] +=
+                        sign * term.coefficient * source.data()[offsets[term.input]] *
+                        stencil.weights[0][d[0]][x] * stencil.weights[1][d[1]][y];
                 }
+                const auto row = (stencil.indices[0][x] * grid.y + stencil.indices[1][y]) * grid.z;
+                for (std::size_t c = 0; c < Map::output_components; ++c)
+                {
+                    // Resolve padded real/interleaved complex addressing only
+                    // once per row. Wrapped z indices still select that row.
+                    auto* destination = &mesh.real(c * points + row);
+                    for (std::size_t z = 0; z < Fixed::order; ++z)
+                    {
+                        Real value{};
+                        for (std::size_t d = 0; d <= Map::max_order; ++d)
+                            value += row_values[c][d] * stencil.weights[2][d][z];
+                        add(destination[stencil.indices[2][z] * mesh.value_stride()], value);
+                    }
+                }
+            }
     }
 };
 
@@ -94,13 +104,16 @@ struct DifferentialGather
             const auto y   = i % Fixed::order;
             const auto row = (stencil.indices[0][x] * grid.y + stencil.indices[1][y]) * grid.z;
             Real       z_values[Map::input_components][Map::max_order + 1]{};
-            for (std::size_t z = 0; z < Fixed::order; ++z)
-                for (std::size_t c = 0; c < Map::input_components; ++c)
+            for (std::size_t c = 0; c < Map::input_components; ++c)
+            {
+                const auto* values = &mesh.real(c * points + row);
+                for (std::size_t z = 0; z < Fixed::order; ++z)
                 {
-                    const Real value = mesh.real(c * points + row + stencil.indices[2][z]);
+                    const Real value = values[stencil.indices[2][z] * mesh.value_stride()];
                     for (std::size_t d = 0; d <= Map::max_order; ++d)
                         z_values[c][d] += value * stencil.weights[2][d][z];
                 }
+            }
             for (std::size_t t = 0; t < term_count; ++t)
             {
                 const auto& term = terms[t];
@@ -282,14 +295,24 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                 {
                     using Task =
                         DifferentialScatter<decltype(fixed), PreparedSource, Positions, Sources>;
-                    ExecutionAlgorithms<Executor>::scatter(positions.size(),
+                    // A CPU worker amortizes its stencil over the full particle.
+                    // GPU workers own x slices for derivative sources, exposing
+                    // independent rows without component splitting. Zeroth-order
+                    // maps have little contraction work: repeating their stencil
+                    // across slices costs more than it saves on larger systems.
+                    constexpr auto partitions =
+                        HostExecutionPolicy<Executor> || PreparedSource::max_order == 0
+                            ? 1
+                            : decltype(fixed)::order;
+                    ExecutionAlgorithms<Executor>::scatter(positions.size() * partitions,
                                                            Task{fixed,
                                                                 g.cell,
                                                                 g.grid,
                                                                 source_terms.data(),
                                                                 source_terms.size(),
                                                                 positions,
-                                                                sources},
+                                                                sources,
+                                                                partitions},
                                                            mesh,
                                                            executor);
                 }
@@ -329,23 +352,31 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                                       fixed, g.cell, g.grid, Tensor<Real, 3>{});
                               })
                 {
-                    using Task                       = DifferentialGather<decltype(fixed),
-                                                                          PreparedResult,
-                                                                          Positions,
-                                                                          Results,
-                                                                          Result,
-                                                                          Add>;
-                    constexpr std::size_t partitions = HostExecutionPolicy<Executor> ? 1 : 32;
-                    Task                  task{fixed,
-                                               g.cell,
-                                               g.grid,
-                                               result_terms.data(),
-                                               result_terms.size(),
-                                               positions,
-                                               results,
-                                               mesh,
-                                               partitions};
-                    if constexpr (HostExecutionPolicy<Executor>)
+                    using Task = DifferentialGather<decltype(fixed),
+                                                    PreparedResult,
+                                                    Positions,
+                                                    Results,
+                                                    Result,
+                                                    Add>;
+                    // Small outputs do not amortize a warp's repeated stencil
+                    // construction and result reduction. Keep the same row
+                    // contractions, but let one worker handle the particle.
+                    // Large derivative bundles retain warp-parallel gathering.
+                    constexpr bool        small_gather = Result::size <= 4 &&
+                                                         PreparedResult::input_components <= 4 &&
+                                                         PreparedResult::max_order <= 1;
+                    constexpr std::size_t partitions =
+                        HostExecutionPolicy<Executor> || small_gather ? 1 : 32;
+                    Task task{fixed,
+                              g.cell,
+                              g.grid,
+                              result_terms.data(),
+                              result_terms.size(),
+                              positions,
+                              results,
+                              mesh,
+                              partitions};
+                    if constexpr (partitions == 1)
                         executor.for_each(positions.size(), task);
                     else
                         executor.reduce_sum(positions.size(), partitions, task);

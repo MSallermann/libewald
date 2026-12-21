@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
+#include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <libewald/execution/host.hpp>
 #include <numbers>
@@ -244,4 +245,63 @@ TEST_CASE("Separable B-spline gathers preserve assignment adjointness", "[mesh_i
     }
     for (std::size_t p = 0; p < mesh.size(); ++p) mesh_dot += assigned.real(p) * mesh.real(p);
     REQUIRE(particle_dot == Catch::Approx(mesh_dot).epsilon(0).margin(2.e-14));
+}
+
+TEST_CASE("Mesh rows preserve padded and interleaved periodic addressing", "[mesh_interpolation]")
+{
+    using namespace libewald;
+    const auto      cell = unit_cell();
+    const GridShape shape{2, 3, 5};
+    const auto      transform = GENERATE(FftTransform::real, FftTransform::complex);
+    const DynamicBSplineInterpolation<> interpolation(GENERATE(1, 5, 8));
+    const auto pitch = transform == FftTransform::real ? 2 * (shape.z / 2 + 1) : 2 * shape.z;
+    std::vector<double>    storage(3 * shape.x * shape.y * pitch, 0.0);
+    SpatialView<double>    mesh(storage.data(), shape, 3, transform);
+    TestMeshBuffer         reference(mesh.size());
+    TensorField<double, 3> positions(2), sources(2), result(2);
+    for (std::size_t p = 0; p < 2; ++p)
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            positions(p, c) = -0.13 + 0.7 * p + 0.43 * c;
+            sources(p, c)   = 0.2 + 0.1 * p - 0.03 * c;
+        }
+    for (std::size_t p = 0; p < 2; ++p)
+    {
+        detail::scatter_particle(interpolation,
+                                 cell,
+                                 shape,
+                                 shape.point_count(),
+                                 positions[p],
+                                 sources[p],
+                                 mesh,
+                                 detail::AddMeshValue{});
+        interpolation.for_each_point(cell,
+                                     shape,
+                                     positions[p],
+                                     [&](std::size_t point, double weight)
+                                     {
+                                         for (std::size_t c = 0; c < 3; ++c)
+                                             reference.real(c * shape.point_count() + point) +=
+                                                 weight * sources(p, c);
+                                     });
+    }
+    for (std::size_t i = 0; i < mesh.size(); ++i)
+        REQUIRE(mesh.real(i) == Catch::Approx(reference.real(i)).epsilon(0).margin(2.e-14));
+    for (std::size_t p = 0; p < 2; ++p)
+    {
+        detail::gather_particle(
+            interpolation, cell, shape, shape.point_count(), positions[p], mesh, result[p]);
+        Tensor<double, 3> expected{};
+        interpolation.for_each_point(
+            cell,
+            shape,
+            positions[p],
+            [&](std::size_t point, double weight)
+            {
+                for (std::size_t c = 0; c < 3; ++c)
+                    expected(c) += weight * reference.real(c * shape.point_count() + point);
+            });
+        for (std::size_t c = 0; c < 3; ++c)
+            REQUIRE(result(p, c) == Catch::Approx(expected(c)).epsilon(0).margin(2.e-14));
+    }
 }
