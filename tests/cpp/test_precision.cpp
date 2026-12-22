@@ -48,7 +48,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
         positions(i, 1) = Real{0.5} + Real{0.25} * static_cast<Real>(i);
         positions(i, 2) = Real{0.75} - Real{0.125} * static_cast<Real>(i);
     }
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
     for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
     {
         sources[0].data()[c] = Real{0.5} + Real{0.0625} * static_cast<Real>(c);
@@ -78,7 +78,7 @@ std::vector<double> evaluate_precision(const Kernel& kernel, bool mesh)
     VerletNeighborList<Real> neighbors;
     neighbors.rebuild(cell, positions, Real{3.25}, Real{0.5}, executor);
     REQUIRE_FALSE(neighbors.needs_rebuild(cell, positions, Real{3.25}, executor));
-    detail::field_for_tensor_t<typename Kernel::result_type> field(3), single(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> field(3), single(3);
     if (!mesh)
     {
         const EwaldCutoffs<Real> cutoffs{Real{3.25}, Real{2.25}};

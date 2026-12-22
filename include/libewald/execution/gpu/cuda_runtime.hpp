@@ -1,6 +1,6 @@
 #pragma once
 
-/** @file detail/gpu/cuda_runtime.hpp
+/** @file execution/gpu/cuda_runtime.hpp
  * @brief Thin CUDA runtime bindings for the shared GPU implementation.
  */
 #include <cuda_runtime.h>
@@ -12,9 +12,9 @@
 #include <cub/device/device_reduce.cuh>
 #include <cub/device/device_scan.cuh>
 #endif
-#include <libewald/detail/gpu/runtime.hpp>
+#include <libewald/execution/gpu/runtime.hpp>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 /// @brief Compile-time API bindings; no state or dispatch is added to launches.
 struct CudaRuntime
@@ -87,4 +87,4 @@ struct CudaRuntime
     // scalar-argument headroom before switching to indirect captures.
     static constexpr std::size_t inline_callback_limit = 32704;
 };
-}  // namespace libewald::detail
+}  // namespace libewald::execution

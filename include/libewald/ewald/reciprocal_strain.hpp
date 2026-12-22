@@ -3,10 +3,10 @@
 /** @file ewald/reciprocal_strain.hpp
  * @brief Global PME strain contractions without inverse FFTs or interpolation.
  */
-#include <libewald/detail/mesh/prepare.hpp>
-#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
+#include <libewald/ewald/mesh/prepare.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
 #include <libewald/ewald/mesh/spectrum.hpp>
 #include <libewald/ewald/reciprocal_strain_traits.hpp>
 #include <libewald/ewald/strain.hpp>
@@ -72,15 +72,15 @@ struct ReciprocalStrainReduction
     using Weights    = typename Traits::weights_type;
     using Derivative = StrainDerivativeKernel<Kernel>;
     using value_type = Tensor<Real, 3, 3>;
-    typename ExecutionMemory<Executor>::template Capture<Derivative> derivative;
-    typename ExecutionMemory<Executor>::template Capture<Weights>    weights;
-    const typename ReciprocalStrainPreparation<Kernel>::type*        operators;
-    const std::size_t*                                               points;
-    const Real*                                                      scales;
-    std::size_t                                                      count, grid_points;
-    MeshSpectrum<Real>                                               source, target;
-    value_type*                                                      partial;
-    static constexpr std::size_t                                     block_size = 64;
+    typename libewald::execution::Memory<Executor>::template Capture<Derivative> derivative;
+    typename libewald::execution::Memory<Executor>::template Capture<Weights>    weights;
+    const typename ReciprocalStrainPreparation<Kernel>::type*                    operators;
+    const std::size_t*                                                           points;
+    const Real*                                                                  scales;
+    std::size_t                                                                  count, grid_points;
+    MeshSpectrum<Real>                                                           source, target;
+    value_type*                                                                  partial;
+    static constexpr std::size_t                                                 block_size = 64;
 
     /**
      * Accumulate the contribution of one Fourier mode into a block sum.
@@ -212,15 +212,15 @@ struct SumStrainBlocks
 template <StrainKernel       Kernel,
           SumExecutionPolicy Executor,
           MeshInterpolation  Interpolation =
-              BSplineMeshInterpolation<8, detail::kernel_scalar_t<Kernel>>>
+              BSplineMeshInterpolation<8, libewald::detail::kernel_scalar_t<Kernel>>>
 class PreparedReciprocalStrain
 {
     using Traits     = ReciprocalStrainTraits<Kernel>;
-    using Real       = detail::kernel_scalar_t<Kernel>;
-    using Memory     = detail::ExecutionMemory<Executor>;
+    using Real       = libewald::detail::kernel_scalar_t<Kernel>;
+    using Memory     = libewald::execution::Memory<Executor>;
     using Derivative = StrainDerivativeKernel<Kernel>;
-    using Operator   = typename detail::ReciprocalStrainPreparation<Kernel>::type;
-    using Task       = detail::ReciprocalStrainReduction<Kernel, Executor>;
+    using Operator   = typename libewald::detail::ReciprocalStrainPreparation<Kernel>::type;
+    using Task       = libewald::detail::ReciprocalStrainReduction<Kernel, Executor>;
     using Target     = typename Traits::target_type;
     using Weights    = typename Traits::weights_type;
     // Cell and grid identify the discrete Fourier problem and are also used
@@ -230,10 +230,10 @@ class PreparedReciprocalStrain
     // The wrapped kernel owns the analytic derivative and contraction rules.
     Derivative derivative_;
     // Target-channel factors (multiplicities or a uniform physical prefactor).
-    Weights                                                   weights_;
-    ParticleMeshParameters<Real>                              parameters_;
-    Interpolation                                             interpolation_;
-    std::shared_ptr<const detail::MeshWindow<Real, Executor>> window_;
+    Weights                                                           weights_;
+    ParticleMeshParameters<Real>                                      parameters_;
+    Interpolation                                                     interpolation_;
+    std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window_;
     // Device/host-resident data for the active modes only.  The three buffers
     // have matching entries: operator, full-grid point index, and scale.
     typename Memory::template Buffer<Operator>    operators_;
@@ -254,7 +254,7 @@ class PreparedReciprocalStrain
 
         LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
         {
-            operators[index] = detail::ReciprocalStrainPreparation<Kernel>::prepare(
+            operators[index] = libewald::detail::ReciprocalStrainPreparation<Kernel>::prepare(
                 derivative, wavevectors[index]);
         }
     };
@@ -382,14 +382,15 @@ class PreparedReciprocalStrain
     }
 
    private:
-    PreparedReciprocalStrain(PeriodicCell<Real>           cell,
-                             ParticleMeshParameters<Real> parameters,
-                             Kernel                       kernel,
-                             Weights                      weights,
-                             Interpolation                interpolation,
-                             const Executor&              e,
-                             std::shared_ptr<const detail::MeshWindow<Real, Executor>> window,
-                             FftTransform                                              transform)
+    PreparedReciprocalStrain(
+        PeriodicCell<Real>                                                cell,
+        ParticleMeshParameters<Real>                                      parameters,
+        Kernel                                                            kernel,
+        Weights                                                           weights,
+        Interpolation                                                     interpolation,
+        const Executor&                                                   e,
+        std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window,
+        FftTransform                                                      transform)
         : cell_(cell),
           grid_(parameters.grid),
           derivative_(std::move(kernel)),
@@ -399,27 +400,28 @@ class PreparedReciprocalStrain
           window_(std::move(window))
     {
         if (!window_)
-            window_ = std::make_shared<const detail::MeshWindow<Real, Executor>>(
+            window_ = std::make_shared<const libewald::mesh::MeshWindow<Real, Executor>>(
                 grid_, interpolation_, e, transform);
         std::vector<Tensor<Real, 3>> wavevectors;
         std::vector<std::size_t>     points;
-        const auto corrections = detail::prepare_mesh_modes(cell_,
-                                                            grid_,
-                                                            parameters.cutoffs.reciprocal_space,
-                                                            *window_,
-                                                            e,
-                                                            [&](std::size_t point, const auto& k)
-                                                            {
-                                                                points.push_back(point);
-                                                                wavevectors.push_back(k);
-                                                            });
-        operators_             = detail::allocate_prepared_modes<Operator>(
+        const auto                   corrections =
+            libewald::mesh::prepare_mesh_modes(cell_,
+                                               grid_,
+                                               parameters.cutoffs.reciprocal_space,
+                                               *window_,
+                                               e,
+                                               [&](std::size_t point, const auto& k)
+                                               {
+                                                   points.push_back(point);
+                                                   wavevectors.push_back(k);
+                                               });
+        operators_ = libewald::mesh::allocate_prepared_modes<Operator>(
             points.size(),
             e,
             [&]
             {
-                return detail::ReciprocalStrainPreparation<Kernel>::prepare(derivative_,
-                                                                            wavevectors.front());
+                return libewald::detail::ReciprocalStrainPreparation<Kernel>::prepare(
+                    derivative_, wavevectors.front());
             });
         std::vector<Real> scales(points.size());
         for (std::size_t index = 0; index < points.size(); ++index)
@@ -435,14 +437,14 @@ class PreparedReciprocalStrain
             }
         }
         if constexpr (HostExecutionPolicy<Executor>)
-            detail::prepare_modes(
+            libewald::mesh::prepare_modes(
                 points.size(),
                 e,
                 PrepareOperators{derivative_, wavevectors.data(), operators_.data()});
         else
         {
             auto device_wavevectors = Memory::upload(std::move(wavevectors), e);
-            detail::prepare_modes(
+            libewald::mesh::prepare_modes(
                 points.size(),
                 e,
                 PrepareOperators{derivative_, device_wavevectors.data(), operators_.data()});
@@ -522,8 +524,9 @@ class PreparedReciprocalStrain
                           source,
                           target,
                           work.partial.data()});
-        e.reduce_sum(
-            1, work.partial.size(), detail::SumStrainBlocks<Real>{work.partial.data(), output});
+        e.reduce_sum(1,
+                     work.partial.size(),
+                     libewald::detail::SumStrainBlocks<Real>{work.partial.data(), output});
     }
 };
 }  // namespace libewald

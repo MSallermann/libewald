@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @file detail/multipole_helpers.hpp
+ * @file kernels/multipole_helpers.hpp
  * @brief Shared radial preparation and polynomial helpers for multipole kernels.
  *
  * This header contains the representation-independent algebra used by the
@@ -16,10 +16,11 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/tensor.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <numbers>
 #include <type_traits>
 
-namespace libewald::detail
+namespace libewald::kernels
 {
 /**
  * @brief Derivatives with respect to ``s = r.r`` of ``erfc(alpha*sqrt(s))/sqrt(s)``.
@@ -92,10 +93,9 @@ template <std::size_t MaximumRank, std::floating_point Real>
     Real alpha, const Tensor<Real, 3>& displacement) noexcept
 {
     ShortRangePreparation<MaximumRank, Real> result{};
-    Real                                     radius_squared = Real{0};
+    const Real radius_squared = tensor_dot(displacement, displacement);
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        radius_squared += displacement(axis) * displacement(axis);
         result.powers[axis][0] = Real{1};
         for (std::size_t power = 1; power <= MaximumRank; ++power)
             result.powers[axis][power] = result.powers[axis][power - 1] * displacement(axis);
@@ -146,4 +146,4 @@ template <class Preparation, class Term>
            prepared.powers[0][term.powers[0]] * prepared.powers[1][term.powers[1]] *
            prepared.powers[2][term.powers[2]];
 }
-}  // namespace libewald::detail
+}  // namespace libewald::kernels

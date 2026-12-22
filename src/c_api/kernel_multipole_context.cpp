@@ -1,9 +1,10 @@
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 
 #include "handles.hpp"
 #include "kernel_extension.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 namespace
 {
@@ -18,11 +19,9 @@ auto multipole_context(const double* dipole, double volume, double permittivity)
     if (!std::isfinite(context.volume) || context.volume <= 0)
         throw std::invalid_argument("Invalid multipole volume");
     for (std::size_t axis = 0; axis < 3; ++axis)
-    {
         context.total_dipole(axis) = static_cast<R>(dipole[axis]);
-        if (!std::isfinite(context.total_dipole(axis)))
-            throw std::invalid_argument("Nonfinite total dipole");
-    }
+    if (!libewald::tensor_all_finite(context.total_dipole))
+        throw std::invalid_argument("Nonfinite total dipole");
     return context;
 }
 template <class C>

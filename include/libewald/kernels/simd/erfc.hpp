@@ -6,7 +6,7 @@
 #include <array>
 #include <type_traits>
 
-namespace libewald::detail::simd
+namespace libewald::kernels::simd
 {
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -113,4 +113,4 @@ HWY_INLINE auto erfc_nonnegative(D d, hn::Vec<D> argument)
     const auto     x     = hn::Min(argument, hn::Set(d, limit));
     return erfc_nonnegative(d, argument, hn::Exp(d, hn::Neg(hn::Mul(x, x))));
 }
-}  // namespace libewald::detail::simd
+}  // namespace libewald::kernels::simd

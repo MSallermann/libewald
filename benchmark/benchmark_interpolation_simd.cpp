@@ -47,12 +47,13 @@ void measure(std::size_t n, int threads)
     auto                                                                  run = [&](int variant)
     {
         if (variant == 0)
-            detail::submit_mesh_gather(ordinary, cell, shape, positions, mesh, scalar, executor);
+            libewald::mesh::submit_mesh_gather(
+                ordinary, cell, shape, positions, mesh, scalar, executor);
         if (variant == 1)
-            detail::submit_mesh_gather(
+            libewald::mesh::submit_mesh_gather(
                 along_stencil, cell, shape, positions, mesh, stencil, executor);
         if (variant == 2)
-            detail::submit_mesh_gather(
+            libewald::mesh::submit_mesh_gather(
                 along_particles, cell, shape, positions, mesh, particles, executor);
     };
     for (int v = 0; v < 3; ++v) run(v);

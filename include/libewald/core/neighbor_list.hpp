@@ -12,6 +12,7 @@
 #include <iterator>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/execution/algorithms.hpp>
 #include <libewald/execution/host.hpp>
 #include <libewald/execution/memory.hpp>
@@ -291,12 +292,12 @@ class ExternalNeighborList
         const auto row   = static_cast<std::ptrdiff_t>(target) * offset_stride_;
         const auto first = offsets_[row];
         const auto last  = offsets_[row + offset_stride_];
-        return detail::StridedNeighborImageRange{source_indices_,
-                                                 translation_indices_,
-                                                 source_stride_,
-                                                 translation_stride_,
-                                                 first,
-                                                 last};
+        return libewald::detail::StridedNeighborImageRange{source_indices_,
+                                                           translation_indices_,
+                                                           source_stride_,
+                                                           translation_stride_,
+                                                           first,
+                                                           last};
     }
     [[nodiscard]] LIBEWALD_HOST_DEVICE const void* translations() const noexcept
     {
@@ -375,7 +376,7 @@ class AllPairsNeighborList
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto neighbors(std::size_t target) const noexcept
     {
         assert(target < count_);
-        return detail::AllPairsNeighborImageRange{count_, translation_count_};
+        return libewald::detail::AllPairsNeighborImageRange{count_, translation_count_};
     }
     [[nodiscard]] LIBEWALD_HOST_DEVICE const void* translations() const noexcept
     {
@@ -422,10 +423,10 @@ concept RealSpaceNeighborList =
         { list.translations() } -> std::same_as<const void*>;
         { list.translation_count() } -> std::convertible_to<std::size_t>;
         { list.translation_scalar_size() } -> std::convertible_to<std::size_t>;
-    } && std::ranges::input_range<detail::neighbor_range_t<NeighborList>> &&
-    std::same_as<
-        std::remove_cvref_t<std::ranges::range_reference_t<detail::neighbor_range_t<NeighborList>>>,
-        NeighborImage>;
+    } && std::ranges::input_range<libewald::detail::neighbor_range_t<NeighborList>> &&
+    std::same_as<std::remove_cvref_t<std::ranges::range_reference_t<
+                     libewald::detail::neighbor_range_t<NeighborList>>>,
+                 NeighborImage>;
 
 namespace detail
 {
@@ -458,27 +459,20 @@ LIBEWALD_HOST_DEVICE Tensor<Real, 3> neighbor_displacement(const PeriodicCell<Re
                                                            std::size_t               target,
                                                            std::size_t               source)
 {
-    Tensor<Real, 3> displacement;
     if constexpr (requires { neighbors.reference_positions(); })
         if (const auto* data = static_cast<const Real*>(neighbors.reference_positions()))
         {
-            Tensor<Real, 3> target_movement, source_movement;
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                displacement(axis)    = data[3 * target + axis] - data[3 * source + axis];
-                target_movement(axis) = positions(target, axis) - data[3 * target + axis];
-                source_movement(axis) = positions(source, axis) - data[3 * source + axis];
-            }
-            auto result     = centered_displacement(cell, displacement);
-            target_movement = centered_displacement(cell, target_movement);
-            source_movement = centered_displacement(cell, source_movement);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-                result(axis) += target_movement(axis) - source_movement(axis);
-            return result;
+            const TensorView<const Real, 3> reference_target(data + 3 * target);
+            const TensorView<const Real, 3> reference_source(data + 3 * source);
+            const auto displacement = tensor_subtract(reference_target, reference_source);
+            const auto target_movement =
+                centered_displacement(cell, tensor_subtract(positions[target], reference_target));
+            const auto source_movement =
+                centered_displacement(cell, tensor_subtract(positions[source], reference_source));
+            return tensor_add(centered_displacement(cell, displacement),
+                              tensor_subtract(target_movement, source_movement));
         }
-    for (std::size_t axis = 0; axis < 3; ++axis)
-        displacement(axis) = positions(target, axis) - positions(source, axis);
-    return centered_displacement(cell, displacement);
+    return centered_displacement(cell, tensor_subtract(positions[target], positions[source]));
 }
 
 // Count and fill use the same search, preserving row order on both backends.
@@ -500,15 +494,11 @@ struct BuildVerletRow
         if constexpr (Fill) output = offsets[target];
         for (std::size_t source = 0; source < positions.size(); ++source)
         {
-            Tensor<Real, 3> displacement;
-            for (std::size_t axis = 0; axis < 3; ++axis)
-                displacement(axis) = positions(target, axis) - positions(source, axis);
-            const auto centered = centered_displacement(cell, displacement);
+            const auto displacement = tensor_subtract(positions[target], positions[source]);
+            const auto centered     = centered_displacement(cell, displacement);
             for (std::size_t image = 0; image < translation_count; ++image)
             {
-                auto vector = centered;
-                for (std::size_t axis = 0; axis < 3; ++axis)
-                    vector(axis) += translations[image](axis);
+                const auto vector = tensor_add(centered, translations[image]);
                 if (squared_norm(vector) <= cutoff_squared)
                 {
                     if constexpr (Fill) images[output] = {source, image};
@@ -542,9 +532,7 @@ struct CheckVerletMovement
     unsigned*                      flags;
     LIBEWALD_HOST_DEVICE void      operator()(std::size_t particle) const
     {
-        Tensor<Real, 3> displacement;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            displacement(axis) = positions(particle, axis) - reference(particle, axis);
+        const auto displacement = tensor_subtract(positions[particle], reference[particle]);
         flags[particle] = squared_norm(centered_displacement(cell, displacement)) > limit_squared;
     }
 };
@@ -570,8 +558,8 @@ struct CheckVerletMovement
 template <std::floating_point Real = double, ExecutionPolicy Executor = OpenMPExecutor>
 class VerletNeighborList
 {
-    using Memory     = detail::ExecutionMemory<Executor>;
-    using Algorithms = detail::ExecutionAlgorithms<Executor>;
+    using Memory     = libewald::execution::Memory<Executor>;
+    using Algorithms = libewald::execution::Algorithms<Executor>;
     template <class T>
     using Buffer = typename Memory::template Buffer<T>;
 
@@ -591,19 +579,19 @@ class VerletNeighborList
      * uses of view() before rebuilding or destroying the owner, establishing
      * cross-stream dependencies explicitly when needed.
      */
-    template <detail::TensorFieldArgument PositionField>
-        requires(detail::field_matches_tensor<PositionField, Tensor<Real, 3>>())
+    template <libewald::detail::TensorFieldArgument PositionField>
+        requires(libewald::detail::field_matches_tensor<PositionField, Tensor<Real, 3>>())
     void rebuild(const PeriodicCell<Real>& cell,
                  const PositionField&      positions,
                  Real                      cutoff,
                  Real                      skin,
                  const Executor&           executor)
     {
-        detail::validate_cutoff(cutoff);
+        libewald::detail::validate_cutoff(cutoff);
         if (!(skin >= Real{0}) || !std::isfinite(skin))
             throw std::invalid_argument("Verlet neighbor-list skin must be finite and nonnegative");
         const Real candidate_cutoff = cutoff + skin;
-        detail::validate_cutoff(candidate_cutoff);
+        libewald::detail::validate_cutoff(candidate_cutoff);
         const auto count = positions.size();
         // Bound both worst-case row storage and component storage before allocation.
         if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()) - 1 ||
@@ -613,16 +601,16 @@ class VerletNeighborList
         Algorithms::synchronize(executor);
         auto translations =
             Memory::upload(real_space_lattice_translations(cell, candidate_cutoff), executor);
-        auto borrowed  = detail::borrow_field(positions);
+        auto borrowed  = libewald::detail::borrow_field(positions);
         auto reference = Memory::template allocate<Real>(count * 3, executor);
         auto counts    = Memory::template allocate<std::size_t>(count, executor);
         auto offsets   = Memory::template allocate<std::size_t>(count + 1, executor);
         Algorithms::for_each(count,
-                             detail::CopyReferencePosition<Real, decltype(borrowed)>{
+                             libewald::detail::CopyReferencePosition<Real, decltype(borrowed)>{
                                  borrowed, TensorFieldView<Real, 3>(reference.data(), count)},
                              executor);
         Algorithms::for_each(count,
-                             detail::BuildVerletRow<false, Real, decltype(borrowed)>{
+                             libewald::detail::BuildVerletRow<false, Real, decltype(borrowed)>{
                                  cell,
                                  borrowed,
                                  translations.data(),
@@ -635,7 +623,7 @@ class VerletNeighborList
         const auto index_count = Algorithms::scan(counts, offsets, executor);
         auto       images      = Memory::template allocate<NeighborImage>(index_count, executor);
         Algorithms::for_each(count,
-                             detail::BuildVerletRow<true, Real, decltype(borrowed)>{
+                             libewald::detail::BuildVerletRow<true, Real, decltype(borrowed)>{
                                  cell,
                                  borrowed,
                                  translations.data(),
@@ -670,8 +658,8 @@ class VerletNeighborList
      * @note Order pending position updates before this check. When changing CUDA
      * streams, establish dependencies explicitly. Metadata-only checks do not wait.
      */
-    template <detail::TensorFieldArgument PositionField>
-        requires(detail::field_matches_tensor<PositionField, Tensor<Real, 3>>())
+    template <libewald::detail::TensorFieldArgument PositionField>
+        requires(libewald::detail::field_matches_tensor<PositionField, Tensor<Real, 3>>())
     [[nodiscard]] bool needs_rebuild(const PeriodicCell<Real>& cell,
                                      const PositionField&      positions,
                                      Real                      cutoff,
@@ -681,9 +669,9 @@ class VerletNeighborList
         for (std::size_t component = 0; component < 9; ++component)
             if (cell.lattice().data()[component] != cell_->lattice().data()[component]) return true;
         Memory::validate(reference_, executor);
-        auto borrowed = detail::borrow_field(positions);
+        auto borrowed = libewald::detail::borrow_field(positions);
         Algorithms::for_each(count_,
-                             detail::CheckVerletMovement<Real, decltype(borrowed)>{
+                             libewald::detail::CheckVerletMovement<Real, decltype(borrowed)>{
                                  cell,
                                  borrowed,
                                  TensorFieldView<const Real, 3>(reference_.data(), count_),

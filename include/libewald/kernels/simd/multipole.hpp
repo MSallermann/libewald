@@ -4,14 +4,15 @@
  * @brief Optional Highway real-space multipoles, vectorized across pairs.
  */
 #include <libewald/core/real_space_tile.hpp>
-#include <libewald/detail/simd/batch.hpp>
-#include <libewald/detail/simd/erfc.hpp>
+#include <libewald/core/tensor_operations.hpp>
+#include <libewald/kernels/simd/batch.hpp>
+#include <libewald/kernels/simd/erfc.hpp>
 #include <libewald/kernels/simd/reciprocal.hpp>
 #include <libewald/kernels/symmetric_multipole.hpp>
 #include <libewald/kernels/tesseral_multipole.hpp>
 #include <stdexcept>
 
-namespace libewald::detail::simd
+namespace libewald::kernels::simd
 {
 enum class MultipoleBasis
 {
@@ -27,9 +28,9 @@ HWY_INLINE auto derivative(D                                               d,
                            const VectorScratch<PreparedRank + 1, D>&       radial,
                            const VectorScratch<3 * (PreparedRank + 1), D>& powers)
 {
-    constexpr auto terms = libewald::detail::cartesian_radial_polynomial_terms<
+    constexpr auto terms = libewald::kernels::cartesian_radial_polynomial_terms<
         Rank,
-        libewald::detail::canonical_cartesian_component<Rank, Component>()>();
+        libewald::kernels::canonical_cartesian_component<Rank, Component>()>();
     auto result = hn::Zero(d);
     for (const auto& term : terms)
     {
@@ -83,7 +84,8 @@ class MultipoleKernel : public Base
 
     [[nodiscard]] auto prepare_reciprocal_space(const typename Base::coordinate_type& k) const
     {
-        return SeparableReciprocalOperator<typename Base::source_type, typename Base::result_type>(
+        return libewald::mesh::SeparableReciprocalOperator<typename Base::source_type,
+                                                           typename Base::result_type>(
             Base::prepare_reciprocal_space(k));
     }
 
@@ -106,9 +108,9 @@ class MultipoleKernel : public Base
     // spans omit redundant components; all nonempty spans cover the input pairs.
     template <std::size_t MaxOrder, class Output>
     void evaluate_real_space_derivatives_tile(
-        TensorFieldView<const Real, 3>                            displacements,
-        const_field_view_for_tensor_t<typename Base::source_type> sources,
-        Output                                                    output) const
+        TensorFieldView<const Real, 3>                                              displacements,
+        libewald::detail::const_field_view_for_tensor_t<typename Base::source_type> sources,
+        Output                                                                      output) const
     {
         evaluate_derivatives_tile<MaxOrder, false>(displacements, sources, output, Real{});
     }
@@ -120,10 +122,10 @@ class MultipoleKernel : public Base
      */
     template <std::size_t MaxOrder, class Output>
     void evaluate_real_space_difference_derivatives_tile(
-        TensorFieldView<const Real, 3>                            displacements,
-        const_field_view_for_tensor_t<typename Base::source_type> sources,
-        Output                                                    output,
-        Real                                                      other_alpha) const
+        TensorFieldView<const Real, 3>                                              displacements,
+        libewald::detail::const_field_view_for_tensor_t<typename Base::source_type> sources,
+        Output                                                                      output,
+        Real other_alpha) const
     {
         assert(other_alpha > Real{});
         evaluate_derivatives_tile<MaxOrder, true>(displacements, sources, output, other_alpha);
@@ -132,10 +134,10 @@ class MultipoleKernel : public Base
    private:
     template <std::size_t MaxOrder, bool Difference, class Output>
     void evaluate_derivatives_tile(
-        TensorFieldView<const Real, 3>                            displacements,
-        const_field_view_for_tensor_t<typename Base::source_type> sources,
-        Output                                                    output,
-        Real                                                      other_alpha) const
+        TensorFieldView<const Real, 3>                                              displacements,
+        libewald::detail::const_field_view_for_tensor_t<typename Base::source_type> sources,
+        Output                                                                      output,
+        Real other_alpha) const
     {
         assert(displacements.size() == sources.size());
         constexpr auto PreparedRank = R + MaxOrder;
@@ -250,11 +252,11 @@ class MultipoleKernel : public Base
                 for (std::size_t f = 0; f < SymmetricCartesianLayout<FieldRank>::component_count;
                      ++f)
                 {
-                    const auto a     = libewald::detail::symmetric_counts<FieldRank>(f);
+                    const auto a     = libewald::kernels::symmetric_counts<FieldRank>(f);
                     auto       value = hn::Zero(d);
                     for (std::size_t s = 0; s < source_count; ++s)
                     {
-                        const auto b     = libewald::detail::symmetric_counts<M>(s);
+                        const auto b     = libewald::kernels::symmetric_counts<M>(s);
                         const auto index = SymmetricCartesianLayout<Rank>::component_for(
                             a[0] + b[0], a[1] + b[1], a[2] + b[2]);
                         value = hn::Add(
@@ -286,11 +288,10 @@ class MultipoleKernel : public Base
             auto prepared = this->template prepare_real_space<MaxOrder>(r);
             if constexpr (Difference)
             {
-                Real radius_squared{};
-                for (std::size_t axis = 0; axis < 3; ++axis) radius_squared += r(axis) * r(axis);
+                const Real radius_squared = tensor_dot(r, r);
                 const auto correction =
-                    libewald::detail::short_range_radial_derivatives<PreparedRank>(other_alpha,
-                                                                                   radius_squared);
+                    libewald::kernels::short_range_radial_derivatives<PreparedRank>(other_alpha,
+                                                                                    radius_squared);
                 for (std::size_t n = 0; n <= PreparedRank; ++n) prepared.radial[n] -= correction[n];
             }
             const auto source   = this->prepare_real_space_source(sources[pair]);
@@ -312,23 +313,30 @@ class MultipoleKernel : public Base
         }
     }
 };
-}  // namespace libewald::detail::simd
+}  // namespace libewald::kernels::simd
 
-namespace libewald
+namespace libewald::kernels
 {
 template <std::size_t M, std::size_t D = 0, std::floating_point Real = double>
 using SimdCartesianMultipoleKernel =
-    detail::simd::MultipoleKernel<CartesianMultipoleKernel<M, D, Real>,
-                                  detail::simd::MultipoleBasis::cartesian>;
+    libewald::kernels::simd::MultipoleKernel<CartesianMultipoleKernel<M, D, Real>,
+                                             libewald::kernels::simd::MultipoleBasis::cartesian>;
 template <std::size_t M, std::size_t D = 0, std::floating_point Real = double>
 using SimdSymmetricMultipoleKernel =
-    detail::simd::MultipoleKernel<SymmetricMultipoleKernel<M, D, Real>,
-                                  detail::simd::MultipoleBasis::symmetric>;
+    libewald::kernels::simd::MultipoleKernel<SymmetricMultipoleKernel<M, D, Real>,
+                                             libewald::kernels::simd::MultipoleBasis::symmetric>;
 template <std::size_t M, std::size_t D = 0, std::floating_point Real = double>
 using SimdTesseralMultipoleKernel =
-    detail::simd::MultipoleKernel<TesseralMultipoleKernel<M, D, Real>,
-                                  detail::simd::MultipoleBasis::tesseral>;
+    libewald::kernels::simd::MultipoleKernel<TesseralMultipoleKernel<M, D, Real>,
+                                             libewald::kernels::simd::MultipoleBasis::tesseral>;
 static_assert(RealSpaceTileKernel<SimdCartesianMultipoleKernel<2>>);
 static_assert(RealSpaceTileKernel<SimdSymmetricMultipoleKernel<2>>);
 static_assert(RealSpaceTileKernel<SimdTesseralMultipoleKernel<2>>);
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::SimdCartesianMultipoleKernel;
+using kernels::SimdSymmetricMultipoleKernel;
+using kernels::SimdTesseralMultipoleKernel;
 }  // namespace libewald

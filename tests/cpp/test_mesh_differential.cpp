@@ -476,3 +476,38 @@ TEMPLATE_TEST_CASE("Spectral maps use the density derivative convention and allo
         REQUIRE(imag[c] == 0);
     }
 }
+
+TEST_CASE("Mesh interpolation retains mixed-precision position support", "[mesh][operations]")
+{
+    const auto                  cell = test_cell<float>();
+    const libewald::GridShape   grid{5, 7, 9};
+    libewald::Tensor<double, 3> wide;
+    wide(0) = 0.125;
+    wide(1) = 0.375;
+    wide(2) = 0.625;
+    libewald::Tensor<float, 3> narrow;
+    for (std::size_t c = 0; c < 3; ++c) narrow(c) = static_cast<float>(wide(c));
+    const libewald::BSplineMeshInterpolation<4, float> spline;
+    const auto actual   = spline.stencil(cell, grid, wide.view());
+    const auto expected = spline.stencil(cell, grid, narrow);
+    REQUIRE(actual.indices == expected.indices);
+    REQUIRE(actual.weights == expected.weights);
+    const auto derivatives = libewald::derivative_stencil<2>(spline, cell, grid, wide.view());
+    const auto expected_derivatives = libewald::derivative_stencil<2>(spline, cell, grid, narrow);
+    REQUIRE(derivatives.indices == expected_derivatives.indices);
+    REQUIRE(derivatives.weights == expected_derivatives.weights);
+
+    const libewald::TrilinearMeshInterpolation<float> linear;
+    std::vector<std::pair<std::size_t, float>>        points, expected_points;
+    linear.for_each_point(cell,
+                          grid,
+                          wide.view(),
+                          [&](std::size_t point, float weight)
+                          { points.emplace_back(point, weight); });
+    linear.for_each_point(cell,
+                          grid,
+                          narrow,
+                          [&](std::size_t point, float weight)
+                          { expected_points.emplace_back(point, weight); });
+    REQUIRE(points == expected_points);
+}

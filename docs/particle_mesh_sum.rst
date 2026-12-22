@@ -1,5 +1,5 @@
 Particle-mesh Ewald
-===================
+=======================
 
 Particle-mesh Ewald uses the same ``PreparedPlan`` and field list as direct
 Ewald. Its constructor additionally receives ``ParticleMeshParameters``, an
@@ -25,7 +25,7 @@ finish outstanding work, rebuild neighbors, and create a fresh workspace. See
 interpolation contract.
 
 Differentiation of mesh weights
-------------------------------
+-----------------------------------
 
 The default ``MeshDifferentiation::spectral`` evaluates derivatives with powers
 of ``i*k``. Select differentiated assignment/interpolation weights explicitly::
@@ -54,7 +54,7 @@ adjoint source and target maps make the gathered force a derivative of the
 discrete mesh energy. Arbitrary unrelated kernel maps do not imply that property.
 
 Custom kernel decomposition
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A kernel explicitly opts in with ``using mesh_decomposition_kernel = MyKernel``
 and a ``mesh_decomposition()`` member returning
@@ -93,7 +93,7 @@ spectra: a consistent strain calculation must also differentiate the
 cell-dependent assignment and result maps.
 
 Native real transforms
-----------------------
+--------------------------
 
 FFTW and cuFFT support native in-place real-to-complex and complex-to-real
 transforms::

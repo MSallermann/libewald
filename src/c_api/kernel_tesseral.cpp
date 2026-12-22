@@ -1,7 +1,7 @@
 #include "kernel_extension.hpp"
 #include "kernel_extensions.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 extern "C" ew_status ew_tesseral_multipole_create(const ew_multipole_kernel_options* options,
                                                   ew_kernel**                        result)

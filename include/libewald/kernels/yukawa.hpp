@@ -13,10 +13,11 @@
 #include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/tensor.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <limits>
 #include <numbers>
 
-namespace libewald
+namespace libewald::kernels
 {
 /**
  * @brief Gaussian Ewald splitting of the Yukawa charge kernel.
@@ -99,7 +100,7 @@ class YukawaChargeKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
-        const Real radius = vector_norm(r);
+        const Real radius = tensor_norm(r);
         assert(radius > Real{0});
 
         const Real  shift = kappa_ / (Real{2} * alpha_);
@@ -114,7 +115,7 @@ class YukawaChargeKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
         const coordinate_type& wavevector) const noexcept
     {
-        const Real wavevector_squared = squared_norm(wavevector);
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > Real{0});
 
         DenseReciprocalOperator<result_type, result_type> result;
@@ -133,7 +134,7 @@ class YukawaChargeKernel
                                std::size_t            column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const Real radius_squared = squared_norm(displacement);
+        const Real radius_squared = tensor_dot(displacement, displacement);
         assert(radius_squared > Real{0});
         const Real radius   = std::sqrt(radius_squared);
         const Real shift    = kappa_ / (Real{2} * alpha_);
@@ -157,7 +158,7 @@ class YukawaChargeKernel
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const Real wavevector_squared = squared_norm(wavevector);
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > Real{0});
         const Real denominator    = wavevector_squared + kappa_ * kappa_;
         const Real operator_value = Real{4} * std::numbers::pi_v<Real> *
@@ -256,7 +257,7 @@ class YukawaChargeKernel
         result_type result;
         if (row == column)
         {
-            zero_mode(context, position, detail::kernel_output(result));
+            zero_mode(context, position, libewald::detail::kernel_output(result));
             result() = -result();
         }
         libewald::detail::write_kernel_output(output, result);
@@ -280,23 +281,6 @@ class YukawaChargeKernel
     }
 
    private:
-    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real squared_norm(
-        const coordinate_type& vector) noexcept
-    {
-        Real result = Real{0};
-        for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)
-        {
-            result += vector(axis) * vector(axis);
-        }
-        return result;
-    }
-
-    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real vector_norm(
-        const coordinate_type& vector) noexcept
-    {
-        return std::sqrt(squared_norm(vector));
-    }
-
     /** Evaluate ``exp(exponent) * erfc(argument)`` without overflow. */
     [[nodiscard]] LIBEWALD_HOST_DEVICE static Real scaled_erfc(Real exponent,
                                                                Real argument) noexcept
@@ -325,4 +309,9 @@ class YukawaChargeKernel
 
 static_assert(EwaldKernel<YukawaChargeKernel<>>);
 
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::YukawaChargeKernel;
 }  // namespace libewald

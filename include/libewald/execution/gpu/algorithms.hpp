@@ -1,22 +1,22 @@
 #pragma once
 
 /**
- * @file detail/gpu/algorithms.hpp
+ * @file execution/gpu/algorithms.hpp
  * @brief GPU implementations of shared execution algorithms.
  */
 
 #include <cstddef>
-#include <libewald/detail/gpu/memory.hpp>
 #include <libewald/execution/algorithms.hpp>
+#include <libewald/execution/gpu/memory.hpp>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 #if defined(__CUDACC__) || defined(__HIPCC__)
 /** @brief GPU implementations of scatter, scans, and movement checks. */
 template <class Runtime>
-struct ExecutionAlgorithms<GpuExecutor<Runtime>>
+struct Algorithms<GpuExecutor<Runtime>>
 {
-    using Memory = ExecutionMemory<GpuExecutor<Runtime>>;
+    using Memory = libewald::execution::Memory<GpuExecutor<Runtime>>;
     template <class T>
     using Buffer = typename Memory::template Buffer<T>;
 
@@ -127,4 +127,4 @@ struct ExecutionAlgorithms<GpuExecutor<Runtime>>
     }
 };
 #endif
-}  // namespace libewald::detail
+}  // namespace libewald::execution

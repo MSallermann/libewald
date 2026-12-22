@@ -7,6 +7,13 @@
  * This header provides tensors, execution policies, periodic geometry, neighbor
  * lists, and the analytical kernel contract. It does not include Ewald plans,
  * mesh algorithms, built-in kernels, or the C ABI.
+ *
+ * Read core/tensor.hpp for a single fixed-shape value, core/tensor_field.hpp
+ * for particle fields and borrowed views, and core/periodic_cell.hpp for the
+ * periodic geometry. core/kernel.hpp defines the analytical interaction contract;
+ * kernels/coulomb_potential.hpp is a concrete implementation to read alongside it.
+ * For an application calculation, start with ewald/evaluation.hpp and the
+ * complete examples/prepared_plan.cpp program. include/README.md maps the source.
  */
 
 #include <libewald/core/cartesian.hpp>

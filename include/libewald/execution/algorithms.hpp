@@ -17,7 +17,7 @@
 #include <span>
 #include <vector>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 struct AddMeshValue
 {
@@ -68,13 +68,13 @@ struct ScatterMesh
 };
 
 template <class Executor>
-struct ExecutionAlgorithms;
+struct Algorithms;
 
 /** @brief Host implementations of scatter, scan, and movement checks. */
 template <HostExecutionPolicy Executor>
-struct ExecutionAlgorithms<Executor>
+struct Algorithms<Executor>
 {
-    using Memory = ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
 
     static void synchronize(const Executor& executor) { executor.synchronize(); }
 
@@ -117,4 +117,4 @@ struct ExecutionAlgorithms<Executor>
             check.flags.begin(), check.flags.end(), [](unsigned flag) { return flag != 0; });
     }
 };
-}  // namespace libewald::detail
+}  // namespace libewald::execution

@@ -1,10 +1,10 @@
 #pragma once
-/** @file detail/evaluation/mesh.hpp
+/** @file ewald/evaluation/mesh.hpp
  * @brief Shared FFT plans and independent mutable FFT storage.
  */
-#include <libewald/detail/evaluation/fft_workspace.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
-namespace libewald::detail::evaluation
+#include <libewald/ewald/evaluation/fft_workspace.hpp>
+namespace libewald::evaluation
 {
 template <class Backend, class Executor>
 struct Mesh
@@ -35,10 +35,10 @@ struct Mesh<NoFft, Executor>
 {
 };
 template <class Backend, class Executor>
-struct MeshWork : libewald::detail::FftWorkspace<Backend, Executor>
+struct MeshWork : libewald::evaluation::FftWorkspace<Backend, Executor>
 {
     MeshWork(const Mesh<Backend, Executor>& m, const Executor& e)
-        : libewald::detail::FftWorkspace<Backend, Executor>(m.backend, m.forward, m.backward, e)
+        : libewald::evaluation::FftWorkspace<Backend, Executor>(m.backend, m.forward, m.backward, e)
     {
     }
 };
@@ -46,4 +46,4 @@ template <class Executor>
 struct MeshWork<NoFft, Executor>
 {
 };
-}  // namespace libewald::detail::evaluation
+}  // namespace libewald::evaluation

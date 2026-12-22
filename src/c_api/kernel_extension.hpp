@@ -8,7 +8,7 @@
 
 #include "kernel_ids.hpp"
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 inline void validate_header(std::uint32_t abi, std::size_t size, std::size_t expected)
 {
@@ -58,4 +58,4 @@ inline void validate_yukawa(const ew_yukawa_kernel_options& options)
     validate_positive(options.alpha, options.scalar_type, "Alpha must be positive");
     validate_positive(options.kappa, options.scalar_type, "Kappa must be positive");
 }
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

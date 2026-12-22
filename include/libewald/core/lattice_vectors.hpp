@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <libewald/core/periodic_cell.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -70,7 +71,7 @@ inline std::int64_t checked_floor(Real value)
 template <std::floating_point Real>
 LIBEWALD_HOST_DEVICE inline Real squared_norm(const Tensor<Real, 3>& vector) noexcept
 {
-    return vector(0) * vector(0) + vector(1) * vector(1) + vector(2) * vector(2);
+    return tensor_dot(vector, vector);
 }
 
 /// @brief Form a Cartesian vector from integer coefficients and matrix columns.
@@ -80,12 +81,15 @@ LIBEWALD_HOST_DEVICE inline Tensor<Real, 3> integer_combination(const Tensor<Rea
                                                                 std::int64_t              index_1,
                                                                 std::int64_t index_2) noexcept
 {
+    Tensor<Real, 3> coefficients;
+    coefficients(0) = static_cast<Real>(index_0);
+    coefficients(1) = static_cast<Real>(index_1);
+    coefficients(2) = static_cast<Real>(index_2);
     Tensor<Real, 3> result;
     for (std::size_t component = 0; component < 3; ++component)
     {
-        result(component) = basis(component, 0) * static_cast<Real>(index_0) +
-                            basis(component, 1) * static_cast<Real>(index_1) +
-                            basis(component, 2) * static_cast<Real>(index_2);
+        const TensorView<const Real, 3> row(basis.data() + 3 * component);
+        result(component) = tensor_dot(row, coefficients);
     }
     return result;
 }
@@ -125,10 +129,10 @@ inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
                                        std::type_identity_t<Real> cutoff,
                                        const Callback&            callback)
 {
-    detail::validate_cutoff(cutoff);
+    libewald::detail::validate_cutoff(cutoff);
     const Real cutoff_squared = cutoff * cutoff;
 
-    const auto centered            = detail::centered_displacement(cell, displacement);
+    const auto centered            = libewald::detail::centered_displacement(cell, displacement);
     const auto fractional_centered = cell.cartesian_to_fractional(centered);
 
     std::array<std::int64_t, 3> lower{};
@@ -138,8 +142,10 @@ inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
         const auto& inverse   = cell.inverse_lattice();
         const Real  dual_norm = std::hypot(inverse(axis, 0), inverse(axis, 1), inverse(axis, 2));
         const Real  coordinate_radius = cutoff * dual_norm;
-        lower[axis] = detail::checked_ceil(-fractional_centered(axis) - coordinate_radius);
-        upper[axis] = detail::checked_floor(-fractional_centered(axis) + coordinate_radius);
+        lower[axis] =
+            libewald::detail::checked_ceil(-fractional_centered(axis) - coordinate_radius);
+        upper[axis] =
+            libewald::detail::checked_floor(-fractional_centered(axis) + coordinate_radius);
     }
 
     for (std::int64_t index_0 = lower[0]; index_0 <= upper[0]; ++index_0)
@@ -148,13 +154,10 @@ inline void for_each_real_space_vector(const PeriodicCell<Real>&  cell,
         {
             for (std::int64_t index_2 = lower[2]; index_2 <= upper[2]; ++index_2)
             {
-                auto vector =
-                    detail::integer_combination(cell.lattice(), index_0, index_1, index_2);
-                for (std::size_t component = 0; component < 3; ++component)
-                {
-                    vector(component) += centered(component);
-                }
-                if (detail::squared_norm(vector) <= cutoff_squared)
+                auto vector = libewald::detail::integer_combination(
+                    cell.lattice(), index_0, index_1, index_2);
+                vector = tensor_add(vector, centered);
+                if (libewald::detail::squared_norm(vector) <= cutoff_squared)
                 {
                     callback(vector);
                 }
@@ -178,7 +181,7 @@ template <std::floating_point Real>
 [[nodiscard]] inline std::vector<Tensor<Real, 3>> real_space_lattice_translations(
     const PeriodicCell<Real>& cell, std::type_identity_t<Real> cutoff)
 {
-    detail::validate_cutoff(cutoff);
+    libewald::detail::validate_cutoff(cutoff);
 
     std::array<std::int64_t, 3> lower{};
     std::array<std::int64_t, 3> upper{};
@@ -189,8 +192,8 @@ template <std::floating_point Real>
         const Real  radius    = cutoff * dual_norm;
         // A centered fractional coordinate is in [-1/2, 1/2), so these are
         // the union of all per-displacement bounds used by the direct path.
-        lower[axis] = detail::checked_ceil(-Real{0.5} - radius);
-        upper[axis] = detail::checked_floor(Real{0.5} + radius);
+        lower[axis] = libewald::detail::checked_ceil(-Real{0.5} - radius);
+        upper[axis] = libewald::detail::checked_floor(Real{0.5} + radius);
     }
 
     std::vector<Tensor<Real, 3>> result;
@@ -200,8 +203,8 @@ template <std::floating_point Real>
         {
             for (std::int64_t index_2 = lower[2]; index_2 <= upper[2]; ++index_2)
             {
-                result.push_back(
-                    detail::integer_combination(cell.lattice(), index_0, index_1, index_2));
+                result.push_back(libewald::detail::integer_combination(
+                    cell.lattice(), index_0, index_1, index_2));
             }
         }
     }
@@ -242,7 +245,7 @@ template <std::floating_point Real>
 [[nodiscard]] inline std::vector<Tensor<Real, 3>> reciprocal_space_vectors(
     const PeriodicCell<Real>& cell, std::type_identity_t<Real> cutoff)
 {
-    detail::validate_cutoff(cutoff);
+    libewald::detail::validate_cutoff(cutoff);
     const Real cutoff_squared = cutoff * cutoff;
 
     std::array<std::int64_t, 3> bounds{};
@@ -251,8 +254,8 @@ template <std::floating_point Real>
         const auto& lattice = cell.lattice();
         const Real  lattice_vector_norm =
             std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
-        bounds[axis] = detail::checked_ceil(lattice_vector_norm * cutoff /
-                                            (Real{2} * std::numbers::pi_v<Real>));
+        bounds[axis] = libewald::detail::checked_ceil(lattice_vector_norm * cutoff /
+                                                      (Real{2} * std::numbers::pi_v<Real>));
     }
 
     std::vector<Tensor<Real, 3>> result;
@@ -266,9 +269,9 @@ template <std::floating_point Real>
                 {
                     continue;
                 }
-                auto vector = detail::integer_combination(
+                auto vector = libewald::detail::integer_combination(
                     cell.reciprocal_lattice(), index_0, index_1, index_2);
-                if (detail::squared_norm(vector) <= cutoff_squared)
+                if (libewald::detail::squared_norm(vector) <= cutoff_squared)
                 {
                     result.push_back(vector);
                 }

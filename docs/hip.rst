@@ -1,12 +1,12 @@
 HIP backend
-===========
+===============
 
 HIP uses the same prepared C++ evaluator and numerical kernels as CUDA and the
 CPU. Select ``HipExecutor``, ``HipBuffer<T>`` / ``HipHostBuffer<T>``, and
 ``HipfftBackend<Real>``. The CUDA public API remains unchanged.
 
 Build on AMD/ROCm
-----------------
+---------------------
 
 Use a C++20-capable ROCm toolchain with HIP, hipFFT and hipCUB installed, and
 CMake 3.21 or newer. Point CMake at the ROCm prefix supplied by your cluster's
@@ -39,7 +39,7 @@ translation units as CMake's ``HIP`` language, including after installation:
    target_link_libraries(application PRIVATE libewald::hip)
 
 Execution and FFTs
-------------------
+----------------------
 
 .. code-block:: cpp
 
@@ -68,7 +68,7 @@ separate workspace/output storage. FFT execution uses workspace-owned scratch
 and does not allocate a new work area per transform.
 
 Shared implementation and lane widths
--------------------------------------
+-----------------------------------------
 
 CUDA and HIP share executor kernels, buffer ownership, collective orchestration,
 and FFT layout/plan management. Only runtime calls, CUB/hipCUB entry points and
@@ -82,7 +82,7 @@ path. Oversized callback captures use stream-ordered indirect storage instead
 of exceeding the backend's kernel-argument budget.
 
 Performance validation
-----------------------
+--------------------------
 
 Sharing algorithms avoids an intentionally slower HIP fallback, but does not
 guarantee equal timings across different GPUs or FFT libraries. HIP-on-NVIDIA

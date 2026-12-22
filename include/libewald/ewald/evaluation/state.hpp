@@ -1,9 +1,9 @@
 #pragma once
-/** @file detail/evaluation/state.hpp
+/** @file ewald/evaluation/state.hpp
  * @brief Cell-dependent preparation shared by plans and reciprocal accumulators.
  */
-#include <libewald/detail/evaluation/dispatch.hpp>
-namespace libewald::detail::evaluation
+#include <libewald/ewald/evaluation/dispatch.hpp>
+namespace libewald::evaluation
 {
 enum class PreparationMode
 {
@@ -27,14 +27,14 @@ struct PreparedState
     std::vector<std::unique_ptr<Interface>> kernels;
     std::vector<Real>                       source_map_signature;
 
-    PreparedState(PeriodicCell<Real>                                        cell,
-                  EwaldCutoffs<Real>                                        cutoffs,
-                  GridShape                                                 grid,
-                  Interpolation                                             interpolation,
-                  const auto&                                               prototypes,
-                  const Executor&                                           e,
-                  PreparationOptions                                        options = {},
-                  std::shared_ptr<const detail::MeshWindow<Real, Executor>> window  = {})
+    PreparedState(PeriodicCell<Real>                                                cell,
+                  EwaldCutoffs<Real>                                                cutoffs,
+                  GridShape                                                         grid,
+                  Interpolation                                                     interpolation,
+                  const auto&                                                       prototypes,
+                  const Executor&                                                   e,
+                  PreparationOptions                                                options = {},
+                  std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window  = {})
         : geometry(cell,
                    cutoffs,
                    grid,
@@ -71,4 +71,4 @@ struct PreparedState
         for (const auto& kernel : kernels) kernel->validate(e);
     }
 };
-}  // namespace libewald::detail::evaluation
+}  // namespace libewald::evaluation

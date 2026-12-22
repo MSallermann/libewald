@@ -14,6 +14,7 @@
 #include <libewald/core/reciprocal_batch.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/execution/concepts.hpp>
 #include <libewald/execution/memory.hpp>
 #include <limits>
@@ -25,31 +26,37 @@
 
 namespace libewald
 {
-namespace detail
+namespace summation
 {
 /// @brief Kernel supplying a prepared Fourier map.
 template <class Kernel>
 concept ReciprocalSpaceSummationKernel =
-    EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
-    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::source_type::value_type> &&
-    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
-    std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
-    TensorArgument<typename Kernel::source_type> && TensorArgument<typename Kernel::result_type> &&
+    EwaldKernel<Kernel> && std::floating_point<libewald::detail::kernel_scalar_t<Kernel>> &&
+    std::same_as<libewald::detail::kernel_scalar_t<Kernel>,
+                 typename Kernel::source_type::value_type> &&
+    std::same_as<libewald::detail::kernel_scalar_t<Kernel>,
+                 typename Kernel::result_type::value_type> &&
+    std::same_as<typename Kernel::coordinate_type,
+                 Tensor<libewald::detail::kernel_scalar_t<Kernel>, 3>> &&
+    libewald::detail::TensorArgument<typename Kernel::source_type> &&
+    libewald::detail::TensorArgument<typename Kernel::result_type> &&
     std::floating_point<typename Kernel::source_type::value_type> &&
     std::floating_point<typename Kernel::result_type::value_type> &&
     std::default_initializable<typename Kernel::source_type>;
 
 /// @brief Cartesian dot product used to form reciprocal-space phases.
-template <std::floating_point Real, TensorArgument Position>
+template <std::floating_point Real, libewald::detail::TensorArgument Position>
 LIBEWALD_HOST_DEVICE Real reciprocal_phase(const Tensor<Real, 3>& wavevector,
                                            const Position&        position) noexcept
 {
-    Real phase = 0;
-    for (std::size_t axis = 0; axis < 3; ++axis)
+    if constexpr (std::same_as<typename Position::value_type, Real>)
+        return tensor_dot(wavevector, position);
+    else
     {
-        phase += wavevector(axis) * position(axis);
+        Real phase{};
+        for (std::size_t axis = 0; axis < 3; ++axis) phase += wavevector(axis) * position(axis);
+        return phase;
     }
-    return phase;
 }
 
 // A source reduction produces one complex structure factor per wavevector.
@@ -72,7 +79,7 @@ struct StructureFactorReduction
         const Real phase  = reciprocal_phase(wavevectors[mode], positions[particle]);
         const Real cosine = std::cos(phase), sine = std::sin(phase);
         const auto source  = sources[particle];
-        const auto offsets = logical_offsets<0, Source::rank>(source);
+        const auto offsets = libewald::detail::logical_offsets<0, Source::rank>(source);
         for (std::size_t c = 0; c < Source::size; ++c)
         {
             value(0, c) += source.data()[offsets[c]] * cosine;
@@ -94,9 +101,9 @@ struct StructureFactorReduction
 template <class Kernel, class Executor>
 struct StoreReciprocalMode
 {
-    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
-    const typename Kernel::coordinate_type*                      wavevectors;
-    SplitComplexOperator<typename Kernel::result_type>*          modes;
+    typename libewald::execution::Memory<Executor>::template Capture<Kernel> kernel;
+    const typename Kernel::coordinate_type*                                  wavevectors;
+    SplitComplexOperator<typename Kernel::result_type>*                      modes;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t                         mode,
                                          const typename Kernel::source_type& real,
                                          const typename Kernel::source_type& imaginary) const
@@ -196,7 +203,7 @@ LIBEWALD_HOST_DEVICE void store_reciprocal_projection(View                      
                                                       const typename Result::value_type* value,
                                                       typename Result::value_type inverse_volume)
 {
-    const auto offsets = logical_offsets<0, Result::rank>(result);
+    const auto offsets = libewald::detail::logical_offsets<0, Result::rank>(result);
     for (std::size_t c = 0; c < Result::size; ++c)
     {
         if constexpr (Add)
@@ -246,7 +253,7 @@ void evaluate_reciprocal(const Kernel&                                       ker
                          Sources                                             sources,
                          Results                                             results,
                          SplitComplexOperator<typename Kernel::result_type>* modes,
-                         kernel_scalar_t<Kernel>                             inverse_volume,
+                         libewald::detail::kernel_scalar_t<Kernel>           inverse_volume,
                          const Executor&                                     executor)
 {
     if (positions.empty()) return;
@@ -262,6 +269,6 @@ void evaluate_reciprocal(const Kernel&                                       ker
                             wavevectors, modes, positions, results, inverse_volume});
 }
 
-}  // namespace detail
+}  // namespace summation
 
 }  // namespace libewald

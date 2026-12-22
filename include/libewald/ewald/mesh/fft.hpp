@@ -12,7 +12,7 @@
 #include <span>
 #include <type_traits>
 
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Direction of an unnormalized FFT. */
 enum class FftDirection : std::uint8_t
@@ -160,4 +160,16 @@ concept FftBackendFor = FftBackend<Backend> && ExecutionPolicy<Executor> &&
         { plan.execute(buffer, scratch, executor) } -> std::same_as<void>;
     };
 // clang-format on
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::ComplexBuffer;
+using mesh::ComplexView;
+using mesh::FftBackend;
+using mesh::FftBackendFor;
+using mesh::FftDirection;
+using mesh::FftTransform;
+using mesh::SpatialView;
+using mesh::spectral_grid;
 }  // namespace libewald

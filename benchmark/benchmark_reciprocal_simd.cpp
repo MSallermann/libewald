@@ -30,8 +30,8 @@ void measure(const char*   representation,
     using Real      = typename Scalar::source_type::value_type;
     using Source    = typename Scalar::source_type;
     using Result    = typename Scalar::result_type;
-    using ScalarMap = detail::prepared_reciprocal_operator_t<Scalar>;
-    using SimdMap   = detail::prepared_reciprocal_operator_t<Simd>;
+    using ScalarMap = libewald::detail::prepared_reciprocal_operator_t<Scalar>;
+    using SimdMap   = libewald::detail::prepared_reciprocal_operator_t<Simd>;
     std::vector<ScalarMap>           scalar_maps;
     std::vector<SimdMap>             simd_maps;
     std::vector<Real>                scales(count), input(2 * Source::size * count);

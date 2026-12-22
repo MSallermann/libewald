@@ -30,19 +30,19 @@ Prepared evaluation
 .. doxygenclass:: libewald::ContextView
    :members:
 
-.. doxygenclass:: libewald::SerialExecutor
+.. doxygenclass:: libewald::execution::SerialExecutor
    :members:
 
-.. doxygenclass:: libewald::OpenMPExecutor
+.. doxygenclass:: libewald::execution::OpenMPExecutor
    :members:
 
-.. doxygenconcept:: libewald::ExecutionPolicy
+.. doxygenconcept:: libewald::execution::ExecutionPolicy
 
-.. doxygenconcept:: libewald::SumReductionTask
+.. doxygenconcept:: libewald::execution::SumReductionTask
 
-.. doxygenconcept:: libewald::SumExecutionPolicy
+.. doxygenconcept:: libewald::execution::SumExecutionPolicy
 
-.. doxygenconcept:: libewald::HostExecutionPolicy
+.. doxygenconcept:: libewald::execution::HostExecutionPolicy
 
 PeriodicCell
 ------------
@@ -51,14 +51,6 @@ PeriodicCell
    :members:
 
 .. doxygenfile:: core/tensor_operations.hpp
-
-Slab geometry helpers
----------------------
-
-.. doxygenstruct:: libewald::SlabPaddingResult
-   :members:
-
-.. doxygenfunction:: libewald::pad_slab
 
 Lattice-vector generation
 -------------------------
@@ -86,40 +78,40 @@ Reciprocal-space summation
 FFT particle-mesh summation
 ----------------------------
 
-.. doxygenstruct:: libewald::GridShape
+.. doxygenstruct:: libewald::mesh::GridShape
    :members:
 
-.. doxygenenum:: libewald::FftDirection
+.. doxygenenum:: libewald::mesh::FftDirection
 
-.. doxygenclass:: libewald::ComplexView
+.. doxygenclass:: libewald::mesh::ComplexView
    :members:
 
-.. doxygenconcept:: libewald::ComplexBuffer
+.. doxygenconcept:: libewald::mesh::ComplexBuffer
 
-.. doxygenconcept:: libewald::FftBackendFor
+.. doxygenconcept:: libewald::mesh::FftBackendFor
 
-.. doxygenconcept:: libewald::FftBackend
+.. doxygenconcept:: libewald::mesh::FftBackend
 
-.. doxygenstruct:: libewald::GridFrequency
+.. doxygenstruct:: libewald::mesh::GridFrequency
    :members:
 
-.. doxygenconcept:: libewald::MeshBuffer
+.. doxygenconcept:: libewald::mesh::MeshBuffer
 
-.. doxygenconcept:: libewald::MeshInterpolation
+.. doxygenconcept:: libewald::mesh::MeshInterpolation
 
-.. doxygenclass:: libewald::TrilinearMeshInterpolation
+.. doxygenclass:: libewald::mesh::TrilinearMeshInterpolation
    :members:
 
-.. doxygenclass:: libewald::BSplineMeshInterpolation
+.. doxygenclass:: libewald::mesh::BSplineMeshInterpolation
    :members:
 
-.. doxygentypedef:: libewald::CubicBSplineMeshInterpolation
+.. doxygentypedef:: libewald::mesh::CubicBSplineMeshInterpolation
 
-.. doxygenfunction:: libewald::scatter_to_mesh
+.. doxygenfunction:: libewald::mesh::scatter_to_mesh
 
-.. doxygenfunction:: libewald::gather_from_mesh
+.. doxygenfunction:: libewald::mesh::gather_from_mesh
 
-.. doxygenclass:: libewald::FftwBackend
+.. doxygenclass:: libewald::backends::FftwBackend
    :members:
 
 .. doxygenstruct:: libewald::ParticleMeshParameters
@@ -137,7 +129,7 @@ Self correction
 Zero mode
 ---------
 
-.. doxygenfunction:: libewald::zero_mode_into(const Kernel&, const typename Kernel::zero_mode_context_type&, Positions, detail::field_view_for_tensor_t<typename Kernel::result_type>, const Executor&)
+.. doxygenfunction:: libewald::zero_mode_into(const Kernel&, const typename Kernel::zero_mode_context_type&, Positions, libewald::detail::field_view_for_tensor_t<typename Kernel::result_type>, const Executor&)
 
 Cell-deformation derivatives
 ----------------------------
@@ -174,7 +166,7 @@ Kernel concept
 Coulomb potential kernel
 ------------------------
 
-.. doxygenclass:: libewald::CoulombPotentialKernel
+.. doxygenclass:: libewald::kernels::CoulombPotentialKernel
    :members:
 
 Multipole kernel
@@ -184,29 +176,29 @@ Charge, dipole, and quadrupole fields use the same template, with source rank
 and field derivative order specified explicitly. See :doc:`kernels` for the
 specializations and sign conventions.
 
-.. doxygenclass:: libewald::CartesianMultipoleKernel
+.. doxygenclass:: libewald::kernels::CartesianMultipoleKernel
    :members:
 
-.. doxygenclass:: libewald::SymmetricMultipoleKernel
+.. doxygenclass:: libewald::kernels::SymmetricMultipoleKernel
    :members:
 
-.. doxygenclass:: libewald::TesseralMultipoleKernel
+.. doxygenclass:: libewald::kernels::TesseralMultipoleKernel
    :members:
 
-.. doxygenenum:: libewald::MultipoleKernelConvention
+.. doxygenenum:: libewald::kernels::MultipoleKernelConvention
 
-.. doxygenenum:: libewald::MultipoleResultConvention
+.. doxygenenum:: libewald::kernels::MultipoleResultConvention
 
-.. doxygenstruct:: libewald::MultipoleOptions
+.. doxygenstruct:: libewald::kernels::MultipoleOptions
    :members:
 
-.. doxygenstruct:: libewald::MultipoleZeroModeContext
+.. doxygenstruct:: libewald::kernels::MultipoleZeroModeContext
    :members:
 
 Yukawa charge kernel
 ---------------------
 
-.. doxygenclass:: libewald::YukawaChargeKernel
+.. doxygenclass:: libewald::kernels::YukawaChargeKernel
    :members:
 
 TensorView
@@ -264,8 +256,7 @@ Tensor contraction
 Symmetric Cartesian layouts
 ---------------------------
 
-.. doxygenstruct:: libewald::SymmetricCartesianLayout
-   :members:
+.. doxygentypedef:: libewald::SymmetricCartesianLayout
 
 .. doxygenstruct:: libewald::SymmetricDerivativeLayout
    :members:
@@ -277,4 +268,6 @@ See :doc:`c_api` for the workflow and extension ABI.
 
 .. doxygenfile:: api.h
 
-.. doxygenfile:: export.hpp
+.. doxygenfunction:: libewald::c_api::export_kernel
+
+.. doxygenfunction:: libewald::c_api::export_context

@@ -136,8 +136,9 @@ bool check_prepared_zero_mode()
     GpuBuffer<double>  positions(3, executor), sources(3, executor),
         values(Kernel::result_type::size, executor);
     TensorFieldView<const double, 3> p(positions.data(), 1), source(sources.data(), 1);
-    detail::field_view_for_tensor_t<typename Kernel::result_type> result(values.data(), 1);
-    typename Kernel::zero_mode_context_type                       context;
+    libewald::detail::field_view_for_tensor_t<typename Kernel::result_type> result(values.data(),
+                                                                                   1);
+    typename Kernel::zero_mode_context_type                                 context;
     context.volume                = cell.volume();
     context.external_permittivity = 1;
     context.total_dipole(0)       = 1;

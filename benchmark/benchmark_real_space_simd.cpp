@@ -41,7 +41,7 @@ struct ScalarTile : CoulombPotentialKernel<Real>
             for (std::size_t axis = 0; axis < 3; ++axis)
                 displacement(axis) = tile.displacements(i, axis);
             const auto value = this->evaluate_real_space(displacement, tile.sources[i]);
-            detail::write_kernel_output(tile.results[i], value);
+            libewald::detail::write_kernel_output(tile.results[i], value);
         }
     }
 };
@@ -157,7 +157,7 @@ void run(std::size_t count, std::size_t tile_size, std::size_t threads)
         for (std::size_t first = 0; first < count; first += tile_size)
         {
             const auto active = std::min(tile_size, count - first);
-            detail::evaluate_real_space_tile(
+            libewald::detail::evaluate_real_space_tile(
                 kernel,
                 TensorFieldView<const Real, 3>(packed.data() + first, active, r.strides()),
                 TensorFieldView<const Real>(sources.data() + first, active),

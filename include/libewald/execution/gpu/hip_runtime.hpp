@@ -1,6 +1,6 @@
 #pragma once
 
-/** @file detail/gpu/hip_runtime.hpp
+/** @file execution/gpu/hip_runtime.hpp
  * @brief Thin HIP runtime bindings for the shared GPU implementation.
  */
 #include <hip/hip_runtime.h>
@@ -12,9 +12,9 @@
 #include <hipcub/device/device_reduce.hpp>
 #include <hipcub/device/device_scan.hpp>
 #endif
-#include <libewald/detail/gpu/runtime.hpp>
+#include <libewald/execution/gpu/runtime.hpp>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 /// @brief Compile-time API bindings; no state or dispatch is added to launches.
 struct HipRuntime
@@ -101,4 +101,4 @@ struct HipRuntime
         4032;
 #endif
 };
-}  // namespace libewald::detail
+}  // namespace libewald::execution

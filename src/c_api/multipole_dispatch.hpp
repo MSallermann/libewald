@@ -4,7 +4,7 @@
 
 #include "kernel_dispatch.hpp"
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 template <template <std::size_t, std::size_t, class> class Kernel,
           class R,
@@ -84,4 +84,4 @@ ew_status multipole_builtin(
         alpha, order, derivative, flags, out);
 }
 
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

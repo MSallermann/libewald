@@ -57,15 +57,15 @@ void benchmark(std::size_t         count,
     const double         side = std::cbrt(count / .5);
     Tensor<double, 3, 3> lattice;
     lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = side;
-    const PeriodicCell                                             cell(lattice);
-    const OpenMPExecutor                                           executor(threads);
-    TensorField<double, 3>                                         positions(count);
-    detail::field_for_tensor_t<Kernel::source_type>                sources(count);
-    std::array<detail::field_for_tensor_t<Kernel::result_type>, 4> results{
-        detail::field_for_tensor_t<Kernel::result_type>(count),
-        detail::field_for_tensor_t<Kernel::result_type>(count),
-        detail::field_for_tensor_t<Kernel::result_type>(count),
-        detail::field_for_tensor_t<Kernel::result_type>(count)};
+    const PeriodicCell                                                       cell(lattice);
+    const OpenMPExecutor                                                     executor(threads);
+    TensorField<double, 3>                                                   positions(count);
+    libewald::detail::field_for_tensor_t<Kernel::source_type>                sources(count);
+    std::array<libewald::detail::field_for_tensor_t<Kernel::result_type>, 4> results{
+        libewald::detail::field_for_tensor_t<Kernel::result_type>(count),
+        libewald::detail::field_for_tensor_t<Kernel::result_type>(count),
+        libewald::detail::field_for_tensor_t<Kernel::result_type>(count),
+        libewald::detail::field_for_tensor_t<Kernel::result_type>(count)};
     std::mt19937                           generator(2026);
     std::uniform_real_distribution<double> uniform(0, 1);
     for (std::size_t i = 0; i < count; ++i)

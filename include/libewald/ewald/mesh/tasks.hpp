@@ -1,6 +1,6 @@
 #pragma once
 
-/** @file detail/mesh/tasks.hpp
+/** @file ewald/mesh/tasks.hpp
  * @brief Internal mesh tasks used by the prepared evaluator.
  *
  * Memory placement and scatter races are handled by the selected executor.
@@ -16,13 +16,13 @@
  * validate sizes/layouts and retain buffers and prepared operators until queued
  * work completes; these tasks neither validate ownership nor synchronize.
  */
-#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
 #include <libewald/ewald/summation/reciprocal_space.hpp>
 #include <libewald/execution/memory.hpp>
 
-namespace libewald::detail
+namespace libewald::mesh
 {
 /** @brief Clear a reciprocal accumulator or add a scaled spectrum to it.
  * Clear selects the operation at compile time so one callable serves both
@@ -91,12 +91,12 @@ template <class Interpolation, class Positions, class Sources, class Executor>
 struct ScatterParticles
 {
     using Real = typename Interpolation::scalar_type;
-    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
-    PeriodicCell<Real>                                                  cell;
-    GridShape                                                           shape;
-    std::size_t                                                         points;
-    Positions                                                           positions;
-    Sources                                                             sources;
+    typename libewald::execution::Memory<Executor>::template Capture<Interpolation> interpolation;
+    PeriodicCell<Real>                                                              cell;
+    GridShape                                                                       shape;
+    std::size_t                                                                     points;
+    Positions                                                                       positions;
+    Sources                                                                         sources;
 
     /** @brief Scatter one particle's source components through their common stencil.
      * Multiple particles may hit the same mesh element, including repeated
@@ -136,7 +136,7 @@ void submit_mesh_scatter(const Interpolation&                                   
             // groups to reuse stencils without streaming across the whole mesh.
             const auto block = std::min<std::size_t>(
                 8, std::max<std::size_t>(1, Sources::tensor_size / workers / 2));
-            executor.for_each(mesh.size(), ClearMesh<Mesh>{mesh});
+            executor.for_each(mesh.size(), libewald::execution::ClearMesh<Mesh>{mesh});
             executor.for_each((Sources::tensor_size + block - 1) / block,
                               [&](std::size_t range)
                               {
@@ -151,14 +151,14 @@ void submit_mesh_scatter(const Interpolation&                                   
                                                        positions[particle],
                                                        sources[particle],
                                                        mesh,
-                                                       AddMeshValue{},
+                                                       libewald::execution::AddMeshValue{},
                                                        first,
                                                        count);
                               });
             return;
         }
     }
-    ExecutionAlgorithms<Executor>::scatter(
+    libewald::execution::Algorithms<Executor>::scatter(
         positions.size(),
         ScatterParticles<Interpolation, Positions, Sources, Executor>{
             interpolation, cell, shape, points, positions, sources},
@@ -184,13 +184,13 @@ template <class Interpolation,
 struct GatherParticles
 {
     using Real = typename Interpolation::scalar_type;
-    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
-    PeriodicCell<Real>                                                  cell;
-    GridShape                                                           shape;
-    std::size_t                                                         points;
-    Positions                                                           positions;
-    Results                                                             results;
-    Mesh                                                                mesh;
+    typename libewald::execution::Memory<Executor>::template Capture<Interpolation> interpolation;
+    PeriodicCell<Real>                                                              cell;
+    GridShape                                                                       shape;
+    std::size_t                                                                     points;
+    Positions                                                                       positions;
+    Results                                                                         results;
+    Mesh                                                                            mesh;
     /** @brief Interpolate one particle and store it using the field view's strides.
      * Delegation keeps write-mode and custom-policy behavior identical to the
      * ordinary gather entry point instead of reimplementing either here.
@@ -282,14 +282,14 @@ struct GatherStencilSum
         }
     }
     /** @brief Write the reduced vector once, respecting output strides and Add.
-     * Reduction uses a contiguous temporary Result; logical_offsets maps that
+     * Reduction uses a contiguous temporary Result; libewald::detail::logical_offsets maps that
      * vector back into the caller's possibly strided tensor view. Deferring
      * this write until reduction completes avoids inter-partition output races.
      */
     LIBEWALD_HOST_DEVICE void store(std::size_t particle, const Result& value) const
     {
         auto       output  = results[particle];
-        const auto offsets = logical_offsets<0, Result::rank>(output);
+        const auto offsets = libewald::detail::logical_offsets<0, Result::rank>(output);
         for (std::size_t c = 0; c < Result::size; ++c)
             if constexpr (Add)
                 output.data()[offsets[c]] += value.data()[c];
@@ -339,21 +339,21 @@ void submit_device_gather(const Interpolation&                                  
                                                 typename Interpolation::dispatched_interpolation>;
                       }))
     {
-        dispatch_sum_partitions(executor,
-                                [&](auto width)
-                                {
-                                    using Task = GatherStencilSum<Interpolation,
-                                                                  Positions,
-                                                                  Results,
-                                                                  Mesh,
-                                                                  Result,
-                                                                  Add,
-                                                                  decltype(width)::value>;
-                                    executor.reduce_sum(
-                                        positions.size(),
-                                        Task::partitions,
-                                        Task{interpolation, cell, shape, positions, results, mesh});
-                                });
+        libewald::execution::dispatch_sum_partitions(
+            executor,
+            [&](auto width)
+            {
+                using Task = GatherStencilSum<Interpolation,
+                                              Positions,
+                                              Results,
+                                              Mesh,
+                                              Result,
+                                              Add,
+                                              decltype(width)::value>;
+                executor.reduce_sum(positions.size(),
+                                    Task::partitions,
+                                    Task{interpolation, cell, shape, positions, results, mesh});
+            });
     }
     else
         executor.for_each(
@@ -389,11 +389,11 @@ struct EndModeChannels
 template <class Kernel, class Executor, class Tail>
 struct ModeChannels
 {
-    using Real = kernel_scalar_t<Kernel>;
-    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
-    const prepared_reciprocal_operator_t<Kernel>*                operators;
-    std::size_t                                                  offset;
-    Tail                                                         tail;
+    using Real = libewald::detail::kernel_scalar_t<Kernel>;
+    typename libewald::execution::Memory<Executor>::template Capture<Kernel> kernel;
+    const libewald::detail::prepared_reciprocal_operator_t<Kernel>*          operators;
+    std::size_t                                                              offset;
+    Tail                                                                     tail;
     /** @brief Apply this channel at one Fourier mode, overwrite its slice, then visit the tail.
      * points is the stored spectral point count per component, which may be a
      * half-spectrum. scale contains the common mesh correction and inverse cell
@@ -460,4 +460,4 @@ struct ApplyMeshModes
     }
 };
 
-}  // namespace libewald::detail
+}  // namespace libewald::mesh

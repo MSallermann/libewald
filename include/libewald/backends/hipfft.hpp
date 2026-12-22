@@ -8,14 +8,14 @@
 #include <libewald/execution/hip.hpp>
 
 // Load the vendor runtime before parsing shared device kernels.
-#include <libewald/detail/gpu/fft.hpp>
+#include <libewald/backends/gpu_fft.hpp>
 
-namespace libewald::detail
+namespace libewald::backends
 {
 /// @brief Statically bound FFT entry points; execution introduces no allocations.
 struct HipfftApi
 {
-    using runtime_type                        = HipRuntime;
+    using runtime_type                        = libewald::execution::HipRuntime;
     using handle_type                         = hipfftHandle;
     using complex_type                        = hipfftComplex;
     using double_complex_type                 = hipfftDoubleComplex;
@@ -48,9 +48,9 @@ struct HipfftApi
                                      std::to_string(static_cast<int>(result)));
     }
 };
-}  // namespace libewald::detail
+}  // namespace libewald::backends
 
-namespace libewald
+namespace libewald::backends
 {
 /** @brief Batched complex and native in-place real FFTs on HipExecutor.
  * Plans reuse caller-owned scratch and bind the supplied stream at submission.
@@ -58,9 +58,14 @@ namespace libewald
  * as the other GPU backend. Finish queued work before releasing buffers/plans.
  */
 template <std::floating_point Real = double>
-using HipfftBackend = detail::GpuFftBackend<Real, detail::HipfftApi>;
+using HipfftBackend = libewald::backends::GpuFftBackend<Real, libewald::backends::HipfftApi>;
 #if defined(__CUDACC__) || defined(__HIPCC__)
 static_assert(FftBackendFor<HipfftBackend<>, HipExecutor>);
 static_assert(FftBackendFor<HipfftBackend<float>, HipExecutor>);
 #endif
+}  // namespace libewald::backends
+// Preserve the established application-facing names.
+namespace libewald
+{
+using backends::HipfftBackend;
 }  // namespace libewald

@@ -116,7 +116,7 @@ struct TensorIndexing
 template <class T, std::size_t... Extents>
 class TensorView
 {
-    using Indexing = detail::TensorIndexing<Extents...>;
+    using Indexing = libewald::detail::TensorIndexing<Extents...>;
 
    public:
     /// Element type with any const qualifier removed.
@@ -200,7 +200,7 @@ class TensorView
 template <class T, std::size_t Alignment, std::size_t... Extents>
 class alignas(Alignment) AlignedTensor
 {
-    using Indexing = detail::TensorIndexing<Extents...>;
+    using Indexing = libewald::detail::TensorIndexing<Extents...>;
     static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>);
     static_assert(Alignment >= alignof(T) && (Alignment & (Alignment - 1)) == 0,
                   "Alignment must be a power of two and at least alignof(T)");

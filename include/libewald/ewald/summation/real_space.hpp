@@ -14,6 +14,7 @@
 #include <libewald/core/real_space_tile.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
 #include <stdexcept>
 #include <type_traits>
@@ -21,16 +22,19 @@
 
 namespace libewald
 {
-namespace detail
+namespace summation
 {
 /// @brief Kernel supplying direct pair evaluation.
 template <class Kernel>
 concept RealSpaceSummationKernel =
-    EwaldKernel<Kernel> && std::floating_point<detail::kernel_scalar_t<Kernel>> &&
-    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::source_type::value_type> &&
-    std::same_as<detail::kernel_scalar_t<Kernel>, typename Kernel::result_type::value_type> &&
-    std::same_as<typename Kernel::coordinate_type, Tensor<detail::kernel_scalar_t<Kernel>, 3>> &&
-    TensorArgument<typename Kernel::result_type>;
+    EwaldKernel<Kernel> && std::floating_point<libewald::detail::kernel_scalar_t<Kernel>> &&
+    std::same_as<libewald::detail::kernel_scalar_t<Kernel>,
+                 typename Kernel::source_type::value_type> &&
+    std::same_as<libewald::detail::kernel_scalar_t<Kernel>,
+                 typename Kernel::result_type::value_type> &&
+    std::same_as<typename Kernel::coordinate_type,
+                 Tensor<libewald::detail::kernel_scalar_t<Kernel>, 3>> &&
+    libewald::detail::TensorArgument<typename Kernel::result_type>;
 
 /// @brief Return whether a Cartesian vector is exactly the origin.
 template <std::floating_point Real>
@@ -71,10 +75,8 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
     const Real  cutoff_squared     = cutoff * cutoff;
     const auto  visit_image        = [&](std::size_t source, auto image, std::size_t translation)
     {
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            image(axis) += image_translations[translation](axis);
-        const Real distance_squared =
-            image(0) * image(0) + image(1) * image(1) + image(2) * image(2);
+        image                       = tensor_add(image, image_translations[translation]);
+        const Real distance_squared = tensor_dot(image, image);
         if (distance_squared <= cutoff_squared && (target != source || !is_zero_vector(image)))
         {
             visit(source, image);
@@ -89,8 +91,8 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
         {
             for (std::size_t source = 0; source < positions.size(); ++source)
             {
-                const auto image =
-                    neighbor_displacement(cell, positions, neighbors, target, source);
+                const auto image = libewald::detail::neighbor_displacement(
+                    cell, positions, neighbors, target, source);
                 for (std::size_t translation = 0; translation < neighbors.translation_count();
                      ++translation)
                     visit_image(source, image, translation);
@@ -102,7 +104,8 @@ LIBEWALD_HOST_DEVICE void visit_real_space_pairs(const PeriodicCell<Real>& cell,
         assert(entry.source < positions.size());
         assert(entry.translation < neighbors.translation_count());
         visit_image(entry.source,
-                    neighbor_displacement(cell, positions, neighbors, target, entry.source),
+                    libewald::detail::neighbor_displacement(
+                        cell, positions, neighbors, target, entry.source),
                     entry.translation);
     };
     // Indexed providers can be partitioned without walking skipped entries.
@@ -127,20 +130,20 @@ template <class Kernel,
           class Result,
           class ObservePair>
 LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
-    const PeriodicCell<kernel_scalar_t<Kernel>>& cell,
-    const Kernel&                                kernel,
-    kernel_scalar_t<Kernel>                      cutoff,
-    const Positions&                             positions,
-    const Sources&                               sources,
-    const Neighbors&                             neighbors,
-    std::size_t                                  target,
-    Result                                       result,
-    const ObservePair&                           observe_pair,
-    std::size_t                                  first  = 0,
-    std::size_t                                  stride = 1)
+    const PeriodicCell<libewald::detail::kernel_scalar_t<Kernel>>& cell,
+    const Kernel&                                                  kernel,
+    libewald::detail::kernel_scalar_t<Kernel>                      cutoff,
+    const Positions&                                               positions,
+    const Sources&                                                 sources,
+    const Neighbors&                                               neighbors,
+    std::size_t                                                    target,
+    Result                                                         result,
+    const ObservePair&                                             observe_pair,
+    std::size_t                                                    first  = 0,
+    std::size_t                                                    stride = 1)
 {
     using result_type  = typename Kernel::result_type;
-    const auto offsets = logical_offsets<0, result_type::rank>(result);
+    const auto offsets = libewald::detail::logical_offsets<0, result_type::rank>(result);
     visit_real_space_pairs(
         cell,
         cutoff,
@@ -160,14 +163,14 @@ LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
 
 template <class Kernel, class Positions, class Sources, class Neighbors, class Result>
 LIBEWALD_HOST_DEVICE void accumulate_real_space_target(
-    const PeriodicCell<kernel_scalar_t<Kernel>>& cell,
-    const Kernel&                                kernel,
-    kernel_scalar_t<Kernel>                      cutoff,
-    const Positions&                             positions,
-    const Sources&                               sources,
-    const Neighbors&                             neighbors,
-    std::size_t                                  target,
-    Result                                       result)
+    const PeriodicCell<libewald::detail::kernel_scalar_t<Kernel>>& cell,
+    const Kernel&                                                  kernel,
+    libewald::detail::kernel_scalar_t<Kernel>                      cutoff,
+    const Positions&                                               positions,
+    const Sources&                                                 sources,
+    const Neighbors&                                               neighbors,
+    std::size_t                                                    target,
+    Result                                                         result)
 {
     accumulate_real_space_target(cell,
                                  kernel,
@@ -190,15 +193,15 @@ template <class Kernel,
           class PairAccumulator = IgnoreRealSpacePairs>
 struct RealSpaceTarget
 {
-    using Real = kernel_scalar_t<Kernel>;
-    PeriodicCell<Real>                                              cell;
-    typename ExecutionMemory<Executor>::template Capture<Kernel>    kernel;
-    Real                                                            cutoff;
-    Positions                                                       positions;
-    Sources                                                         sources;
-    typename ExecutionMemory<Executor>::template Capture<Neighbors> neighbors;
-    Results                                                         results;
-    PairAccumulator                                                 pairs{};
+    using Real = libewald::detail::kernel_scalar_t<Kernel>;
+    PeriodicCell<Real>                                                          cell;
+    typename libewald::execution::Memory<Executor>::template Capture<Kernel>    kernel;
+    Real                                                                        cutoff;
+    Positions                                                                   positions;
+    Sources                                                                     sources;
+    typename libewald::execution::Memory<Executor>::template Capture<Neighbors> neighbors;
+    Results                                                                     results;
+    PairAccumulator                                                             pairs{};
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t target) const
     {
@@ -218,8 +221,9 @@ struct RealSpaceTarget
             [&](std::size_t i, std::size_t j, const auto& image, const auto& value)
             { pairs.accumulate(i, j, image, value, pair_total); });
         pairs.store(target, pair_total);
-        auto       result  = results[target];
-        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
+        auto       result = results[target];
+        const auto offsets =
+            libewald::detail::logical_offsets<0, Kernel::result_type::rank>(result);
         for (std::size_t component = 0; component < Kernel::result_type::size; ++component)
         {
             if constexpr (Add)
@@ -266,7 +270,7 @@ struct RealSpaceTargetSum
     LIBEWALD_HOST_DEVICE void store(std::size_t row, const value_type& value) const
     {
         auto       output  = target.results[row];
-        const auto offsets = logical_offsets<0, value_type::rank>(output);
+        const auto offsets = libewald::detail::logical_offsets<0, value_type::rank>(output);
         for (std::size_t c = 0; c < value_type::size; ++c)
             if constexpr (Add)
                 output.data()[offsets[c]] += value.data()[c];
@@ -294,7 +298,7 @@ class RealSpaceTileField
     auto view(std::size_t count)
     {
         assert(count <= capacity_);
-        using View = field_view_for_tensor_t<TensorType>;
+        using View = libewald::detail::field_view_for_tensor_t<TensorType>;
         std::array<std::ptrdiff_t, TensorType::rank + 1> strides{};
         strides[0] = 1;
         auto pitch = static_cast<std::ptrdiff_t>(capacity_);
@@ -328,20 +332,21 @@ template <bool Add,
           class Results,
           class Executor,
           class PairAccumulator = IgnoreRealSpacePairs>
-void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell,
-                               const Kernel&                                kernel,
-                               kernel_scalar_t<Kernel>                      cutoff,
-                               const Positions&                             positions,
-                               const Sources&                               sources,
-                               const Neighbors&                             neighbors,
-                               Results                                      results,
-                               const Executor&                              executor,
-                               PairAccumulator                              pairs = {})
+void submit_real_space_targets(const PeriodicCell<libewald::detail::kernel_scalar_t<Kernel>>& cell,
+                               const Kernel&                             kernel,
+                               libewald::detail::kernel_scalar_t<Kernel> cutoff,
+                               const Positions&                          positions,
+                               const Sources&                            sources,
+                               const Neighbors&                          neighbors,
+                               Results                                   results,
+                               const Executor&                           executor,
+                               PairAccumulator                           pairs = {})
 {
-    if constexpr (HostExecutionPolicy<Executor> && HostRealSpaceTileKernel<Kernel>)
+    if constexpr (HostExecutionPolicy<Executor> &&
+                  libewald::detail::HostRealSpaceTileKernel<Kernel>)
     {
         if (positions.empty()) return;
-        const auto capacity = preferred_real_space_tile_size(kernel);
+        const auto capacity = libewald::detail::preferred_real_space_tile_size(kernel);
         if (capacity == 0) throw std::invalid_argument("Real-space tile size must be positive");
         // Allocate before entering worker callbacks; reuse across all their targets.
         std::vector<RealSpaceTileScratch<Kernel>> scratch;
@@ -361,19 +366,21 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                 const auto                           flush = [&]
                 {
                     if (count == 0) return;
-                    const_field_view_for_tensor_t<typename Kernel::coordinate_type> input_r =
-                        tile.displacements.view(count);
-                    const_field_view_for_tensor_t<typename Kernel::source_type> input_s =
-                        tile.sources.view(count);
-                    const auto output = tile.results.view(count);
-                    evaluate_real_space_tile(kernel, input_r, input_s, output);
+                    libewald::detail::const_field_view_for_tensor_t<
+                        typename Kernel::coordinate_type>
+                        input_r = tile.displacements.view(count);
+                    libewald::detail::const_field_view_for_tensor_t<typename Kernel::source_type>
+                               input_s = tile.sources.view(count);
+                    const auto output  = tile.results.view(count);
+                    libewald::detail::evaluate_real_space_tile(kernel, input_r, input_s, output);
                     for (std::size_t pair = 0; pair < count; ++pair)
                     {
                         typename Kernel::coordinate_type image;
                         typename Kernel::result_type     value;
                         for (std::size_t axis = 0; axis < 3; ++axis) image(axis) = r(pair, axis);
-                        const auto field   = output[pair];
-                        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(field);
+                        const auto field = output[pair];
+                        const auto offsets =
+                            libewald::detail::logical_offsets<0, Kernel::result_type::rank>(field);
                         for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
                         {
                             value.data()[c] = field.data()[offsets[c]];
@@ -393,10 +400,12 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                     [&](std::size_t source, const auto& image)
                     {
                         for (std::size_t axis = 0; axis < 3; ++axis) r(count, axis) = image(axis);
-                        const auto src         = sources[source];
-                        const auto dst         = s[count];
-                        const auto src_offsets = logical_offsets<0, Kernel::source_type::rank>(src);
-                        const auto dst_offsets = logical_offsets<0, Kernel::source_type::rank>(dst);
+                        const auto src = sources[source];
+                        const auto dst = s[count];
+                        const auto src_offsets =
+                            libewald::detail::logical_offsets<0, Kernel::source_type::rank>(src);
+                        const auto dst_offsets =
+                            libewald::detail::logical_offsets<0, Kernel::source_type::rank>(dst);
                         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
                             dst.data()[dst_offsets[c]] = src.data()[src_offsets[c]];
                         tile.source_indices[count] = source;
@@ -404,8 +413,9 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                     });
                 flush();
                 pairs.store(target, pair_total);
-                const auto output  = results[target];
-                const auto offsets = logical_offsets<0, Kernel::result_type::rank>(output);
+                const auto output = results[target];
+                const auto offsets =
+                    libewald::detail::logical_offsets<0, Kernel::result_type::rank>(output);
                 for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
                     if constexpr (Add)
                         output.data()[offsets[c]] += total.data()[c];
@@ -449,7 +459,7 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
                                           PairAccumulator>{
                               cell, kernel, cutoff, positions, sources, neighbors, results, pairs});
 }
-}  // namespace detail
+}  // namespace summation
 
 /**
  * @brief Evaluate real-space fields and optional pair observables in one traversal.
@@ -474,38 +484,40 @@ void submit_real_space_targets(const PeriodicCell<kernel_scalar_t<Kernel>>& cell
  * path neither allocates nor synchronizes; host tiling allocates worker scratch
  * once per call and evaluates no other Ewald stage.
  */
-template <detail::RealSpaceSummationKernel Kernel,
-          detail::TensorFieldArgument      Positions,
-          detail::TensorFieldArgument      Sources,
-          RealSpaceNeighborList            Neighbors,
-          ExecutionPolicy                  Executor,
-          class PairAccumulator = detail::IgnoreRealSpacePairs>
-    requires(detail::field_matches_tensor<Positions, typename Kernel::coordinate_type>() &&
-             detail::field_matches_tensor<Sources, typename Kernel::source_type>())
-void evaluate_real_space_into(const PeriodicCell<detail::kernel_scalar_t<Kernel>>& cell,
-                              const Kernel&                                        kernel,
-                              detail::kernel_scalar_t<Kernel>                      cutoff,
-                              const Positions&                                     positions,
-                              const Sources&                                       sources,
-                              detail::field_view_for_tensor_t<typename Kernel::result_type> results,
-                              const Neighbors& neighbors,
-                              const Executor&  executor,
-                              PairAccumulator  pairs = {},
-                              WriteMode        write = WriteMode::overwrite)
+template <libewald::summation::RealSpaceSummationKernel Kernel,
+          libewald::detail::TensorFieldArgument         Positions,
+          libewald::detail::TensorFieldArgument         Sources,
+          RealSpaceNeighborList                         Neighbors,
+          ExecutionPolicy                               Executor,
+          class PairAccumulator = libewald::summation::IgnoreRealSpacePairs>
+    requires(
+        libewald::detail::field_matches_tensor<Positions, typename Kernel::coordinate_type>() &&
+        libewald::detail::field_matches_tensor<Sources, typename Kernel::source_type>())
+void evaluate_real_space_into(
+    const PeriodicCell<libewald::detail::kernel_scalar_t<Kernel>>&          cell,
+    const Kernel&                                                           kernel,
+    libewald::detail::kernel_scalar_t<Kernel>                               cutoff,
+    const Positions&                                                        positions,
+    const Sources&                                                          sources,
+    libewald::detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+    const Neighbors&                                                        neighbors,
+    const Executor&                                                         executor,
+    PairAccumulator                                                         pairs = {},
+    WriteMode write = WriteMode::overwrite)
 {
-    detail::validate_cutoff(cutoff);
+    libewald::detail::validate_cutoff(cutoff);
     if (positions.size() != sources.size() || positions.size() != results.size() ||
         positions.size() != neighbors.particle_count())
         throw std::invalid_argument("Real-space particle counts do not match");
     if (write > WriteMode::add) throw std::invalid_argument("Invalid real-space write mode");
     if (positions.size() == 0) return;
-    detail::validate_real_space_neighbors<detail::kernel_scalar_t<Kernel>>(neighbors,
-                                                                           positions.size());
-    const auto p      = detail::borrow_field(positions);
-    const auto s      = detail::borrow_field(sources);
+    libewald::detail::validate_real_space_neighbors<libewald::detail::kernel_scalar_t<Kernel>>(
+        neighbors, positions.size());
+    const auto p      = libewald::detail::borrow_field(positions);
+    const auto s      = libewald::detail::borrow_field(sources);
     const auto submit = [&]<bool Add>()
     {
-        detail::submit_real_space_targets<Add>(
+        libewald::summation::submit_real_space_targets<Add>(
             cell, kernel, cutoff, p, s, neighbors, results, executor, pairs);
     };
     if (write == WriteMode::add)

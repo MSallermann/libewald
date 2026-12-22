@@ -16,15 +16,16 @@
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
 #include <libewald/core/tensor_contraction.hpp>
-#include <libewald/detail/mesh/prepared_operator.hpp>
-#include <libewald/detail/multipole_helpers.hpp>
+#include <libewald/core/tensor_operations.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
 #include <libewald/kernels/mesh_decomposition.hpp>
+#include <libewald/kernels/multipole_helpers.hpp>
 #include <limits>
 #include <numbers>
 #include <type_traits>
 #include <utility>
 
-namespace libewald
+namespace libewald::kernels
 {
 /**
  * @brief Boundary data for the conditionally convergent Coulomb field.
@@ -73,8 +74,6 @@ struct MultipoleOptions
     MultipoleResultConvention result_convention = MultipoleResultConvention::potential_derivative;
 };
 
-namespace detail
-{
 template <std::size_t Rank>
 [[nodiscard]] LIBEWALD_HOST_DEVICE constexpr std::array<std::size_t, Rank> cartesian_indices(
     std::size_t linear_index) noexcept
@@ -171,9 +170,7 @@ short_range_cartesian_component(Real                                 alpha,
                                 const Tensor<Real, 3>&               displacement,
                                 const std::array<std::size_t, Rank>& indices) noexcept
 {
-    Real radius_squared = Real{0};
-    for (std::size_t axis = 0; axis < 3; ++axis)
-        radius_squared += displacement(axis) * displacement(axis);
+    const Real radius_squared = tensor_dot(displacement, displacement);
     assert(radius_squared > Real{0});
 
     return short_range_cartesian_component<Rank>(
@@ -323,7 +320,6 @@ LIBEWALD_HOST_DEVICE void fill_reciprocal_derivative(CartesianTensor<Rank, Real>
         result.data()[component] = value;
     }
 }
-}  // namespace detail
 
 /**
  * @brief Gaussian Ewald kernel for a Cartesian multipole and its derivatives.
@@ -440,17 +436,17 @@ class CartesianMultipoleKernel
             options_.result_convention == MultipoleResultConvention::electric_field ? Real{-1}
                                                                                     : Real{1};
         return MeshDecomposition{
-            detail::multipole_mesh::cartesian_map<MultipoleOrder, true>(prefactor_ * result_sign),
-            detail::multipole_mesh::CoulombCore<Real>{alpha_},
-            detail::multipole_mesh::cartesian_map<DerivativeOrder, false>(result_sign)};
+            libewald::kernels::multipole_mesh::cartesian_map<MultipoleOrder, true>(prefactor_ *
+                                                                                   result_sign),
+            libewald::kernels::multipole_mesh::CoulombCore<Real>{alpha_},
+            libewald::kernels::multipole_mesh::cartesian_map<DerivativeOrder, false>(result_sign)};
     }
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
         const coordinate_type& k) const noexcept
     {
-        detail::SeparableReciprocalOperator<source_type, result_type> result{};
-        Real                                                          k2{};
-        for (std::size_t a = 0; a < 3; ++a) k2 += k(a) * k(a);
+        libewald::mesh::SeparableReciprocalOperator<source_type, result_type> result{};
+        const Real                                                            k2 = tensor_dot(k, k);
         assert(k2 > Real{0});
         constexpr auto phase       = operator_rank % 4;
         const Real     coefficient = prefactor_ * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *
@@ -482,14 +478,14 @@ class CartesianMultipoleKernel
         return result;
     }
 
-    template <class Preparation, detail::TensorArgument Source>
+    template <class Preparation, libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space_prepared(const Preparation& geometry, const Source& source) const noexcept
     {
         return contract_real_space_prepared(geometry, prepare_real_space_source(source));
     }
 
-    template <detail::TensorArgument Source>
+    template <libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
@@ -497,12 +493,12 @@ class CartesianMultipoleKernel
                                             prepare_real_space_source(source));
     }
 
-    template <detail::TensorArgument Source>
+    template <libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(
         const Source& source) const noexcept
     {
         std::array<Real, SymmetricCartesianLayout<MultipoleOrder>::component_count> packed{};
-        const auto offsets = detail::logical_offsets<0, Source::rank>(source);
+        const auto offsets = libewald::detail::logical_offsets<0, Source::rank>(source);
         // Sum permutations rather than selecting representatives: nonsymmetric
         // Cartesian source tensors are valid and must retain their contraction.
         for (std::size_t i = 0; i < source_type::size; ++i)
@@ -512,12 +508,13 @@ class CartesianMultipoleKernel
     }
 
     template <std::size_t MaximumRank, class Source>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    contract_real_space_prepared(const detail::ShortRangePreparation<MaximumRank, Real>& prepared,
-                                 const Source& source) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract_real_space_prepared(
+        const libewald::kernels::ShortRangePreparation<MaximumRank, Real>& prepared,
+        const Source&                                                      source) const noexcept
     {
-        const auto packed = detail::contract_short_range_unique<DerivativeOrder, MultipoleOrder>(
-            prepared, source, prefactor_);
+        const auto packed =
+            libewald::kernels::contract_short_range_unique<DerivativeOrder, MultipoleOrder>(
+                prepared, source, prefactor_);
         result_type result;
         for (std::size_t i = 0; i < result_type::size; ++i)
             result.data()[i] = packed[SymmetricCartesianLayout<DerivativeOrder>::from_cartesian(i)];
@@ -534,7 +531,8 @@ class CartesianMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space(
         const coordinate_type& displacement) const noexcept
     {
-        return detail::prepare_short_range<operator_rank + AdditionalOrder>(alpha_, displacement);
+        return libewald::kernels::prepare_short_range<operator_rank + AdditionalOrder>(
+            alpha_, displacement);
     }
 
     /// @brief Return the Gaussian splitting parameter.
@@ -563,7 +561,7 @@ class CartesianMultipoleKernel
         const auto geometry       = prepare_real_space<1>(r);
         const auto source_factors = prepare_real_space_source(source);
         const auto gradient =
-            detail::contract_short_range_unique<DerivativeOrder + 1, MultipoleOrder>(
+            libewald::kernels::contract_short_range_unique<DerivativeOrder + 1, MultipoleOrder>(
                 geometry, source_factors, prefactor_);
         result_type result;
         for (std::size_t c = 0; c < result_type::size; ++c)
@@ -591,11 +589,7 @@ class CartesianMultipoleKernel
     {
         assert(row < 3);
         assert(column < 3);
-        Real wavevector_squared = Real{0};
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            wavevector_squared += wavevector(axis) * wavevector(axis);
-        }
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > Real{0});
 
         const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
@@ -612,7 +606,7 @@ class CartesianMultipoleKernel
         auto& coefficients = operator_rank % 2 == 0 ? result.real : result.imaginary;
         for (std::size_t component = 0; component < coefficients.size; ++component)
         {
-            const auto indices = detail::cartesian_indices<operator_rank>(component);
+            const auto indices = libewald::kernels::cartesian_indices<operator_rank>(component);
             Real       product = Real{1};
             for (const std::size_t axis : indices)
             {
@@ -656,8 +650,8 @@ class CartesianMultipoleKernel
             return ZeroOperator<result_type>{};
         else
         {
-            auto coefficients =
-                detail::long_range_derivative_at_origin<operator_rank>(alpha_, prefactor_);
+            auto coefficients = libewald::kernels::long_range_derivative_at_origin<operator_rank>(
+                alpha_, prefactor_);
             return DenseOperator<result_type, operator_tensor_type>{coefficients};
         }
     }
@@ -690,11 +684,12 @@ class CartesianMultipoleKernel
             const Real prefactor =
                 sign * Real{4} * std::numbers::pi_v<Real> /
                 ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-                if constexpr (DerivativeOrder == 0)
-                    result.data()[0] += prefactor * context.total_dipole(axis) * position(axis);
-                else
-                    result.data()[axis] = prefactor * context.total_dipole(axis);
+            const auto scaled_dipole = tensor_scale(context.total_dipole, prefactor);
+            if constexpr (DerivativeOrder == 0)
+                result.data()[0] = tensor_dot(scaled_dipole, position);
+            else
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    result.data()[axis] = scaled_dipole(axis);
         }
         libewald::detail::write_kernel_output(output, result);
     }
@@ -715,7 +710,7 @@ class CartesianMultipoleKernel
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
             result_type value;
-            zero_mode(context, position, detail::kernel_output(value));
+            zero_mode(context, position, libewald::detail::kernel_output(value));
             if constexpr (DerivativeOrder == 0)
             {
                 const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
@@ -770,4 +765,13 @@ static_assert(EwaldKernel<CartesianMultipoleKernel<0, 1>>);
 static_assert(EwaldKernel<CartesianMultipoleKernel<1>>);
 static_assert(EwaldKernel<CartesianMultipoleKernel<2, 1>>);
 
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::CartesianMultipoleKernel;
+using kernels::MultipoleKernelConvention;
+using kernels::MultipoleOptions;
+using kernels::MultipoleResultConvention;
+using kernels::MultipoleZeroModeContext;
 }  // namespace libewald

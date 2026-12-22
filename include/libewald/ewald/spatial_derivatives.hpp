@@ -36,8 +36,8 @@
 #include <libewald/core/real_space_tile.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor.hpp>
-#include <libewald/detail/mesh/prepared_operator.hpp>
 #include <libewald/ewald/mesh/differential.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -489,8 +489,8 @@ consteval bool valid_derivative_sequence(std::index_sequence<Orders...>) noexcep
  * or constructing operators. The pack preserves the supplied order sequence.
  */
 template <class Kernel, std::size_t... Orders>
-auto self_map_pack_type(std::index_sequence<Orders...>)
-    -> ValuePack<detail::prepared_self_operator_t<derivative_kernel_t<Kernel, Orders>>...>;
+auto self_map_pack_type(std::index_sequence<Orders...>) -> ValuePack<
+    libewald::detail::prepared_self_operator_t<derivative_kernel_t<Kernel, Orders>>...>;
 
 /** Visit (bundle component, native derivative component) for one order.
  * Fully symmetric results occupy consecutive rank blocks. Other results keep
@@ -538,7 +538,7 @@ LIBEWALD_HOST_DEVICE void pack_derivative(Result& packed, const auto& value) noe
 
 }  // namespace detail::spatial_derivative
 
-namespace spatial_derivative_detail = detail::spatial_derivative;
+namespace spatial_derivative_detail = libewald::detail::spatial_derivative;
 
 /** @brief How many times to differentiate along each Cartesian axis.
  *
@@ -573,7 +573,7 @@ template <std::size_t MaxOrder>
 struct SpatialDerivativeLayout
 {
     static constexpr std::size_t channel_count =
-        detail::spatial_derivative::total_channel_count<MaxOrder>;
+        libewald::detail::spatial_derivative::total_channel_count<MaxOrder>;
     /// Sentinel returned when a requested derivative or channel is out of range.
     static constexpr std::size_t invalid_channel = channel_count;
 
@@ -585,7 +585,7 @@ struct SpatialDerivativeLayout
     [[nodiscard]] LIBEWALD_HOST_DEVICE static constexpr SpatialDerivativeIndex channel_index(
         std::size_t channel) noexcept
     {
-        const auto index = detail::spatial_derivative::channel_index<MaxOrder>(channel);
+        const auto index = libewald::detail::spatial_derivative::channel_index<MaxOrder>(channel);
         return {index.x, index.y, index.z};
     }
 
@@ -598,7 +598,7 @@ struct SpatialDerivativeLayout
         std::size_t channel) noexcept
     {
         if (channel >= channel_count) return invalid_channel;
-        return detail::spatial_derivative::channel_order<MaxOrder>(channel);
+        return libewald::detail::spatial_derivative::channel_order<MaxOrder>(channel);
     }
 
     /**
@@ -648,13 +648,13 @@ template <std::size_t BaseRank, std::size_t MaxOrder>
 struct SymmetricDerivativeLayout
 {
     static constexpr std::size_t component_count =
-        detail::spatial_derivative::symmetric_offset<BaseRank, MaxOrder + 1>();
+        libewald::detail::spatial_derivative::symmetric_offset<BaseRank, MaxOrder + 1>();
 
     /// First flat result index for additional derivative order Order.
     /// Orders zero through MaxOrder select blocks; MaxOrder + 1 gives the end.
     template <std::size_t Order>
     static constexpr std::size_t offset =
-        detail::spatial_derivative::symmetric_offset<BaseRank, Order>();
+        libewald::detail::spatial_derivative::symmetric_offset<BaseRank, Order>();
 
     /** @brief Find the flat result index for a field component and derivative.
      * @param base_cartesian Base field component as a full Cartesian flat index,
@@ -699,7 +699,7 @@ struct SymmetricDerivativeLayout
  */
 template <class Kernel, std::size_t MaxOrder>
 concept SpatialDerivativeProvider =
-    EwaldKernel<Kernel> && detail::spatial_derivative::valid_derivative_sequence<Kernel>(
+    EwaldKernel<Kernel> && libewald::detail::spatial_derivative::valid_derivative_sequence<Kernel>(
                                std::make_index_sequence<MaxOrder + 1>{});
 
 /**
@@ -840,7 +840,7 @@ class SpatialDerivativeBundle
              {
                  const auto                        k = derivative_kernel<Order>();
                  typename decltype(k)::result_type value;
-                 k.zero_mode(context, position, detail::kernel_output(value));
+                 k.zero_mode(context, position, libewald::detail::kernel_output(value));
                  return value;
              }()),
          ...);
@@ -939,7 +939,7 @@ class SpatialDerivativeBundle
      * weighted source across orders. Other kernels evaluate each derivative
      * through its required pair API, optionally sharing geometry preparation.
      */
-    template <detail::TensorArgument Source>
+    template <libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& displacement, const Source& source) const
     {

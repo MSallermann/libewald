@@ -31,8 +31,8 @@ WARN_IF_UNDOCUMENTED   = NO
 INPUT                  = "@PROJECT_SOURCE_DIR@/include"
 FILE_PATTERNS          = *.hpp *.h
 RECURSIVE              = YES
-EXCLUDE_SYMBOLS        = libewald::detail libewald::detail::* libewald::multipole::detail libewald::multipole::detail::* libewald::c_api::detail libewald::c_api::detail::*
-EXCLUDE_PATTERNS       = */detail/* */multipole_conversion.hpp
+EXCLUDE_SYMBOLS        = libewald::detail libewald::detail::* libewald::multipole::detail libewald::multipole::detail::* libewald::c_api::detail libewald::c_api::detail::* libewald::evaluation libewald::evaluation::* libewald::c_api::bridge libewald::c_api::bridge::* libewald::summation libewald::summation::*
+EXCLUDE_PATTERNS       = */execution/gpu/* */c/bridge/* */backends/gpu_fft.hpp */multipole_conversion.hpp */mesh/tasks.hpp */mesh/prepare.hpp */mesh/prepared_operator.hpp */mesh/differentiated.hpp
 
 # Strip execution-space annotations and include CUDA-only public members.
 MACRO_EXPANSION        = YES

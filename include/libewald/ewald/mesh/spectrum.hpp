@@ -8,7 +8,7 @@
 #include <libewald/ewald/mesh/fft.hpp>
 #include <span>
 
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Component-major forward FFT of a real assigned tensor field.
  * Storage remains owned by the producing workspace. A subsequent assignment,
@@ -62,4 +62,9 @@ struct MeshSpectrum
         return ((component * grid.x + x) * grid.y + y) * (grid.z / 2 + 1) + z;
     }
 };
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::MeshSpectrum;
 }  // namespace libewald

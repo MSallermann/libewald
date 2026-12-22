@@ -1,13 +1,13 @@
 #pragma once
 
-/** @file detail/gpu/executor.hpp
+/** @file execution/gpu/executor.hpp
  * @brief GPU stream execution policy and kernel-launch support.
  */
 
 #include <algorithm>
 #include <cstddef>
-#include <libewald/detail/gpu/runtime.hpp>
 #include <libewald/execution/concepts.hpp>
+#include <libewald/execution/gpu/runtime.hpp>
 #include <limits>
 #include <memory>
 #include <span>
@@ -16,7 +16,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 #if defined(__CUDACC__) || defined(__HIPCC__)
 /// @brief Shuffle within a native warp/wave; both backends participate with all lanes.
@@ -309,4 +309,4 @@ class GpuExecutor
     unsigned                      warp_width_;
 };
 
-}  // namespace libewald::detail
+}  // namespace libewald::execution

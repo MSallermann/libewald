@@ -15,22 +15,23 @@
 namespace libewald
 {
 
-namespace detail
+namespace summation
 {
 /// @brief Kernel whose zero mode is represented by a tensor result.
 template <class Kernel>
-concept ZeroModeKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type>;
+concept ZeroModeKernel =
+    EwaldKernel<Kernel> && libewald::detail::TensorArgument<typename Kernel::result_type>;
 
 template <class Result, class Results, class Executor, bool Add = false>
 struct ZeroModeBroadcast
 {
-    typename ExecutionMemory<Executor>::template Capture<Result> value;
-    Results                                                      results;
+    typename libewald::execution::Memory<Executor>::template Capture<Result> value;
+    Results                                                                  results;
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
         auto       result        = results[particle];
-        const auto offsets       = logical_offsets<0, Result::rank>(result);
-        const auto value_offsets = logical_offsets<0, Result::rank>(value);
+        const auto offsets       = libewald::detail::logical_offsets<0, Result::rank>(result);
+        const auto value_offsets = libewald::detail::logical_offsets<0, Result::rank>(value);
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             if constexpr (Add)
@@ -47,8 +48,9 @@ struct ZeroModeBroadcast
 template <class Kernel, class Positions, class Results, class Executor, bool Add = false>
 struct ZeroModeAtPositions
 {
-    typename ExecutionMemory<Executor>::template Capture<Kernel> kernel;
-    typename ExecutionMemory<Executor>::template Capture<typename Kernel::zero_mode_context_type>
+    typename libewald::execution::Memory<Executor>::template Capture<Kernel> kernel;
+    typename libewald::execution::Memory<Executor>::template Capture<
+        typename Kernel::zero_mode_context_type>
                               context;
     Positions                 positions;
     Results                   results;
@@ -57,9 +59,10 @@ struct ZeroModeAtPositions
         typename Kernel::coordinate_type position;
         for (std::size_t a = 0; a < 3; ++a) position(a) = positions[particle](a);
         typename Kernel::result_type value;
-        kernel.zero_mode(context, position, kernel_output(value));
-        auto       result  = results[particle];
-        const auto offsets = logical_offsets<0, Kernel::result_type::rank>(result);
+        kernel.zero_mode(context, position, libewald::detail::kernel_output(value));
+        auto       result = results[particle];
+        const auto offsets =
+            libewald::detail::logical_offsets<0, Kernel::result_type::rank>(result);
         for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
             if constexpr (Add)
                 result.data()[offsets[c]] += value.data()[c];
@@ -67,7 +70,7 @@ struct ZeroModeAtPositions
                 result.data()[offsets[c]] = value.data()[c];
     }
 };
-}  // namespace detail
+}  // namespace summation
 
 /** @brief Evaluate the boundary contribution at each target position.
  * @param kernel Kernel providing the boundary convention and uniformity query.
@@ -83,28 +86,29 @@ struct ZeroModeAtPositions
  * executor finishes. This stage is separate from the nonzero reciprocal modes;
  * it includes the kernel's finite zero mode or boundary convention.
  */
-template <detail::ZeroModeKernel Kernel, class Positions, ExecutionPolicy Executor>
-void zero_mode_into(const Kernel&                                                 kernel,
-                    const typename Kernel::zero_mode_context_type&                context,
-                    Positions                                                     positions,
-                    detail::field_view_for_tensor_t<typename Kernel::result_type> results,
-                    const Executor&                                               executor)
+template <libewald::summation::ZeroModeKernel Kernel, class Positions, ExecutionPolicy Executor>
+void zero_mode_into(const Kernel&                                  kernel,
+                    const typename Kernel::zero_mode_context_type& context,
+                    Positions                                      positions,
+                    libewald::detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+                    const Executor& executor)
 {
     if (results.empty()) return;
     if (kernel.zero_mode_is_uniform())
     {
         typename Kernel::result_type value;
-        kernel.zero_mode(context, typename Kernel::coordinate_type{}, detail::kernel_output(value));
-        executor.for_each(
-            results.size(),
-            detail::ZeroModeBroadcast<typename Kernel::result_type, decltype(results), Executor>{
-                value, results});
+        kernel.zero_mode(
+            context, typename Kernel::coordinate_type{}, libewald::detail::kernel_output(value));
+        executor.for_each(results.size(),
+                          libewald::summation::ZeroModeBroadcast<typename Kernel::result_type,
+                                                                 decltype(results),
+                                                                 Executor>{value, results});
     }
     else
-        executor.for_each(
-            results.size(),
-            detail::ZeroModeAtPositions<Kernel, Positions, decltype(results), Executor>{
-                kernel, context, positions, results});
+        executor.for_each(results.size(),
+                          libewald::summation::
+                              ZeroModeAtPositions<Kernel, Positions, decltype(results), Executor>{
+                                  kernel, context, positions, results});
 }
 
 }  // namespace libewald

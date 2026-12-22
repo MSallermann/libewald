@@ -18,10 +18,11 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
 #include <stdexcept>
 
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Identify which side of the mesh operator supplies differentiated weights.
  * The distinction determines integration-by-parts parity, not the physical
@@ -206,10 +207,10 @@ struct DifferentialMap
             for (std::size_t x = 0; x < Stencil::order; ++x)
                 for (std::size_t y = 0; y < Stencil::order; ++y)
                     for (std::size_t z = 0; z < Stencil::order; ++z)
-                        callback(detail::grid_offset(grid,
-                                                     stencil.indices[0][x],
-                                                     stencil.indices[1][y],
-                                                     stencil.indices[2][z]),
+                        callback(libewald::mesh::grid_offset(grid,
+                                                             stencil.indices[0][x],
+                                                             stencil.indices[1][y],
+                                                             stencil.indices[2][z]),
                                  term.input,
                                  term.output,
                                  coefficient * stencil.weight(term.orders, x, y, z));
@@ -410,10 +411,10 @@ struct DerivativeStencil
  * this low-level builder does not enforce the stronger continuity condition
  * checked by DifferentialMap::validate_spline_order during plan preparation.
  */
-template <std::size_t            MaxDerivative,
-          std::size_t            Order,
-          std::floating_point    Real,
-          detail::TensorArgument Position>
+template <std::size_t                      MaxDerivative,
+          std::size_t                      Order,
+          std::floating_point              Real,
+          libewald::detail::TensorArgument Position>
 [[nodiscard]] LIBEWALD_HOST_DEVICE auto derivative_stencil(
     const BSplineMeshInterpolation<Order, Real>&,
     const PeriodicCell<Real>& cell,
@@ -425,9 +426,14 @@ template <std::size_t            MaxDerivative,
     const std::size_t                             extents[3]{grid.x, grid.y, grid.z};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        Real fractional{};
-        for (std::size_t column = 0; column < 3; ++column)
-            fractional += cell.inverse_lattice()(axis, column) * position(column);
+        const TensorView<const Real, 3> inverse_row(cell.inverse_lattice().data() + 3 * axis);
+        Real                            fractional{};
+        if constexpr (std::same_as<typename Position::value_type, Real>)
+            fractional = tensor_dot(inverse_row, position);
+        else
+            // Preserve per-term conversion for mixed-precision positions.
+            for (std::size_t column = 0; column < 3; ++column)
+                fractional += inverse_row(column) * position(column);
         fractional -= std::floor(fractional);
         Real scaled = fractional * static_cast<Real>(extents[axis]);
         if constexpr (Order % 2 == 1) scaled += Real{0.5};
@@ -483,4 +489,15 @@ template <std::size_t            MaxDerivative,
     return result;
 }
 
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::derivative_stencil;
+using mesh::DerivativeStencil;
+using mesh::differential_weight_sign;
+using mesh::DifferentialMap;
+using mesh::DifferentialSide;
+using mesh::MeshDecomposition;
+using mesh::prepare_fractional;
 }  // namespace libewald

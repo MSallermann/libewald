@@ -5,7 +5,7 @@
 #include <array>
 #include <libewald/core/tensor_field.hpp>
 
-namespace libewald::detail::simd
+namespace libewald::kernels::simd
 {
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -48,4 +48,4 @@ class VectorScratch
         hn::StoreU(value, D{}, values_.data() + component * stride);
     }
 };
-}  // namespace libewald::detail::simd
+}  // namespace libewald::kernels::simd

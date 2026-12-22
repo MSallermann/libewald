@@ -1,12 +1,12 @@
 #pragma once
 
-/** @file detail/mesh/differentiated.hpp
+/** @file ewald/mesh/differentiated.hpp
  * @brief Executor-independent assignment and gathering of differential mesh channels.
  */
-#include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/mesh/differential.hpp>
+#include <libewald/ewald/mesh/tasks.hpp>
 
-namespace libewald::detail
+namespace libewald::mesh
 {
 /** @brief Exact-type opt-in prevents derived kernels accidentally inheriting a different law. */
 template <class K>
@@ -37,7 +37,7 @@ struct DifferentialScatter
         const auto stencil =
             derivative_stencil<Map::max_order>(fixed, cell, grid, positions[particle]);
         const auto source  = sources[particle];
-        const auto offsets = logical_offsets<0, decltype(source)::rank>(source);
+        const auto offsets = libewald::detail::logical_offsets<0, decltype(source)::rank>(source);
         const auto points  = grid.x * grid.y * grid.z;
         for (std::size_t x = part; x < Fixed::order; x += partitions)
             for (std::size_t y = 0; y < Fixed::order; ++y)
@@ -127,7 +127,7 @@ struct DifferentialGather
     LIBEWALD_HOST_DEVICE void store(std::size_t particle, const Result& value) const
     {
         auto       output  = results[particle];
-        const auto offsets = logical_offsets<0, Result::rank>(output);
+        const auto offsets = libewald::detail::logical_offsets<0, Result::rank>(output);
         for (std::size_t c = 0; c < Result::size; ++c)
             if constexpr (Add)
                 output.data()[offsets[c]] += value.data()[c];
@@ -195,13 +195,13 @@ struct DifferentialMeshStorage
 template <class Kernel, class Executor, class Interpolation>
 struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
 {
-    using Real          = kernel_scalar_t<Kernel>;
-    using Memory        = ExecutionMemory<Executor>;
+    using Real          = libewald::detail::kernel_scalar_t<Kernel>;
+    using Memory        = libewald::execution::Memory<Executor>;
     using Decomposition = decltype(std::declval<Kernel>().mesh_decomposition());
     using SourceMap     = decltype(std::declval<Decomposition>().source);
     using ResultMap     = decltype(std::declval<Decomposition>().result);
     using Core          = decltype(std::declval<Decomposition>().core);
-    using Operator      = prepared_reciprocal_operator_t<Core>;
+    using Operator      = libewald::detail::prepared_reciprocal_operator_t<Core>;
     using Source        = typename Core::source_type;
     using Result        = typename Kernel::result_type;
     static_assert(SourceMap::input_components == Kernel::source_type::size);
@@ -298,7 +298,7 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
             // Each worker owns complete x planes in every core channel. Scanning
             // the particles per slab avoids atomics and particle-sized scratch;
             // SIMD row updates never overlap another worker's writes.
-            executor.for_each(mesh.size(), ClearMesh<SpatialView<Real>>{mesh});
+            executor.for_each(mesh.size(), libewald::execution::ClearMesh<SpatialView<Real>>{mesh});
             const auto slabs = std::min(executor.concurrency(), g.grid.x);
             executor.for_each(
                 slabs,
@@ -341,17 +341,18 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                             HostExecutionPolicy<Executor> || PreparedSource::max_order == 0
                                 ? 1
                                 : decltype(fixed)::order;
-                        ExecutionAlgorithms<Executor>::scatter(positions.size() * partitions,
-                                                               Task{fixed,
-                                                                    g.cell,
-                                                                    g.grid,
-                                                                    source_terms.data(),
-                                                                    source_terms.size(),
-                                                                    positions,
-                                                                    sources,
-                                                                    partitions},
-                                                               mesh,
-                                                               executor);
+                        libewald::execution::Algorithms<Executor>::scatter(
+                            positions.size() * partitions,
+                            Task{fixed,
+                                 g.cell,
+                                 g.grid,
+                                 source_terms.data(),
+                                 source_terms.size(),
+                                 positions,
+                                 sources,
+                                 partitions},
+                            mesh,
+                            executor);
                     }
                 });
     }
@@ -456,9 +457,9 @@ struct DifferentialMeshStorage<Kernel, Executor, Interpolation, true>
                     if constexpr (HostExecutionPolicy<Executor> || small_gather)
                         submit(std::integral_constant<std::size_t, 1>{});
                     else
-                        dispatch_sum_partitions(executor, submit);
+                        libewald::execution::dispatch_sum_partitions(executor, submit);
                 }
             });
     }
 };
-}  // namespace libewald::detail
+}  // namespace libewald::mesh

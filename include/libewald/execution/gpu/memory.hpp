@@ -1,13 +1,13 @@
 #pragma once
 
 /**
- * @file detail/gpu/memory.hpp
+ * @file execution/gpu/memory.hpp
  * @brief GPU buffers and GPU execution-algorithm specializations.
  */
 
 #include <algorithm>
 #include <cstddef>
-#include <libewald/detail/gpu/executor.hpp>
+#include <libewald/execution/gpu/executor.hpp>
 #include <libewald/execution/memory.hpp>
 #include <limits>
 #include <memory>
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 /**
  * @brief Portable pinned host storage for asynchronous GPU transfers.
@@ -260,7 +260,7 @@ class GpuBuffer
 #if defined(__CUDACC__) || defined(__HIPCC__)
 /** @brief GPU memory model for device buffers and kernel captures. */
 template <class Runtime>
-struct ExecutionMemory<GpuExecutor<Runtime>>
+struct Memory<GpuExecutor<Runtime>>
 {
     template <class T>
     using Buffer = GpuBuffer<T, Runtime>;
@@ -292,4 +292,4 @@ struct ExecutionMemory<GpuExecutor<Runtime>>
 };
 
 #endif
-}  // namespace libewald::detail
+}  // namespace libewald::execution

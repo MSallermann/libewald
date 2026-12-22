@@ -447,7 +447,7 @@ void check_grouped_radial_polynomials()
             for (std::size_t c = 0; c < actual.size(); ++c)
             {
                 const auto indices  = packed::canonical_symmetric_indices<Rank>(c);
-                const auto expected = detail::short_range_cartesian_component<Rank>(
+                const auto expected = libewald::kernels::short_range_cartesian_component<Rank>(
                     reference_r, reference_prepared.radial, indices);
                 const double tolerance = std::same_as<Real, float> ? 2.e-4 : 2.e-11;
                 CAPTURE(Rank, alpha, c, expected, actual[c]);

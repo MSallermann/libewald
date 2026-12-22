@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace libewald
+namespace libewald::backends
 {
 namespace
 {
@@ -345,4 +345,4 @@ void FftwBackend<Real>::Plan::execute_real_impl(Real* data) const
 template class FftwBackend<float>;
 template class FftwBackend<double>;
 
-}  // namespace libewald
+}  // namespace libewald::backends

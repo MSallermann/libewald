@@ -40,13 +40,13 @@ struct SwitchableInterpolation : BSplineMeshInterpolation<4, Real>
                 cell, shape, positions, mesh, results, first, count);
         else
             for (std::size_t i = first; i < first + count; ++i)
-                detail::gather_particle<Add>(BSplineMeshInterpolation<4, Real>{},
-                                             cell,
-                                             shape,
-                                             shape.point_count(),
-                                             positions[i],
-                                             mesh,
-                                             results[i]);
+                libewald::mesh::gather_particle<Add>(BSplineMeshInterpolation<4, Real>{},
+                                                     cell,
+                                                     shape,
+                                                     shape.point_count(),
+                                                     positions[i],
+                                                     mesh,
+                                                     results[i]);
     }
 };
 
@@ -61,13 +61,14 @@ void profile(std::size_t count, int threads, int trials, bool shared)
     Tensor<Real, 3, 3> lattice;
     lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = Real(16);
     lattice(0, 1)                                 = Real(.7);
-    const PeriodicCell<Real>                                 cell(lattice);
-    const OpenMPExecutor                                     executor(threads);
-    TensorField<Real, 3>                                     positions(count);
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(count);
-    detail::field_for_tensor_t<typename Kernel::result_type> result(count), reference(count);
-    std::mt19937                                             generator(37);
-    std::uniform_real_distribution<Real>                     uniform(Real(-1), Real(1));
+    const PeriodicCell<Real>                                           cell(lattice);
+    const OpenMPExecutor                                               executor(threads);
+    TensorField<Real, 3>                                               positions(count);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(count);
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> result(count),
+        reference(count);
+    std::mt19937                         generator(37);
+    std::uniform_real_distribution<Real> uniform(Real(-1), Real(1));
     for (std::size_t i = 0; i < count; ++i)
     {
         for (std::size_t a = 0; a < 3; ++a)

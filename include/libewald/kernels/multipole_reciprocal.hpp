@@ -2,7 +2,8 @@
 /** @file kernels/multipole_reciprocal.hpp
  * @brief Separable Fourier multipole operators and their global strain contractions.
  */
-#include <libewald/detail/mesh/prepared_operator.hpp>
+#include <libewald/core/tensor_operations.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
 
 namespace libewald::multipole::detail
@@ -33,11 +34,11 @@ template <class Source, class Result>
 struct SeparableReciprocalStrain
 {
     using Real = typename Source::value_type;
-    libewald::detail::SeparableReciprocalOperator<Source, Result> value;
-    std::array<Source, 3>                                         source_gradient{};
-    std::array<SplitComplexOperator<Result>, 3>                   field_gradient{};
-    Tensor<Real, 3>                                               k;
-    Real                                                          radial_log_derivative;
+    libewald::mesh::SeparableReciprocalOperator<Source, Result> value;
+    std::array<Source, 3>                                       source_gradient{};
+    std::array<SplitComplexOperator<Result>, 3>                 field_gradient{};
+    Tensor<Real, 3>                                             k;
+    Real                                                        radial_log_derivative;
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE Tensor<Real, 3, 3> contract(const Source& sr,
                                                                    const Source& si,
@@ -121,9 +122,8 @@ LIBEWALD_HOST_DEVICE auto prepare_reciprocal_multipole_target(const Tensor<Real,
     using Result =
         std::conditional_t<TargetTesseral, TesseralSource<FieldRank, Real>, PackedResult>;
     SeparableReciprocalStrain<Source, Result> result{};
-    result.k = k;
-    Real k2{};
-    for (std::size_t b = 0; b < 3; ++b) k2 += k(b) * k(b);
+    result.k      = k;
+    const Real k2 = tensor_dot(k, k);
     assert(k2 > 0);
     constexpr auto phase   = (SourceRank + FieldRank) % 4;
     const Real coefficient = sign * (phase < 2 ? Real{1} : -Real{1}) * Real{4} *

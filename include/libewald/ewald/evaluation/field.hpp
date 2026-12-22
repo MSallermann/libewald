@@ -174,7 +174,7 @@ struct FieldOutput
     FieldView<Real> field;    ///< Borrowed writable storage, owned shape metadata.
     ContextView     context;  ///< Borrowed boundary data, needed for complete/zero evaluations.
 };
-namespace detail
+namespace evaluation
 {
 template <class T>
 struct RuntimeField;
@@ -187,5 +187,5 @@ struct RuntimeField<Tensor<Real, N...>>
         return f.template as<N...>();
     }
 };
-}  // namespace detail
+}  // namespace evaluation
 }  // namespace libewald

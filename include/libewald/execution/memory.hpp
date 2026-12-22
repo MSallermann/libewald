@@ -13,14 +13,14 @@
 #include <libewald/execution/concepts.hpp>
 #include <vector>
 
-namespace libewald::detail
+namespace libewald::execution
 {
 template <class Executor>
-struct ExecutionMemory;
+struct Memory;
 
 /** @brief Host memory model shared by serial and OpenMP executors. */
 template <HostExecutionPolicy Executor>
-struct ExecutionMemory<Executor>
+struct Memory<Executor>
 {
     template <class T>
     using Capture = const T&;
@@ -55,4 +55,4 @@ struct ExecutionMemory<Executor>
         return values;
     }
 };
-}  // namespace libewald::detail
+}  // namespace libewald::execution

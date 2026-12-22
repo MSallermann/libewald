@@ -10,17 +10,17 @@
 #include <cstdint>
 #include <libewald/core/lattice_vectors.hpp>
 #include <libewald/core/periodic_cell.hpp>
-#include <libewald/detail/mesh/prepare.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
+#include <libewald/ewald/mesh/prepare.hpp>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
 
-namespace libewald
+namespace libewald::mesh
 {
 /**
  * @brief Return the smallest Nyquist-safe mesh for a reciprocal cutoff.
@@ -35,14 +35,14 @@ template <std::floating_point Real>
 [[nodiscard]] inline GridShape minimum_particle_mesh_grid(
     const PeriodicCell<Real>& cell, std::type_identity_t<Real> reciprocal_space_cutoff)
 {
-    detail::validate_cutoff(reciprocal_space_cutoff);
+    libewald::detail::validate_cutoff(reciprocal_space_cutoff);
     GridShape result{};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         const auto& lattice = cell.lattice();
         const Real  lattice_vector_norm =
             std::hypot(lattice(0, axis), lattice(1, axis), lattice(2, axis));
-        const auto required_frequency = detail::checked_floor(
+        const auto required_frequency = libewald::detail::checked_floor(
             lattice_vector_norm * reciprocal_space_cutoff / (Real{2} * std::numbers::pi_v<Real>));
         const auto maximum_extent = std::numeric_limits<std::size_t>::max();
         if (required_frequency < 0 || static_cast<std::uintmax_t>(required_frequency) >
@@ -60,8 +60,6 @@ template <std::floating_point Real>
     return result;
 }
 
-namespace detail
-{
 template <std::floating_point Real>
 inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
                                         const GridShape&           shape,
@@ -77,9 +75,9 @@ inline void validate_grid_covers_cutoff(const PeriodicCell<Real>&  cell,
 template <class Real, class Executor, class Interpolation>
 struct PrepareMeshWindow
 {
-    GridShape                                                           grid, stored;
-    typename ExecutionMemory<Executor>::template Capture<Interpolation> interpolation;
-    Real*                                                               corrections;
+    GridShape                                                                       grid, stored;
+    typename libewald::execution::Memory<Executor>::template Capture<Interpolation> interpolation;
+    Real*                                                                           corrections;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t index) const
     {
@@ -97,15 +95,15 @@ struct PrepareMeshWindow
 template <class Real, class Executor>
 struct MeshWindow
 {
-    typename ExecutionMemory<Executor>::template Buffer<Real> corrections;
-    FftTransform                                              transform;
+    typename libewald::execution::Memory<Executor>::template Buffer<Real> corrections;
+    FftTransform                                                          transform;
 
     template <class Interpolation>
     MeshWindow(GridShape            grid,
                const Interpolation& interpolation,
                const Executor&      executor,
                FftTransform         kind = FftTransform::complex)
-        : corrections(ExecutionMemory<Executor>::template allocate<Real>(
+        : corrections(libewald::execution::Memory<Executor>::template allocate<Real>(
               spectral_grid(grid, kind).point_count(), executor)),
           transform(kind)
     {
@@ -132,9 +130,9 @@ struct SelectMeshModes
         const auto frequency = grid_frequency(
             grid, index / (stored.y * stored.z), (index / stored.z) % stored.y, index % stored.z);
         if (frequency.x == 0 && frequency.y == 0 && frequency.z == 0) return;
-        const auto wavevector =
-            integer_combination(reciprocal, frequency.x, frequency.y, frequency.z);
-        if (squared_norm(wavevector) > cutoff_squared) return;
+        const auto wavevector = libewald::detail::integer_combination(
+            reciprocal, frequency.x, frequency.y, frequency.z);
+        if (libewald::detail::squared_norm(wavevector) > cutoff_squared) return;
         corrections[index] = window[index];
         wavevectors[index] = wavevector;
     }
@@ -143,13 +141,15 @@ struct SelectMeshModes
 /** @brief Materialize preparation metadata for deterministic host compaction. */
 template <class Value, class Executor>
 std::vector<Value> mesh_metadata(
-    typename ExecutionMemory<Executor>::template Buffer<Value>&& buffer, const Executor& executor)
+    typename libewald::execution::Memory<Executor>::template Buffer<Value>&& buffer,
+    const Executor&                                                          executor)
 {
     if constexpr (HostExecutionPolicy<Executor>)
         return std::move(buffer);
     else
     {
-        typename ExecutionMemory<Executor>::template HostBuffer<Value> host(buffer.size());
+        typename libewald::execution::Memory<Executor>::template HostBuffer<Value> host(
+            buffer.size());
         buffer.download_async({host.data(), host.size()}, executor);
         executor.synchronize();
         return std::vector<Value>(host.data(), host.data() + host.size());
@@ -166,7 +166,7 @@ std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>&         cell,
                                      Visitor                           visitor)
 {
     validate_grid_covers_cutoff(cell, grid, cutoff);
-    using Memory = ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     Memory::validate(window.corrections, executor);
     const auto stored             = spectral_grid(grid, window.transform);
     const auto count              = stored.point_count();
@@ -192,5 +192,10 @@ std::vector<Real> prepare_mesh_modes(const PeriodicCell<Real>&         cell,
     }
     return corrections;
 }
-}  // namespace detail
+
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::minimum_particle_mesh_grid;
 }  // namespace libewald

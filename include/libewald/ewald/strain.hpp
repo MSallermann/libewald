@@ -18,24 +18,25 @@ namespace libewald
  */
 template <class Kernel>
 concept StrainKernel =
-    EwaldKernel<Kernel> && requires(const Kernel&                                         kernel,
-                                    const typename Kernel::coordinate_type&               r,
-                                    const typename Kernel::source_type&                   source,
-                                    const typename Kernel::zero_mode_context_type&        context,
-                                    std::size_t                                           a,
-                                    std::size_t                                           b,
-                                    detail::kernel_output_t<typename Kernel::result_type> output) {
+    EwaldKernel<Kernel> &&
+    requires(const Kernel&                                                   kernel,
+             const typename Kernel::coordinate_type&                         r,
+             const typename Kernel::source_type&                             source,
+             const typename Kernel::zero_mode_context_type&                  context,
+             std::size_t                                                     a,
+             std::size_t                                                     b,
+             libewald::detail::kernel_output_t<typename Kernel::result_type> output) {
         {
             kernel.evaluate_real_space_strain(r, source, a, b)
         } -> std::same_as<typename Kernel::result_type>;
-        requires detail::PreparedReciprocalOperator<decltype(kernel.prepare_reciprocal_space_strain(
-                                                        r, a, b)),
+        requires libewald::detail::PreparedReciprocalOperator<
+            decltype(kernel.prepare_reciprocal_space_strain(r, a, b)),
+            typename Kernel::source_type,
+            typename Kernel::result_type>;
+        { kernel.prepare_self_strain(a, b) } noexcept;
+        requires libewald::detail::PreparedOperator<decltype(kernel.prepare_self_strain(a, b)),
                                                     typename Kernel::source_type,
                                                     typename Kernel::result_type>;
-        { kernel.prepare_self_strain(a, b) } noexcept;
-        requires detail::PreparedOperator<decltype(kernel.prepare_self_strain(a, b)),
-                                          typename Kernel::source_type,
-                                          typename Kernel::result_type>;
         { kernel.zero_mode_strain(context, r, a, b, output) } noexcept -> std::same_as<void>;
     };
 
@@ -101,7 +102,7 @@ class StrainDerivativeKernel
         const typename Kernel::coordinate_type& k, std::index_sequence<I...>) const
     {
         using Map = decltype(kernel_.prepare_reciprocal_space_strain(k, 0, 0));
-        return detail::StrainMaps<result_type, Map>{
+        return libewald::detail::StrainMaps<result_type, Map>{
             {kernel_.prepare_reciprocal_space_strain(k, I / 3, I % 3)...}};
     }
     template <std::size_t... I>
@@ -109,14 +110,15 @@ class StrainDerivativeKernel
         std::index_sequence<I...>) const noexcept
     {
         using Map = decltype(kernel_.prepare_self_strain(0, 0));
-        return detail::StrainMaps<result_type, Map>{{kernel_.prepare_self_strain(I / 3, I % 3)...}};
+        return libewald::detail::StrainMaps<result_type, Map>{
+            {kernel_.prepare_self_strain(I / 3, I % 3)...}};
     }
 
    public:
     using base_kernel_type       = Kernel;
     using coordinate_type        = typename Kernel::coordinate_type;
     using source_type            = typename Kernel::source_type;
-    using result_type            = detail::strain_result_t<typename Kernel::result_type>;
+    using result_type            = libewald::detail::strain_result_t<typename Kernel::result_type>;
     using zero_mode_context_type = typename Kernel::zero_mode_context_type;
 
     LIBEWALD_HOST_DEVICE explicit StrainDerivativeKernel(Kernel kernel) : kernel_(std::move(kernel))
@@ -146,20 +148,22 @@ class StrainDerivativeKernel
     {
         return prepare_self_impl(std::make_index_sequence<9>{});
     }
-    LIBEWALD_HOST_DEVICE void zero_mode(const zero_mode_context_type&        context,
-                                        const coordinate_type&               position,
-                                        detail::kernel_output_t<result_type> output) const noexcept
+    LIBEWALD_HOST_DEVICE void zero_mode(
+        const zero_mode_context_type&                  context,
+        const coordinate_type&                         position,
+        libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
         result_type result;
         for (std::size_t a = 0; a < 3; ++a)
             for (std::size_t b = 0; b < 3; ++b)
             {
                 typename Kernel::result_type field;
-                kernel_.zero_mode_strain(context, position, a, b, detail::kernel_output(field));
+                kernel_.zero_mode_strain(
+                    context, position, a, b, libewald::detail::kernel_output(field));
                 for (std::size_t c = 0; c < Kernel::result_type::size; ++c)
                     result.data()[c * 9 + a * 3 + b] = field.data()[c];
             }
-        detail::write_kernel_output(output, result);
+        libewald::detail::write_kernel_output(output, result);
     }
     [[nodiscard]] LIBEWALD_HOST_DEVICE bool zero_mode_is_uniform() const noexcept
     {

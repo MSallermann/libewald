@@ -160,23 +160,25 @@ concept EwaldKernel =
         typename Kernel::source_type;
         typename Kernel::result_type;
         typename Kernel::zero_mode_context_type;
-    } && requires(const Kernel&                                         kernel,
-                  const typename Kernel::coordinate_type&               coordinate,
-                  const typename Kernel::zero_mode_context_type&        context,
-                  const typename Kernel::source_type&                   source,
-                  detail::kernel_output_t<typename Kernel::result_type> result) {
-        { kernel.source_shape() } noexcept -> detail::KernelShape;
-        { kernel.result_shape() } noexcept -> detail::KernelShape;
+    } && requires(const Kernel&                                                   kernel,
+                  const typename Kernel::coordinate_type&                         coordinate,
+                  const typename Kernel::zero_mode_context_type&                  context,
+                  const typename Kernel::source_type&                             source,
+                  libewald::detail::kernel_output_t<typename Kernel::result_type> result) {
+        { kernel.source_shape() } noexcept -> libewald::detail::KernelShape;
+        { kernel.result_shape() } noexcept -> libewald::detail::KernelShape;
         {
             kernel.evaluate_real_space(coordinate, source)
         } -> std::same_as<typename Kernel::result_type>;
-        requires detail::PreparedReciprocalOperator<detail::prepared_reciprocal_operator_t<Kernel>,
-                                                    typename Kernel::source_type,
-                                                    typename Kernel::result_type>;
+        requires libewald::detail::PreparedReciprocalOperator<
+            libewald::detail::prepared_reciprocal_operator_t<Kernel>,
+            typename Kernel::source_type,
+            typename Kernel::result_type>;
         { kernel.prepare_self() } noexcept;
-        requires detail::PreparedOperator<detail::prepared_self_operator_t<Kernel>,
-                                          typename Kernel::source_type,
-                                          typename Kernel::result_type>;
+        requires libewald::detail::PreparedOperator<
+            libewald::detail::prepared_self_operator_t<Kernel>,
+            typename Kernel::source_type,
+            typename Kernel::result_type>;
         { kernel.zero_mode_is_uniform() } noexcept -> std::same_as<bool>;
         { kernel.zero_mode(context, coordinate, result) } noexcept -> std::same_as<void>;
     };

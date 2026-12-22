@@ -156,14 +156,16 @@ TEST_CASE("All-pairs traversal preserves image order and row partitioning", "[re
                             Tensor<Real, 3> displacement;
                             for (std::size_t a = 0; a < 3; ++a)
                                 displacement(a) = positions(target, a) - positions(entry.source, a);
-                            auto image = detail::centered_displacement(cell, displacement);
+                            auto image =
+                                libewald::detail::centered_displacement(cell, displacement);
                             for (std::size_t a = 0; a < 3; ++a)
                                 image(a) += translations[entry.translation](a);
-                            if (detail::squared_norm(image) <= cutoff * cutoff &&
-                                (target != entry.source || !detail::is_zero_vector(image)))
+                            if (libewald::detail::squared_norm(image) <= cutoff * cutoff &&
+                                (target != entry.source ||
+                                 !libewald::summation::is_zero_vector(image)))
                                 expected.emplace_back(entry.source, image);
                         }
-                        detail::visit_real_space_pairs(
+                        libewald::summation::visit_real_space_pairs(
                             cell,
                             cutoff,
                             positions,

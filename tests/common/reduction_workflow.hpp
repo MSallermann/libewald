@@ -98,7 +98,7 @@ struct SumTask
 template <class Buffer, class Executor>
 auto read(const Buffer& buffer, const Executor& executor)
 {
-    using Memory = libewald::detail::ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     std::vector<typename Buffer::value_type> result(buffer.size());
     if constexpr (requires { buffer.download_async(std::span(result), executor); })
     {
@@ -115,7 +115,7 @@ auto read(const Buffer& buffer, const Executor& executor)
 template <libewald::SumExecutionPolicy Executor>
 void check(const Executor& executor)
 {
-    using Memory = libewald::detail::ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     auto sums    = Memory::upload(std::vector<double>(14, -123.0), executor);
     // Seven rows span several GPU warps; uneven term counts exercise lane tails.
     for (const std::size_t terms : {0, 1, 37, 1031})

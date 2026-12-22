@@ -40,7 +40,7 @@ class PreparedMultipoleReciprocalStrain
 {
     static_assert(sizeof...(Ranks) > 0);
     using Real   = typename Interpolation::scalar_type;
-    using Memory = detail::ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     static constexpr std::size_t                         rank_count = sizeof...(Ranks);
     static constexpr std::array<std::size_t, rank_count> ranks{Ranks...};
     static constexpr std::size_t components = (((Ranks + 1) * (Ranks + 2) / 2) + ...);
@@ -56,14 +56,14 @@ class PreparedMultipoleReciprocalStrain
         Tensor<Real, 3> k;
         Real            scale, radial_log_derivative;
     };
-    PeriodicCell<Real>                                        cell_;
-    ParticleMeshParameters<Real>                              parameters_;
-    Real                                                      alpha_;
-    Interpolation                                             interpolation_;
-    std::shared_ptr<const detail::MeshWindow<Real, Executor>> window_;
-    typename Memory::template Buffer<Mode>                    modes_;
-    typename Memory::template Buffer<std::size_t>             points_;
-    typename Memory::template Buffer<Real>                    factors_;
+    PeriodicCell<Real>                                                cell_;
+    ParticleMeshParameters<Real>                                      parameters_;
+    Real                                                              alpha_;
+    Interpolation                                                     interpolation_;
+    std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window_;
+    typename Memory::template Buffer<Mode>                            modes_;
+    typename Memory::template Buffer<std::size_t>                     points_;
+    typename Memory::template Buffer<Real>                            factors_;
     std::shared_ptr<const int> identity_ = std::make_shared<const int>(0);
 
    public:
@@ -288,8 +288,9 @@ class PreparedMultipoleReciprocalStrain
                                weights,
                                parameters_.differentiation,
                                work.partial.data()});
-        e.reduce_sum(
-            1, work.partial.size(), detail::SumStrainBlocks<Real>{work.partial.data(), output});
+        e.reduce_sum(1,
+                     work.partial.size(),
+                     libewald::detail::SumStrainBlocks<Real>{work.partial.data(), output});
     }
 
     template <std::size_t Index>
@@ -309,13 +310,13 @@ class PreparedMultipoleReciprocalStrain
             }
     }
     PreparedMultipoleReciprocalStrain(
-        PeriodicCell<Real>                                        cell,
-        ParticleMeshParameters<Real>                              parameters,
-        Real                                                      alpha,
-        Interpolation                                             interpolation,
-        const Executor&                                           e,
-        FftTransform                                              transform,
-        std::shared_ptr<const detail::MeshWindow<Real, Executor>> window)
+        PeriodicCell<Real>                                                cell,
+        ParticleMeshParameters<Real>                                      parameters,
+        Real                                                              alpha,
+        Interpolation                                                     interpolation,
+        const Executor&                                                   e,
+        FftTransform                                                      transform,
+        std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window)
         : cell_(cell),
           parameters_(parameters),
           alpha_(alpha),
@@ -326,24 +327,25 @@ class PreparedMultipoleReciprocalStrain
             throw std::invalid_argument(
                 "Multipole reciprocal strain requires positive finite alpha");
         if (!window_)
-            window_ = std::make_shared<const detail::MeshWindow<Real, Executor>>(
+            window_ = std::make_shared<const libewald::mesh::MeshWindow<Real, Executor>>(
                 parameters.grid, interpolation_, e, transform);
         std::vector<Mode>        modes;
         std::vector<std::size_t> points;
-        const auto corrections = detail::prepare_mesh_modes(cell,
-                                                            parameters.grid,
-                                                            parameters.cutoffs.reciprocal_space,
-                                                            *window_,
-                                                            e,
-                                                            [&](std::size_t point, const auto& k)
-                                                            {
-                                                                points.push_back(point);
-                                                                modes.push_back({k, {}, {}});
-                                                            });
+        const auto               corrections =
+            libewald::mesh::prepare_mesh_modes(cell,
+                                               parameters.grid,
+                                               parameters.cutoffs.reciprocal_space,
+                                               *window_,
+                                               e,
+                                               [&](std::size_t point, const auto& k)
+                                               {
+                                                   points.push_back(point);
+                                                   modes.push_back({k, {}, {}});
+                                               });
         for (std::size_t i = 0; i < modes.size(); ++i)
         {
             auto&      m  = modes[i];
-            const Real k2 = detail::squared_norm(m.k);
+            const Real k2 = libewald::detail::squared_norm(m.k);
             m.scale = corrections[points[i]] / cell.volume() * Real{4} * std::numbers::pi_v<Real> *
                       std::exp(-k2 / (Real{4} * alpha * alpha)) / k2;
             m.radial_log_derivative = -Real{1} / (Real{2} * alpha * alpha) - Real{2} / k2;

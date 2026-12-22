@@ -19,10 +19,9 @@ extern "C" int omp_get_max_threads();
 extern "C" int omp_get_thread_num();
 #endif
 
-namespace libewald
+namespace libewald::execution
 {
-namespace detail
-{
+
 template <class Executor, SumReductionTask Task>
 void host_reduce_sum(const Executor& executor,
                      std::size_t     rows,
@@ -39,7 +38,6 @@ void host_reduce_sum(const Executor& executor,
                           task.store(row, value);
                       });
 }
-}  // namespace detail
 
 /** @brief Execute indexed callbacks sequentially. */
 class SerialExecutor
@@ -49,7 +47,7 @@ class SerialExecutor
     template <SumReductionTask Task>
     void reduce_sum(std::size_t rows, std::size_t terms, const Task& task) const
     {
-        detail::host_reduce_sum(*this, rows, terms, task);
+        libewald::execution::host_reduce_sum(*this, rows, terms, task);
     }
     /// @brief Return the single available worker.
     [[nodiscard]] constexpr std::size_t concurrency() const noexcept { return 1; }
@@ -90,7 +88,7 @@ class OpenMPExecutor
     template <SumReductionTask Task>
     void reduce_sum(std::size_t rows, std::size_t terms, const Task& task) const
     {
-        detail::host_reduce_sum(*this, rows, terms, task);
+        libewald::execution::host_reduce_sum(*this, rows, terms, task);
     }
     /// @brief No-op: the parallel loop completes before for_each() returns.
     void synchronize() const noexcept {}
@@ -158,4 +156,10 @@ static_assert(HostExecutionPolicy<OpenMPExecutor>);
 static_assert(SumExecutionPolicy<SerialExecutor>);
 static_assert(SumExecutionPolicy<OpenMPExecutor>);
 
+}  // namespace libewald::execution
+// Preserve the established application-facing names.
+namespace libewald
+{
+using execution::OpenMPExecutor;
+using execution::SerialExecutor;
 }  // namespace libewald

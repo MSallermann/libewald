@@ -1,10 +1,10 @@
 #pragma once
-/** @file detail/mesh/prepared_operator.hpp
+/** @file ewald/mesh/prepared_operator.hpp
  * @brief Prepared reciprocal maps and separable operators for prepared reciprocal mesh evaluation.
  */
 #include <libewald/ewald/summation/reciprocal_space.hpp>
 
-namespace libewald::detail
+namespace libewald::mesh
 {
 /** @brief Real source projection followed by a complex field expansion.
  * Source permutation weights belong in source; field contains the phase,
@@ -22,8 +22,8 @@ struct SeparableReciprocalOperator
     {
         using Real = typename Source::value_type;
         Real       pr{}, pi{};
-        const auto ro = logical_offsets<0, S::rank>(sr);
-        const auto io = logical_offsets<0, S::rank>(si);
+        const auto ro = libewald::detail::logical_offsets<0, S::rank>(sr);
+        const auto io = libewald::detail::logical_offsets<0, S::rank>(si);
         for (std::size_t s = 0; s < Source::size; ++s)
         {
             pr += source.data()[s] * sr.data()[ro[s]];
@@ -39,4 +39,4 @@ struct SeparableReciprocalOperator
     }
 };
 
-}  // namespace libewald::detail
+}  // namespace libewald::mesh

@@ -1,13 +1,13 @@
 #pragma once
 
-/** @file detail/mesh/prepare.hpp
+/** @file ewald/mesh/prepare.hpp
  * @brief Executor-resident preparation of independent reciprocal operators.
  */
 #include <exception>
 #include <libewald/execution/memory.hpp>
 #include <mutex>
 
-namespace libewald::detail
+namespace libewald::mesh
 {
 /** @brief Prepare independent modes on the supplied executor and wait for completion.
  * Exceptions from custom kernels are rethrown on the calling thread, rather
@@ -46,11 +46,11 @@ void prepare_modes(std::size_t count, const Executor& executor, const Callback& 
 template <class Operator, class Executor, class Seed>
 auto allocate_prepared_modes(std::size_t count, const Executor& executor, const Seed& seed)
 {
-    using Memory = ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     if constexpr (std::default_initializable<Operator>)
         return Memory::template allocate<Operator>(count, executor);
     else
         return Memory::upload(
             count ? std::vector<Operator>(count, seed()) : std::vector<Operator>{}, executor);
 }
-}  // namespace libewald::detail
+}  // namespace libewald::mesh

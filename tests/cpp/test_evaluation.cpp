@@ -10,6 +10,17 @@
 #endif
 #include "../common/coupled_yukawa_cuda.hpp"
 using namespace libewald;
+// Subsystem names and the established facade must denote the same types. Using
+// declarations (rather than wrapper classes) preserve deduction and specialization.
+static_assert(std::same_as<OpenMPExecutor, execution::OpenMPExecutor>);
+static_assert(std::same_as<SerialExecutor, execution::SerialExecutor>);
+static_assert(std::same_as<CoulombPotentialKernel<>, kernels::CoulombPotentialKernel<>>);
+static_assert(std::same_as<CartesianMultipoleKernel<1>, kernels::CartesianMultipoleKernel<1>>);
+static_assert(std::same_as<GridShape, mesh::GridShape>);
+static_assert(std::same_as<DynamicBSplineInterpolation<>, mesh::DynamicBSplineInterpolation<>>);
+#ifdef LIBEWALD_HAS_FFTW
+static_assert(std::same_as<FftwBackend<>, backends::FftwBackend<>>);
+#endif
 // A borrowed context must reject both mutable and const temporaries.
 static_assert(std::is_constructible_v<ContextView, MultipoleZeroModeContext<>&>);
 static_assert(std::is_constructible_v<ContextView, const MultipoleZeroModeContext<>&>);
@@ -32,6 +43,35 @@ void same(const A& a, const B& b)
                     Catch::Approx(b[i].data()[j]).margin(std::same_as<R, float> ? 3e-5 : 3e-12));
 }
 }  // namespace
+TEST_CASE("Subsystem types compose with the public prepared-plan facade",
+          "[evaluation][namespaces]")
+{
+    Tensor<double, 3, 3> lattice;
+    for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 6;
+    const PeriodicCell              cell(lattice);
+    const execution::OpenMPExecutor executor{1};
+    // Both names retain class template argument deduction and produce identical
+    // concrete kernels, so they can be mixed in one runtime field list.
+    const kernels::CoulombPotentialKernel named_kernel{0.8};
+    const CoulombPotentialKernel          legacy_kernel{0.8};
+    static_assert(std::same_as<decltype(named_kernel), decltype(legacy_kernel)>);
+    const std::vector<FieldKernel<>> kernels{named_kernel, legacy_kernel};
+    PreparedPlan                     plan(cell, EwaldCutoffs<>{4, 5}, kernels, executor);
+    auto                             work = plan.make_workspace(executor);
+    TensorField<double, 3>           positions(2);
+    positions(1, 0) = 1.5;
+    TensorField<double> charges(2), named(2), legacy(2);
+    charges(0) = 1;
+    charges(1) = -1;
+    const std::array outputs{FieldOutput<double>{named.view()}, FieldOutput<double>{legacy.view()}};
+    plan.evaluate_into(
+        positions.view(), charges.view(), outputs, work, AllPairsNeighborList(2), executor);
+    REQUIRE(std::isfinite(named(0)));
+    REQUIRE(named(0) == legacy(0));
+    REQUIRE(named(1) == legacy(1));
+    REQUIRE(named(0) == Catch::Approx(-named(1)));
+}
+
 TEST_CASE("Field kernels report mesh interpolation requirements before preparation", "[evaluation]")
 {
     const FieldKernel<double> scalar{CoulombPotentialKernel<double>(.7)};
@@ -47,15 +87,15 @@ TEST_CASE("Field kernels report mesh interpolation requirements before preparati
 TEST_CASE("Host preparation propagates worker errors", "[evaluation]")
 {
     const OpenMPExecutor executor(2);
-    REQUIRE_THROWS_AS(
-        detail::prepare_modes(8,
-                              executor,
-                              [](std::size_t index)
-                              {
-                                  if (index == 3)
-                                      throw std::invalid_argument("Invalid custom operator");
-                              }),
-        std::invalid_argument);
+    REQUIRE_THROWS_AS(libewald::mesh::prepare_modes(8,
+                                                    executor,
+                                                    [](std::size_t index)
+                                                    {
+                                                        if (index == 3)
+                                                            throw std::invalid_argument(
+                                                                "Invalid custom operator");
+                                                    }),
+                      std::invalid_argument);
 }
 
 TEST_CASE("Mesh windows survive cell changes while cutoff modes change", "[evaluation]")
@@ -76,7 +116,7 @@ TEST_CASE("Mesh windows survive cell changes while cutoff modes change", "[evalu
     const GridShape            grid{12, 12, 12};
     Tensor<double, 3, 3>       lattice{};
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 6;
-    using Geometry = detail::evaluation::Geometry<double, OpenMPExecutor, CountedInterpolation>;
+    using Geometry = libewald::evaluation::Geometry<double, OpenMPExecutor, CountedInterpolation>;
     const Geometry original(
         PeriodicCell<double>(lattice), {3, 2}, grid, interpolation, true, executor);
     REQUIRE(calls == grid.point_count());
@@ -88,11 +128,11 @@ TEST_CASE("Mesh windows survive cell changes while cutoff modes change", "[evalu
     std::size_t old_active = 0, new_active = 0;
     for (std::size_t index = 0; index < grid.point_count(); ++index)
     {
-        const auto frequency = detail::grid_frequency(
+        const auto frequency = libewald::mesh::grid_frequency(
             grid, index / (grid.y * grid.z), (index / grid.z) % grid.y, index % grid.z);
-        const auto wavevector = detail::integer_combination(
+        const auto wavevector = libewald::detail::integer_combination(
             changed_cell.reciprocal_lattice(), frequency.x, frequency.y, frequency.z);
-        const bool active = index != 0 && detail::squared_norm(wavevector) <= 4;
+        const bool active = index != 0 && libewald::detail::squared_norm(wavevector) <= 4;
         old_active += original.host_c[index] != 0;
         new_active += changed.host_c[index] != 0;
         if (active)
@@ -118,16 +158,16 @@ TEST_CASE("Cached invalid mesh windows are rejected only when active", "[evaluat
             return frequency.x == 3 ? 0 : 1;
         }
     };
-    const OpenMPExecutor                             executor(2);
-    const GridShape                                  grid{12, 12, 12};
-    const detail::MeshWindow<double, OpenMPExecutor> window(grid, Window{}, executor);
-    Tensor<double, 3, 3>                             lattice{};
+    const OpenMPExecutor                                     executor(2);
+    const GridShape                                          grid{12, 12, 12};
+    const libewald::mesh::MeshWindow<double, OpenMPExecutor> window(grid, Window{}, executor);
+    Tensor<double, 3, 3>                                     lattice{};
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 6;
     const auto visitor = [](std::size_t, const auto&) {};
-    REQUIRE_NOTHROW(detail::prepare_mesh_modes(
+    REQUIRE_NOTHROW(libewald::mesh::prepare_mesh_modes(
         PeriodicCell<double>(lattice), grid, 2.0, window, executor, visitor));
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = 12;
-    REQUIRE_THROWS_AS(detail::prepare_mesh_modes(
+    REQUIRE_THROWS_AS(libewald::mesh::prepare_mesh_modes(
                           PeriodicCell<double>(lattice), grid, 2.0, window, executor, visitor),
                       std::invalid_argument);
 }

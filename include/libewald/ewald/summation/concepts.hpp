@@ -9,11 +9,11 @@
 #include <libewald/ewald/summation/self_correction.hpp>
 #include <libewald/ewald/summation/zero_mode.hpp>
 
-namespace libewald::detail
+namespace libewald::summation
 {
 /** @brief Kernel accepted by every contribution of a complete Ewald evaluation. */
 template <class Kernel>
 concept EwaldSummationKernel =
     RealSpaceSummationKernel<Kernel> && ReciprocalSpaceSummationKernel<Kernel> &&
     SelfCorrectionKernel<Kernel> && ZeroModeKernel<Kernel>;
-}  // namespace libewald::detail
+}  // namespace libewald::summation

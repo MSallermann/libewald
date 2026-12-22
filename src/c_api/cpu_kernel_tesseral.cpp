@@ -3,7 +3,7 @@
 #include "handles.hpp"
 #include "multipole_dispatch.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 ew_status cpu_tesseral_kernel(double         alpha,
                               unsigned       order,

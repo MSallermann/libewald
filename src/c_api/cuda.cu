@@ -4,7 +4,7 @@
 #include "neighbors.hpp"
 #include "prepared_plan.hpp"
 using namespace libewald;
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 std::unique_ptr<ew_plan> make_cuda_plan(const ew_cell&         c,
                                         const ew_plan_options& o,
                                         ew_kernel* const*      k,

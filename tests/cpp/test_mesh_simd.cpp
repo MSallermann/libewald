@@ -288,11 +288,11 @@ TEST_CASE("SIMD gathers read native real and complex spatial rows", "[mesh][simd
                 SpatialView<Real> mesh(storage.data(), grid, 10, kind);
                 for (std::size_t i = 0; i < mesh.size(); ++i)
                     mesh.real(i) = Real(std::sin(.17 * double(i)));
-                detail::submit_mesh_gather(
+                libewald::mesh::submit_mesh_gather(
                     BSplineMeshInterpolation<5, Real>{}, cell, grid, positions, mesh, expected, e);
                 const auto verify = [&](const auto& interpolation)
                 {
-                    detail::submit_mesh_gather(
+                    libewald::mesh::submit_mesh_gather(
                         interpolation, cell, grid, positions, mesh, actual, e);
                     for (std::size_t i = 0; i < 350; ++i)
                         REQUIRE(actual.data()[i] ==
@@ -338,10 +338,10 @@ TEST_CASE("SIMD charge bundles support spectral and mesh derivatives", "[mesh][s
     Tensor<double, 3, 3> lattice{};
     for (std::size_t a = 0; a < 3; ++a) lattice(a, a) = 6;
     lattice(0, 1) = .3;
-    const PeriodicCell                              cell(lattice);
-    TensorField<double, 3>                          positions(35);
-    detail::field_for_tensor_t<Scalar::source_type> sources(35);
-    detail::field_for_tensor_t<Scalar::result_type> expected(35), actual(35);
+    const PeriodicCell                                        cell(lattice);
+    TensorField<double, 3>                                    positions(35);
+    libewald::detail::field_for_tensor_t<Scalar::source_type> sources(35);
+    libewald::detail::field_for_tensor_t<Scalar::result_type> expected(35), actual(35);
     for (std::size_t p = 0; p < positions.size(); ++p)
     {
         for (std::size_t a = 0; a < 3; ++a) positions(p, a) = 3 + 2.5 * std::sin(.43 * p + a);

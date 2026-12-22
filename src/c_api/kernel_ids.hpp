@@ -3,7 +3,7 @@
 #include <concepts>
 #include <cstddef>
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 // Keep this header lightweight: API and plan translation units need the ids
 // and schema names, but do not need to parse any built-in kernel implementation.
@@ -34,4 +34,4 @@ const char* yukawa_schema()
 {
     return (std::same_as<R, float>) ? "libewald.yukawa.f32.v1" : "libewald.yukawa.f64.v1";
 }
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

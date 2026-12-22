@@ -16,30 +16,32 @@
 namespace libewald
 {
 
-namespace detail
+namespace summation
 {
 /// @brief Kernel supplying a prepared self map.
 template <class Kernel>
-concept SelfCorrectionKernel = EwaldKernel<Kernel> && TensorArgument<typename Kernel::result_type>;
+concept SelfCorrectionKernel =
+    EwaldKernel<Kernel> && libewald::detail::TensorArgument<typename Kernel::result_type>;
 
 // Uniform operators are evaluated once on the host. CUDA captures their values;
 // synchronous host execution can borrow them. Particle tensors stay in place.
 template <class Kernel, class Sources, class Results, class Executor, bool Add>
 struct SelfAndZeroCorrection
 {
-    using Memory = ExecutionMemory<Executor>;
-    typename Memory::template Capture<prepared_self_operator_t<Kernel>> self_operator;
-    typename Memory::template Capture<typename Kernel::result_type>     zero_value;
-    Sources                                                             sources;
-    Results                                                             results;
+    using Memory = libewald::execution::Memory<Executor>;
+    typename Memory::template Capture<libewald::detail::prepared_self_operator_t<Kernel>>
+                                                                    self_operator;
+    typename Memory::template Capture<typename Kernel::result_type> zero_value;
+    Sources                                                         sources;
+    Results                                                         results;
 
     LIBEWALD_HOST_DEVICE void operator()(std::size_t particle) const
     {
         using Result            = typename Kernel::result_type;
         const auto self_value   = self_operator.apply(sources[particle]);
         auto       result       = results[particle];
-        const auto offsets      = logical_offsets<0, Result::rank>(result);
-        const auto zero_offsets = logical_offsets<0, Result::rank>(zero_value);
+        const auto offsets      = libewald::detail::logical_offsets<0, Result::rank>(result);
+        const auto zero_offsets = libewald::detail::logical_offsets<0, Result::rank>(zero_value);
         for (std::size_t c = 0; c < Result::size; ++c)
         {
             const auto value = -self_value.data()[c] + zero_value.data()[zero_offsets[c]];
@@ -50,7 +52,7 @@ struct SelfAndZeroCorrection
         }
     }
 };
-}  // namespace detail
+}  // namespace summation
 
 /**
  * @brief Evaluate the reciprocal-space self-interaction correction.
@@ -76,14 +78,15 @@ struct SelfAndZeroCorrection
  * host; CUDA copies it into the queued task. Keep source/output storage alive
  * until executor.synchronize(); inputs must not alias outputs.
  */
-template <detail::SelfCorrectionKernel Kernel,
-          detail::TensorFieldArgument  SourceField,
-          ExecutionPolicy              Executor>
-    requires(detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
-void self_correction_into(const Kernel&                                                 kernel,
-                          const SourceField&                                            sources,
-                          detail::field_view_for_tensor_t<typename Kernel::result_type> results,
-                          const Executor&                                               executor)
+template <libewald::summation::SelfCorrectionKernel Kernel,
+          libewald::detail::TensorFieldArgument     SourceField,
+          ExecutionPolicy                           Executor>
+    requires(libewald::detail::field_matches_tensor<SourceField, typename Kernel::source_type>())
+void self_correction_into(
+    const Kernel&                                                           kernel,
+    const SourceField&                                                      sources,
+    libewald::detail::field_view_for_tensor_t<typename Kernel::result_type> results,
+    const Executor&                                                         executor)
 {
     using result_type = typename Kernel::result_type;
     if (sources.size() != results.size())
@@ -97,14 +100,14 @@ void self_correction_into(const Kernel&                                         
 
     const auto        self_operator = kernel.prepare_self();
     const result_type zero{};
-    const auto        source_view = detail::borrow_field(sources);
-    executor.for_each(
-        sources.size(),
-        detail::SelfAndZeroCorrection<Kernel,
-                                      decltype(source_view),
-                                      decltype(results),
-                                      Executor,
-                                      false>{self_operator, zero, source_view, results});
+    const auto        source_view = libewald::detail::borrow_field(sources);
+    executor.for_each(sources.size(),
+                      libewald::summation::SelfAndZeroCorrection<Kernel,
+                                                                 decltype(source_view),
+                                                                 decltype(results),
+                                                                 Executor,
+                                                                 false>{
+                          self_operator, zero, source_view, results});
 }
 
 }  // namespace libewald

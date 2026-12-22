@@ -9,7 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <libewald/core/tensor.hpp>
-#include <libewald/core/tensor_contraction.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <numbers>
 #include <stdexcept>
 
@@ -133,18 +133,16 @@ class PeriodicCell
     }
 
    private:
-    // These are always contiguous 3x3 matrix-vector products. Express their
-    // fixed indices directly instead of passing an indirect contraction layout
-    // through every periodic-image calculation. Preserve accumulation order.
+    // Contiguous matrix rows use the fixed three-component dot product, avoiding
+    // a general contraction layout in every periodic-image calculation.
     [[nodiscard]] LIBEWALD_HOST_DEVICE static vector_type transform(
         const matrix_type& matrix, const vector_type& vector) noexcept
     {
         vector_type result;
         for (std::size_t row = 0; row < 3; ++row)
         {
-            result(row) += matrix(row, 0) * vector(0);
-            result(row) += matrix(row, 1) * vector(1);
-            result(row) += matrix(row, 2) * vector(2);
+            const TensorView<const Real, 3> matrix_row(matrix.data() + 3 * row);
+            result(row) = tensor_dot(matrix_row, vector);
         }
         return result;
     }

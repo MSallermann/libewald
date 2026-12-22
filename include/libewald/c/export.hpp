@@ -4,8 +4,8 @@
  * Compile factories with the selected executor's toolchain (nvcc for CUDA).
  * The library owns successful exports and calls their destruction callbacks.
  */
-#include <libewald/detail/c_bridge/conversion.hpp>
-#include <libewald/detail/c_bridge/reciprocal_strain.hpp>
+#include <libewald/c/bridge/conversion.hpp>
+#include <libewald/c/bridge/reciprocal_strain.hpp>
 #include <libewald/ewald/spatial_derivatives.hpp>
 
 #ifndef LIBEWALD_MAX_BUILTIN_DERIVATIVE_ORDER
@@ -21,16 +21,16 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
 
 namespace detail
 {
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 template <class K, class E>
 struct Export
 {
     using R         = libewald::detail::kernel_scalar_t<K>;
     using I         = DynamicBSplineInterpolation<R>;
-    using Interface = libewald::detail::evaluation::KernelInterface<R, E, I>;
-    using Model     = libewald::detail::evaluation::KernelModel<K, E, I>;
-    using Scratch   = libewald::detail::evaluation::Scratch<E>;
+    using Interface = libewald::evaluation::KernelInterface<R, E, I>;
+    using Model     = libewald::evaluation::KernelModel<K, E, I>;
+    using Scratch   = libewald::evaluation::Scratch<E>;
     using Context   = typename K::zero_mode_context_type;
 
     static ew_status unsupported_derivative_order() noexcept
@@ -120,7 +120,7 @@ struct Export
 
     static ew_status invoke(void* object, ew_kernel_operation operation, ew_kernel_call* a) noexcept
     {
-        namespace bridge = libewald::detail::c_api;
+        namespace bridge = libewald::c_api::bridge;
         return bridge::protect(
             [&]
             {
@@ -212,7 +212,7 @@ struct Export
 template <class Executor, class Factory>
 ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& factory) noexcept
 {
-    namespace bridge = libewald::detail::c_api;
+    namespace bridge = libewald::c_api::bridge;
     if (out) *out = nullptr;
     return bridge::protect(
         [&]
@@ -274,7 +274,7 @@ ew_status export_kernel(ew_kernel** out, const char* context_schema, Factory&& f
 template <class Factory>
 ew_status export_context(ew_context** out, const char* context_schema, Factory&& factory) noexcept
 {
-    namespace bridge = libewald::detail::c_api;
+    namespace bridge = libewald::c_api::bridge;
     if (out) *out = nullptr;
     return bridge::protect(
         [&]

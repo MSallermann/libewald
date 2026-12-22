@@ -4,10 +4,10 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstddef>
-#include <libewald/detail/mesh/tasks.hpp>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
+#include <libewald/ewald/mesh/tasks.hpp>
 #include <libewald/execution/host.hpp>
 #include <numbers>
 #include <vector>
@@ -239,7 +239,7 @@ TEST_CASE("Separable B-spline gathers preserve assignment adjointness", "[mesh_i
             REQUIRE(result(p, c) == Catch::Approx(reference(c)).epsilon(0).margin(2.e-14));
             particle_dot += sources(p, c) * result(p, c);
         }
-        libewald::detail::gather_particle<true>(
+        libewald::mesh::gather_particle<true>(
             interpolation, cell, shape, shape.point_count(), positions[p], mesh, result[p]);
         for (std::size_t c = 0; c < 3; ++c)
             REQUIRE(result(p, c) == Catch::Approx(2 * reference(c)).epsilon(0).margin(4.e-14));
@@ -268,14 +268,14 @@ TEST_CASE("Mesh rows preserve padded and interleaved periodic addressing", "[mes
         }
     for (std::size_t p = 0; p < 2; ++p)
     {
-        detail::scatter_particle(interpolation,
-                                 cell,
-                                 shape,
-                                 shape.point_count(),
-                                 positions[p],
-                                 sources[p],
-                                 mesh,
-                                 detail::AddMeshValue{});
+        libewald::mesh::scatter_particle(interpolation,
+                                         cell,
+                                         shape,
+                                         shape.point_count(),
+                                         positions[p],
+                                         sources[p],
+                                         mesh,
+                                         libewald::execution::AddMeshValue{});
         interpolation.for_each_point(cell,
                                      shape,
                                      positions[p],
@@ -290,7 +290,7 @@ TEST_CASE("Mesh rows preserve padded and interleaved periodic addressing", "[mes
         REQUIRE(mesh.real(i) == Catch::Approx(reference.real(i)).epsilon(0).margin(2.e-14));
     for (std::size_t p = 0; p < 2; ++p)
     {
-        detail::gather_particle(
+        libewald::mesh::gather_particle(
             interpolation, cell, shape, shape.point_count(), positions[p], mesh, result[p]);
         Tensor<double, 3> expected{};
         interpolation.for_each_point(
@@ -353,13 +353,13 @@ TEST_CASE("Host component assignment preserves strided sources and periodic coll
                             });
                     for (std::size_t threads : {1, 2, 4})
                     {
-                        detail::submit_mesh_scatter(interpolation,
-                                                    cell,
-                                                    grid,
-                                                    positions.view(),
-                                                    sources,
-                                                    mesh,
-                                                    OpenMPExecutor(threads));
+                        libewald::mesh::submit_mesh_scatter(interpolation,
+                                                            cell,
+                                                            grid,
+                                                            positions.view(),
+                                                            sources,
+                                                            mesh,
+                                                            OpenMPExecutor(threads));
                         for (std::size_t i = 0; i < mesh.size(); ++i)
                             REQUIRE(mesh.real(i) == reference[i]);
                     }

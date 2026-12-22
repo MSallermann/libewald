@@ -73,9 +73,9 @@ struct ScaledCoulombKernel
 }  // namespace
 
 static_assert(libewald::EwaldKernel<ScaledCoulombKernel>);
-static_assert(libewald::detail::RealSpaceSummationKernel<ScaledCoulombKernel>);
-static_assert(libewald::detail::ReciprocalSpaceSummationKernel<ScaledCoulombKernel>);
-static_assert(libewald::detail::SelfCorrectionKernel<ScaledCoulombKernel>);
+static_assert(libewald::summation::RealSpaceSummationKernel<ScaledCoulombKernel>);
+static_assert(libewald::summation::ReciprocalSpaceSummationKernel<ScaledCoulombKernel>);
+static_assert(libewald::summation::SelfCorrectionKernel<ScaledCoulombKernel>);
 
 TEST_CASE("Ewald sums use direct pair evaluation", "[kernel][contraction]")
 {

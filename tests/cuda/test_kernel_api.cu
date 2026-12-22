@@ -524,7 +524,7 @@ void check_real_fft(const GpuExecutor& gpu)
 template <class Kernel>
 void check_strain_preparation(const GpuExecutor& gpu, FftTransform kind = FftTransform::complex)
 {
-    using Real = detail::kernel_scalar_t<Kernel>;
+    using Real = libewald::detail::kernel_scalar_t<Kernel>;
     const OpenMPExecutor cpu(2);
     Tensor<Real, 3, 3>   lattice{};
     for (std::size_t axis = 0; axis < 3; ++axis) lattice(axis, axis) = Real{6};
@@ -592,10 +592,10 @@ void check_factored_strain(const GpuExecutor& gpu, FftTransform transform)
         for (std::size_t c = 0; c < size; ++c)
             for (std::size_t i = 0; i < stored.point_count(); ++i)
             {
-                const auto f = detail::grid_frequency(parameters.grid,
-                                                      i / (stored.y * stored.z),
-                                                      (i / stored.z) % stored.y,
-                                                      i % stored.z);
+                const auto f = libewald::mesh::grid_frequency(parameters.grid,
+                                                              i / (stored.y * stored.z),
+                                                              (i / stored.z) % stored.y,
+                                                              i % stored.z);
                 const R    phase =
                     R(rank) * (.13f * f.x + .27f * f.y - .19f * f.z) + R(c) * .03f * f.x;
                 values.real(c * stored.point_count() + i)      = .02f * R(c + 1) * std::cos(phase);
@@ -634,8 +634,8 @@ void check_parallel_realspace(const GpuExecutor& gpu, const Kernel& kernel, std:
     using R          = typename Kernel::source_type::value_type;
     using Source     = typename Kernel::source_type;
     using Result     = typename Kernel::result_type;
-    using SourceView = detail::field_view_for_tensor_t<Source>;
-    using ResultView = detail::field_view_for_tensor_t<Result>;
+    using SourceView = libewald::detail::field_view_for_tensor_t<Source>;
+    using ResultView = libewald::detail::field_view_for_tensor_t<Result>;
     Tensor<R, 3, 3> lattice{};
     for (int a = 0; a < 3; ++a) lattice(a, a) = R{8};
     lattice(0, 1) = R{.3};
@@ -693,25 +693,25 @@ void check_parallel_realspace(const GpuExecutor& gpu, const Kernel& kernel, std:
     {
         const auto run = [&]<bool Add>()
         {
-            using Reference = detail::RealSpaceTarget<Kernel,
-                                                      decltype(positions.view()),
-                                                      SourceView,
-                                                      ExternalNeighborList,
-                                                      ResultView,
-                                                      SerialExecutor,
-                                                      Add>;
+            using Reference = libewald::summation::RealSpaceTarget<Kernel,
+                                                                   decltype(positions.view()),
+                                                                   SourceView,
+                                                                   ExternalNeighborList,
+                                                                   ResultView,
+                                                                   SerialExecutor,
+                                                                   Add>;
             cpu.for_each(
                 n,
                 Reference{
                     cell, kernel, R{3}, positions.view(), source_view, rows, expected_view, {}});
-            detail::submit_real_space_targets<Add>(cell,
-                                                   kernel,
-                                                   R{3},
-                                                   device_positions,
-                                                   device_sources,
-                                                   device_rows,
-                                                   device_results,
-                                                   gpu);
+            libewald::summation::submit_real_space_targets<Add>(cell,
+                                                                kernel,
+                                                                R{3},
+                                                                device_positions,
+                                                                device_sources,
+                                                                device_rows,
+                                                                device_results,
+                                                                gpu);
         };
         if (pass == 0)
             run.template operator()<false>();
@@ -811,14 +811,14 @@ void check_parallel_gather(const GpuExecutor& gpu)
                             gpuMemcpyHostToDevice));
             const auto run = [&]<bool Add>()
             {
-                detail::submit_mesh_gather<Add>(interpolation,
-                                                cell,
-                                                shape,
-                                                positions.view(),
-                                                mesh,
-                                                expected_view,
-                                                SerialExecutor{});
-                detail::submit_device_gather<Tensor<R, Components>, Add>(
+                libewald::mesh::submit_mesh_gather<Add>(interpolation,
+                                                        cell,
+                                                        shape,
+                                                        positions.view(),
+                                                        mesh,
+                                                        expected_view,
+                                                        SerialExecutor{});
+                libewald::mesh::submit_device_gather<Tensor<R, Components>, Add>(
                     interpolation, cell, shape, device_positions, output_view, device_mesh, gpu);
             };
             run.template operator()<false>();

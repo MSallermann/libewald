@@ -60,7 +60,7 @@ LIBEWALD_HOST_DEVICE auto real_space(
              ? Real{-1}
              : Real{1});
     return reference::short_range_cartesian_derivative<M + D>(
-        libewald::detail::prepare_short_range<M + D>(kernel.alpha(), r), sign);
+        libewald::kernels::prepare_short_range<M + D>(kernel.alpha(), r), sign);
 }
 template <std::size_t M, std::size_t D, class Real>
 LIBEWALD_HOST_DEVICE auto real_space(
@@ -76,7 +76,7 @@ LIBEWALD_HOST_DEVICE auto real_space(
              ? Real{-1}
              : Real{1});
     return reference::packed_short_range_operator<D, M>(
-        libewald::detail::prepare_short_range<M + D>(kernel.alpha(), r), sign);
+        libewald::kernels::prepare_short_range<M + D>(kernel.alpha(), r), sign);
 }
 template <std::size_t M, std::size_t D, class Real>
 LIBEWALD_HOST_DEVICE auto real_space(
@@ -92,7 +92,7 @@ LIBEWALD_HOST_DEVICE auto real_space(
              ? Real{-1}
              : Real{1});
     return reference::tesseral_short_range_operator<D, M>(
-        libewald::detail::prepare_short_range<M + D>(kernel.alpha(), r), sign);
+        libewald::kernels::prepare_short_range<M + D>(kernel.alpha(), r), sign);
 }
 
 template <class Kernel, class Operator, class Source>

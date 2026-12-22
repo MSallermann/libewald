@@ -6,13 +6,13 @@
 #include <libewald/execution/memory.hpp>
 #include <span>
 
-namespace libewald::detail
+namespace libewald::evaluation
 {
 /** @brief Internal reusable FFT buffers for the prepared PME workflow. */
 template <class Backend, class Executor>
 class FftWorkspace
 {
-    using Memory = ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
 
    public:
     using buffer_type = typename Backend::buffer_type;
@@ -54,4 +54,4 @@ class FftWorkspace
     buffer_type                                 source_, result_;
     typename Memory::template Buffer<std::byte> scratch_;
 };
-}  // namespace libewald::detail
+}  // namespace libewald::evaluation

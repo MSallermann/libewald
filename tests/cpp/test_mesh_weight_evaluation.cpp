@@ -66,7 +66,7 @@ TensorField<double, 3> mesh_positions()
 template <class Kernel>
 auto mesh_sources()
 {
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
     for (std::size_t p = 0; p < 3; ++p)
         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
             sources[p].data()[c] = .025 * (static_cast<int>((p * 5 + c * 3) % 11) - 5);
@@ -96,7 +96,7 @@ auto direct_reciprocal(const Kernel&                 kernel,
                               std::vector<FieldKernel<double>>{kernel},
                               executor);
     auto                 work = plan.make_workspace(executor);
-    detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> results(positions.size());
     plan.evaluate_into(positions.view(),
                        sources.view(),
                        std::array{FieldOutput<double>{results.view()}},
@@ -130,8 +130,8 @@ void check_mesh_energy_force(FftTransform transform)
     auto                 plan      = mesh_plan(kernel, {20, 22, 24}, 7, transform);
     const OpenMPExecutor executor(1);
     auto                 work = plan.make_workspace(executor);
-    detail::field_for_tensor_t<typename Bundle::result_type> values(positions.size());
-    const auto                                               evaluate = [&]
+    libewald::detail::field_for_tensor_t<typename Bundle::result_type> values(positions.size());
+    const auto                                                         evaluate = [&]
     {
         plan.evaluate_into(positions.view(),
                            sources.view(),
@@ -167,8 +167,9 @@ void check_mesh_energy_force(FftTransform transform)
             double                       force = 0;
             for (std::size_t c = 0; c < Base::source_type::size; ++c)
             {
-                const auto cartesian = detail::spatial_derivative::ordered_component_index(
-                    detail::spatial_derivative::component_index(Rank, c));
+                const auto cartesian =
+                    libewald::detail::spatial_derivative::ordered_component_index(
+                        libewald::detail::spatial_derivative::component_index(Rank, c));
                 force -= weights[c] * sources[p].data()[c] *
                          reference(p, Bundle::result_layout::component_for(cartesian, derivative));
             }
@@ -248,9 +249,9 @@ struct MatrixKernel
     bool zero_mode_is_uniform() const noexcept { return true; }
     void zero_mode(const zero_mode_context_type&,
                    const coordinate_type&,
-                   detail::kernel_output_t<result_type> output) const noexcept
+                   libewald::detail::kernel_output_t<result_type> output) const noexcept
     {
-        detail::write_kernel_output(output, result_type{});
+        libewald::detail::write_kernel_output(output, result_type{});
     }
 
     struct Prepared
@@ -267,7 +268,7 @@ struct MatrixKernel
             for (std::size_t c = 0; c < 4; ++c)
                 core[c] = radial * ((c + 1.) * first + (.3 - .2 * c) * b);
             SplitComplexOperator<result_type> result{};
-            constexpr auto count = detail::spatial_derivative::power_of_three<Order>();
+            constexpr auto count = libewald::detail::spatial_derivative::power_of_three<Order>();
             for (std::size_t c = 0; c < result_type::size; ++c)
             {
                 const auto base = c / count;
@@ -360,10 +361,10 @@ TEST_CASE("Row-contracted differential meshes preserve wrapped multi-channel ste
             CAPTURE(transform, partitions);
             std::vector<double> storage(4 * points);
             SpatialView<double> mesh(storage.data(), grid, 2, transform);
-            detail::DifferentialScatter<BSplineMeshInterpolation<5>,
-                                        decltype(map),
-                                        decltype(positions.view()),
-                                        decltype(sources.view())>
+            libewald::mesh::DifferentialScatter<BSplineMeshInterpolation<5>,
+                                                decltype(map),
+                                                decltype(positions.view()),
+                                                decltype(sources.view())>
                 scatter{interpolation,
                         cell,
                         grid,
@@ -373,7 +374,7 @@ TEST_CASE("Row-contracted differential meshes preserve wrapped multi-channel ste
                         sources.view(),
                         partitions};
             for (std::size_t i = 0; i < positions.size() * partitions; ++i)
-                scatter(i, mesh, detail::AddMeshValue{});
+                scatter(i, mesh, libewald::execution::AddMeshValue{});
             for (std::size_t i = 0; i < expected.size(); ++i)
                 REQUIRE(mesh.real(i) == Catch::Approx(expected[i]).epsilon(1.e-12).margin(1.e-14));
 
@@ -388,12 +389,12 @@ TEST_CASE("Row-contracted differential meshes preserve wrapped multi-channel ste
                     [&](std::size_t point, std::size_t in, std::size_t out, double weight)
                     { reference(p, out) += weight * mesh.real(in * points + point); });
             }
-            detail::DifferentialGather<BSplineMeshInterpolation<5>,
-                                       decltype(map),
-                                       decltype(positions.view()),
-                                       decltype(actual.view()),
-                                       Tensor<double, 2>,
-                                       false>
+            libewald::mesh::DifferentialGather<BSplineMeshInterpolation<5>,
+                                               decltype(map),
+                                               decltype(positions.view()),
+                                               decltype(actual.view()),
+                                               Tensor<double, 2>,
+                                               false>
                 gather{interpolation,
                        cell,
                        grid,

@@ -13,7 +13,7 @@
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/execution/host.hpp>
 
-namespace libewald
+namespace libewald::backends
 {
 /** @brief Adapter from libewald's host FFT interface to FFTW. */
 template <std::floating_point Real = double>
@@ -182,4 +182,9 @@ class FftwBackend
 static_assert(FftBackendFor<FftwBackend<>, OpenMPExecutor>);
 static_assert(FftBackendFor<FftwBackend<float>, SerialExecutor>);
 
+}  // namespace libewald::backends
+// Preserve the established application-facing names.
+namespace libewald
+{
+using backends::FftwBackend;
 }  // namespace libewald

@@ -19,8 +19,9 @@ void check_radial_difference()
          {std::size_t{0}, std::size_t{1}, width, width + 1, 2 * width + 3})
     {
         // Component-major tiles exercise both vector blocks and scalar tails.
-        libewald::detail::RealSpaceTileField<typename Kernel::coordinate_type> coordinates(count);
-        libewald::detail::RealSpaceTileField<typename Kernel::source_type>     moments(count);
+        libewald::summation::RealSpaceTileField<typename Kernel::coordinate_type> coordinates(
+            count);
+        libewald::summation::RealSpaceTileField<typename Kernel::source_type> moments(count);
         auto r = coordinates.view(count);
         auto s = moments.view(count);
         for (std::size_t i = 0; i < count; ++i)

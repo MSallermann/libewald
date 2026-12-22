@@ -5,7 +5,7 @@
 #include "kernel_extension.hpp"
 #include "kernel_extensions.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 extern "C" ew_status ew_coulomb_create(const ew_coulomb_kernel_options* options, ew_kernel** result)
 {

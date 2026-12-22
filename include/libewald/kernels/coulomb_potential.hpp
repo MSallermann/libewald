@@ -13,9 +13,10 @@
 #include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/tensor.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <numbers>
 
-namespace libewald
+namespace libewald::kernels
 {
 /**
  * @brief Gaussian Ewald splitting of the Coulomb potential kernel.
@@ -87,7 +88,7 @@ class CoulombPotentialKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
-        const Real radius_squared = squared_norm(r);
+        const Real radius_squared = tensor_dot(r, r);
         assert(radius_squared > Real{0});
         const Real radius = std::sqrt(radius_squared);
 
@@ -100,7 +101,7 @@ class CoulombPotentialKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
         const coordinate_type& wavevector) const noexcept
     {
-        const Real wavevector_squared = squared_norm(wavevector);
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > Real{0});
 
         DenseReciprocalOperator<result_type, result_type> result;
@@ -119,7 +120,7 @@ class CoulombPotentialKernel
                                std::size_t            column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const Real radius_squared = squared_norm(displacement);
+        const Real radius_squared = tensor_dot(displacement, displacement);
         assert(radius_squared > Real{0});
         const Real radius       = std::sqrt(radius_squared);
         const Real radial_force = std::erfc(alpha_ * radius) / (radius_squared * radius) +
@@ -138,7 +139,7 @@ class CoulombPotentialKernel
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
         assert(row < 3 && column < 3);
-        const Real wavevector_squared = squared_norm(wavevector);
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > Real{0});
         const Real operator_value = Real{4} * std::numbers::pi_v<Real> *
                                     std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
@@ -220,20 +221,14 @@ class CoulombPotentialKernel
     }
 
    private:
-    [[nodiscard]] LIBEWALD_HOST_DEVICE static Real squared_norm(
-        const coordinate_type& vector) noexcept
-    {
-        Real result = Real{0};
-        for (std::size_t axis = 0; axis < coordinate_type::size; ++axis)
-        {
-            result += vector(axis) * vector(axis);
-        }
-        return result;
-    }
-
     Real alpha_;
 };
 
 static_assert(EwaldKernel<CoulombPotentialKernel<>>);
 
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::CoulombPotentialKernel;
 }  // namespace libewald

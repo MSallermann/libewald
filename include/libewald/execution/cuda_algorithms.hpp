@@ -6,4 +6,4 @@
 #include <libewald/execution/cuda_memory.hpp>
 
 // Load the vendor runtime before parsing shared device kernels.
-#include <libewald/detail/gpu/algorithms.hpp>
+#include <libewald/execution/gpu/algorithms.hpp>

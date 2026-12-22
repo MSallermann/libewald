@@ -1,7 +1,7 @@
 #pragma once
 #include <cstring>
-#include <libewald/detail/c_bridge/conversion.hpp>
-namespace libewald::detail::c_api
+#include <libewald/c/bridge/conversion.hpp>
+namespace libewald::c_api::bridge
 {
 /** Context metadata stays on the host. A schema name replaces cross-module RTTI. */
 struct ContextPayload
@@ -233,4 +233,4 @@ class ImportedKernel final
         call(EW_K_LOCAL, a, &g, e);
     }
 };
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

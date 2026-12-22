@@ -1,5 +1,5 @@
 Complete Ewald evaluation
-=========================
+=============================
 
 ``PreparedPlan::evaluate_into`` combines the real-space sum, nonzero
 reciprocal-space sum, self correction, and zero mode:
@@ -20,7 +20,7 @@ by both paths. Select an individual contribution with ``EwaldStage`` when
 validating or composing a calculation.
 
 Combining reciprocal contributions from different sources
---------------------------------------------------------
+-------------------------------------------------------------
 
 Plans with different source tensor shapes can share an inverse FFT when their
 output fields use the same component layout. For example, dipole and quadrupole
@@ -96,7 +96,7 @@ Evaluation performs no scratch allocation. This API reduces inverse transforms;
 it does not reduce the storage allocated by existing source workspaces.
 
 Automatic vacuum padding
--------------------------
+----------------------------
 
 ``pad_slab`` can construct a padded cell from the occupied particle interval
 along the slab normal. It adds at least the requested distance on each side,

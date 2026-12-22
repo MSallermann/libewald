@@ -44,13 +44,13 @@ int main(int argc, char** argv)
     Tensor<double, 3, 3> lattice;
     lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = 16;
     lattice(0, 1)                                 = .7;
-    const PeriodicCell                              cell(lattice);
-    const OpenMPExecutor                            executor(threads);
-    TensorField<double, 3>                          positions(count);
-    detail::field_for_tensor_t<Kernel::source_type> sources(count);
-    detail::field_for_tensor_t<Kernel::result_type> result(count), reference(count);
-    std::mt19937                                    generator(37);
-    std::uniform_real_distribution<double>          uniform(-1, 1);
+    const PeriodicCell                                        cell(lattice);
+    const OpenMPExecutor                                      executor(threads);
+    TensorField<double, 3>                                    positions(count);
+    libewald::detail::field_for_tensor_t<Kernel::source_type> sources(count);
+    libewald::detail::field_for_tensor_t<Kernel::result_type> result(count), reference(count);
+    std::mt19937                                              generator(37);
+    std::uniform_real_distribution<double>                    uniform(-1, 1);
     for (std::size_t i = 0; i < count; ++i)
     {
         for (std::size_t a = 0; a < 3; ++a) positions(i, a) = 8 * (1 + uniform(generator));
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     for (std::size_t i = 0; i < count; ++i)
     {
         candidates += verlet.neighbors(i).size();
-        detail::visit_real_space_pairs(
+        libewald::summation::visit_real_space_pairs(
             cell, cutoff, positions.view(), verlet, i, [&](auto, const auto&) { ++accepted; });
     }
     const auto consume = [&]

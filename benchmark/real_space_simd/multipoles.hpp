@@ -25,7 +25,7 @@ struct ScalarTile : Kernel
     std::size_t preferred_real_space_tile_size() const noexcept { return 32; }
     void        evaluate_real_space_tile(const Tile& tile) const
     {
-        const auto components = detail::simd::component_spans(tile.results);
+        const auto components = libewald::kernels::simd::component_spans(tile.results);
         for (std::size_t i = 0; i < tile.size(); ++i)
         {
             typename Kernel::coordinate_type position;
@@ -66,10 +66,10 @@ void run(const char* representation, std::size_t count, std::size_t threads)
     typename PeriodicCell<Real>::matrix_type lattice;
     const Real                               side = std::cbrt(Real(count) / Real(.5));
     lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = side;
-    const PeriodicCell<Real>                                 cell(lattice);
-    TensorField<Real, 3>                                     positions(count);
-    detail::field_for_tensor_t<typename Scalar::source_type> sources(count);
-    using Field = detail::field_for_tensor_t<typename Scalar::result_type>;
+    const PeriodicCell<Real>                                           cell(lattice);
+    TensorField<Real, 3>                                               positions(count);
+    libewald::detail::field_for_tensor_t<typename Scalar::source_type> sources(count);
+    using Field = libewald::detail::field_for_tensor_t<typename Scalar::result_type>;
     Field                                scalar(count), tiled(count), vectorized(count);
     std::mt19937                         generator(2026);
     std::uniform_real_distribution<Real> uniform(Real(0), Real(1));
@@ -134,14 +134,14 @@ void run(const char* representation, std::size_t count, std::size_t threads)
         [&] { traversal(tile_kernel, tiled); },
         [&] { traversal(simd_kernel, vectorized); });
 
-    detail::RealSpaceTileField<typename Scalar::coordinate_type> packed_r(count);
-    detail::RealSpaceTileField<typename Scalar::source_type>     packed_q(count);
-    detail::RealSpaceTileField<typename Scalar::result_type>     packed_out(count);
-    auto                                                         r   = packed_r.view(count);
-    auto                                                         q   = packed_q.view(count);
-    auto                                                         out = packed_out.view(count);
-    const auto q_components   = detail::simd::component_spans(q);
-    const auto out_components = detail::simd::component_spans(out);
+    libewald::summation::RealSpaceTileField<typename Scalar::coordinate_type> packed_r(count);
+    libewald::summation::RealSpaceTileField<typename Scalar::source_type>     packed_q(count);
+    libewald::summation::RealSpaceTileField<typename Scalar::result_type>     packed_out(count);
+    auto       r              = packed_r.view(count);
+    auto       q              = packed_q.view(count);
+    auto       out            = packed_out.view(count);
+    const auto q_components   = libewald::kernels::simd::component_spans(q);
+    const auto out_components = libewald::kernels::simd::component_spans(out);
     for (std::size_t i = 0; i < count; ++i)
     {
         for (std::size_t a = 0; a < 3; ++a) r(i, a) = Real(.1) + uniform(generator);
@@ -164,13 +164,13 @@ void run(const char* representation, std::size_t count, std::size_t threads)
         for (std::size_t first = 0; first < count; first += tile_size)
         {
             const auto active = std::min(tile_size, count - first);
-            detail::evaluate_real_space_tile(
+            libewald::detail::evaluate_real_space_tile(
                 kernel,
-                detail::const_field_view_for_tensor_t<typename Scalar::coordinate_type>(
+                libewald::detail::const_field_view_for_tensor_t<typename Scalar::coordinate_type>(
                     r.data() + first, active, r.strides()),
-                detail::const_field_view_for_tensor_t<typename Scalar::source_type>(
+                libewald::detail::const_field_view_for_tensor_t<typename Scalar::source_type>(
                     q.data() + first, active, q.strides()),
-                detail::field_view_for_tensor_t<typename Scalar::result_type>(
+                libewald::detail::field_view_for_tensor_t<typename Scalar::result_type>(
                     out.data() + first, active, out.strides()));
         }
         for (std::size_t i = 0; i < count; ++i)

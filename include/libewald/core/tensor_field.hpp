@@ -39,7 +39,7 @@ namespace libewald
 template <class T, std::size_t... Extents>
 class TensorFieldView
 {
-    using Indexing = detail::TensorIndexing<Extents...>;
+    using Indexing = libewald::detail::TensorIndexing<Extents...>;
 
    public:
     /// Element type with any const qualifier removed.
@@ -204,7 +204,7 @@ class TensorFieldView
 template <class T, std::size_t... Extents>
 class TensorField
 {
-    using Indexing = detail::TensorIndexing<Extents...>;
+    using Indexing = libewald::detail::TensorIndexing<Extents...>;
     static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>);
 
    public:

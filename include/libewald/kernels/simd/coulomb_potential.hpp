@@ -6,12 +6,12 @@
  * on this header is introduced by the ordinary kernels or evaluators.
  */
 #include <libewald/core/real_space_tile.hpp>
-#include <libewald/detail/simd/erfc.hpp>
 #include <libewald/kernels/coulomb_potential.hpp>
+#include <libewald/kernels/simd/erfc.hpp>
 #include <libewald/kernels/simd/reciprocal.hpp>
 #include <stdexcept>
 
-namespace libewald
+namespace libewald::kernels
 {
 /** Coulomb kernel with SIMD across independent real-space particle pairs.
  * Prepared reciprocal maps also support SIMD across modes.
@@ -43,8 +43,8 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
         const auto                 scalar = Base::prepare_reciprocal_space(k);
         typename Base::source_type source;
         source() = Real(1);
-        return detail::simd::SeparableReciprocalOperator<typename Base::source_type,
-                                                         typename Base::result_type>(
+        return libewald::kernels::simd::SeparableReciprocalOperator<typename Base::source_type,
+                                                                    typename Base::result_type>(
             {source, {scalar.real, scalar.imaginary}});
     }
 
@@ -73,8 +73,8 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
             const auto charge = hn::LoadU(d, q.data() + pair);
             const auto radius =
                 hn::Sqrt(hn::Add(hn::Add(hn::Mul(vx, vx), hn::Mul(vy, vy)), hn::Mul(vz, vz)));
-            const auto screened =
-                detail::simd::erfc_nonnegative(d, hn::Mul(hn::Set(d, this->alpha()), radius));
+            const auto screened = libewald::kernels::simd::erfc_nonnegative(
+                d, hn::Mul(hn::Set(d, this->alpha()), radius));
             hn::StoreU(hn::Mul(charge, hn::Div(screened, radius)), d, out.data() + pair);
         }
         for (; pair < out.size(); ++pair)
@@ -89,4 +89,9 @@ class SimdCoulombPotentialKernel : public CoulombPotentialKernel<Real>
 };
 static_assert(RealSpaceTileKernel<SimdCoulombPotentialKernel<double>>);
 static_assert(RealSpaceTileKernel<SimdCoulombPotentialKernel<float>>);
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::SimdCoulombPotentialKernel;
 }  // namespace libewald

@@ -257,7 +257,7 @@ TEST_CASE("Complete delta pairings count equal-axis matches", "[multipole][self]
 {
     std::array<bool, 6> used{};
     const auto          count = [&](const std::array<std::size_t, 6>& indices)
-    { return libewald::detail::count_complete_delta_pairings<6, double>(indices, used); };
+    { return libewald::kernels::count_complete_delta_pairings<6, double>(indices, used); };
     REQUIRE(count({0, 0, 0, 0, 0, 0}) == 15);
     REQUIRE(count({0, 0, 1, 1, 1, 1}) == 3);
     REQUIRE(count({0, 0, 1, 1, 2, 2}) == 1);

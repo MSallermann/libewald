@@ -4,7 +4,7 @@
 #include "handles.hpp"
 #include "kernel_dispatch.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 
 ew_status cuda_scalar_kernel(unsigned       kind,
                              double         alpha,

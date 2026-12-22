@@ -12,6 +12,7 @@
 #include <libewald/core/linear_operator.hpp>
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
 #include <libewald/kernels/mesh_decomposition.hpp>
 #include <libewald/kernels/multipole_conversion.hpp>
@@ -19,7 +20,7 @@
 #include <numbers>
 #include <type_traits>
 
-namespace libewald
+namespace libewald::kernels
 {
 /**
  * @brief Multipole kernel with one source value per unordered Cartesian tuple.
@@ -111,12 +112,12 @@ class SymmetricMultipoleKernel
         for (std::size_t component = 0; component < source_type::size; ++component)
             source.add(component,
                        0,
-                       detail::symmetric_counts<MultipoleOrder>(component),
+                       libewald::kernels::symmetric_counts<MultipoleOrder>(component),
                        prefactor_ * result_sign * weights[component]);
         return MeshDecomposition{
             source,
-            detail::multipole_mesh::CoulombCore<Real>{alpha_},
-            detail::multipole_mesh::symmetric_result_map<DerivativeOrder>(result_sign)};
+            libewald::kernels::multipole_mesh::CoulombCore<Real>{alpha_},
+            libewald::kernels::multipole_mesh::symmetric_result_map<DerivativeOrder>(result_sign)};
     }
 
     /// Exact-type opt-in to scalar-potential reciprocal accumulation.
@@ -185,14 +186,14 @@ class SymmetricMultipoleKernel
     /// Exact-type opt-in for contraction without an intermediate operator.
     using real_space_contraction_kernel = SymmetricMultipoleKernel;
 
-    template <class Preparation, detail::TensorArgument Source>
+    template <class Preparation, libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space_prepared(const Preparation& geometry, const Source& source) const noexcept
     {
         return contract_real_space_prepared(geometry, prepare_real_space_source(source));
     }
 
-    template <detail::TensorArgument Source>
+    template <libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
     evaluate_real_space(const coordinate_type& r, const Source& source) const noexcept
     {
@@ -200,12 +201,12 @@ class SymmetricMultipoleKernel
                                             prepare_real_space_source(source));
     }
 
-    template <detail::TensorArgument Source>
+    template <libewald::detail::TensorArgument Source>
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_real_space_source(
         const Source& source) const noexcept
     {
         std::array<Real, SymmetricCartesianLayout<MultipoleOrder>::component_count> packed{};
-        const auto     offsets = detail::logical_offsets<0, Source::rank>(source);
+        const auto     offsets = libewald::detail::logical_offsets<0, Source::rank>(source);
         constexpr auto weights =
             multipole::detail::packed_source_multiplicities<MultipoleOrder, Real>();
         for (std::size_t i = 0; i < packed.size(); ++i)
@@ -214,12 +215,13 @@ class SymmetricMultipoleKernel
     }
 
     template <std::size_t MaximumRank, class Source>
-    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type
-    contract_real_space_prepared(const detail::ShortRangePreparation<MaximumRank, Real>& prepared,
-                                 const Source& source) const noexcept
+    [[nodiscard]] LIBEWALD_HOST_DEVICE result_type contract_real_space_prepared(
+        const libewald::kernels::ShortRangePreparation<MaximumRank, Real>& prepared,
+        const Source&                                                      source) const noexcept
     {
-        const auto packed = detail::contract_short_range_unique<field_rank, MultipoleOrder>(
-            prepared, source, prefactor_);
+        const auto packed =
+            libewald::kernels::contract_short_range_unique<field_rank, MultipoleOrder>(
+                prepared, source, prefactor_);
         result_type result;
         for (std::size_t i = 0; i < result_type::size; ++i) result.data()[i] = packed[i];
         return result;
@@ -245,7 +247,7 @@ class SymmetricMultipoleKernel
         const auto geometry       = prepare_real_space<1>(r);
         const auto source_factors = prepare_real_space_source(source);
         const auto gradient =
-            detail::contract_short_range_unique<DerivativeOrder + 1, MultipoleOrder>(
+            libewald::kernels::contract_short_range_unique<DerivativeOrder + 1, MultipoleOrder>(
                 geometry, source_factors, prefactor_);
         result_type result;
         std::size_t c = 0;
@@ -262,9 +264,7 @@ class SymmetricMultipoleKernel
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space_strain(
         const coordinate_type& wavevector, std::size_t row, std::size_t column) const noexcept
     {
-        Real wavevector_squared = Real{0};
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            wavevector_squared += wavevector(axis) * wavevector(axis);
+        const Real wavevector_squared = tensor_dot(wavevector, wavevector);
         assert(wavevector_squared > 0);
         const Real magnitude        = Real{4} * std::numbers::pi_v<Real> *
                                       std::exp(-wavevector_squared / (Real{4} * alpha_ * alpha_)) /
@@ -324,11 +324,12 @@ class SymmetricMultipoleKernel
             const Real prefactor =
                 sign * Real{4} * std::numbers::pi_v<Real> /
                 ((Real{2} * context.external_permittivity + Real{1}) * context.volume);
-            for (std::size_t axis = 0; axis < 3; ++axis)
-                if constexpr (DerivativeOrder == 0)
-                    result.data()[0] += prefactor * context.total_dipole(axis) * position(axis);
-                else
-                    result.data()[axis] = prefactor * context.total_dipole(axis);
+            const auto scaled_dipole = tensor_scale(context.total_dipole, prefactor);
+            if constexpr (DerivativeOrder == 0)
+                result.data()[0] = tensor_dot(scaled_dipole, position);
+            else
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    result.data()[axis] = scaled_dipole(axis);
         }
         libewald::detail::write_kernel_output(output, result);
     }
@@ -349,7 +350,7 @@ class SymmetricMultipoleKernel
         if constexpr (DerivativeOrder <= 1 && MultipoleOrder <= 1)
         {
             result_type value;
-            zero_mode(context, position, detail::kernel_output(value));
+            zero_mode(context, position, libewald::detail::kernel_output(value));
             if constexpr (DerivativeOrder == 0)
             {
                 const Real sign = prefactor_ * (MultipoleOrder % 2 == 0 ? Real{1} : -Real{1});
@@ -402,4 +403,9 @@ static_assert(EwaldKernel<SymmetricMultipoleKernel<0>>);
 static_assert(EwaldKernel<SymmetricMultipoleKernel<1>>);
 static_assert(EwaldKernel<SymmetricMultipoleKernel<2>>);
 static_assert(EwaldKernel<SymmetricMultipoleKernel<4>>);
+}  // namespace libewald::kernels
+// Preserve the established application-facing names.
+namespace libewald
+{
+using kernels::SymmetricMultipoleKernel;
 }  // namespace libewald

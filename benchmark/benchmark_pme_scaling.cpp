@@ -143,10 +143,10 @@ int main(int argc, char** argv)
         if (options.backend != "cpu")
         {
             int count = 0;
-            libewald::detail::check_cuda(cudaGetDeviceCount(&count));
+            libewald::execution::check_cuda(cudaGetDeviceCount(&count));
             if (!count) throw std::runtime_error("No CUDA device available; use --backend cpu");
             cudaDeviceProp properties{};
-            libewald::detail::check_cuda(cudaGetDeviceProperties(&properties, 0));
+            libewald::execution::check_cuda(cudaGetDeviceProperties(&properties, 0));
             std::cout << "GPU: " << properties.name << " (float32)\n";
         }
 #endif

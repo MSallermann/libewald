@@ -10,16 +10,34 @@
 #include <libewald/core/device.hpp>
 #include <type_traits>
 
-namespace libewald
+namespace libewald::execution
 {
 
 /**
- * @brief Task that accumulates and stores independent fixed-size tensor sums.
+ * @brief Define contributions and store results for independent tensor sums.
  *
- * value_type must be default-initializable and expose a scalar value_type
- * (float or double), a positive compile-time size, and writable scalar data().
- * accumulate(row, term, value) adds one contribution; store(row, value) receives
- * the completed sum. Both methods must be const and return void.
+ * For executor.reduce_sum(rows, terms, task), the mathematical operation is
+ * @f[
+ *   S_{i,c} = \sum_{j=0}^{\mathrm{terms}-1} A_{i,j,c},
+ *   \qquad 0 \le i < \mathrm{rows},\quad 0 \le c < \mathrm{value\_type::size}.
+ * @f]
+ * Here A is the contribution computed by the task; it need not be stored in an
+ * array. The callback arguments identify the indices and the running sum:
+ * - row is i: the independent output whose sum is being computed.
+ * - term is j: the contribution to include in that output's sum.
+ * - value is a mutable tensor accumulator holding a partial sum for row.
+ *
+ * accumulate(row, term, value) implements value.data()[c] += A[row, term, c]
+ * for each component c. store(row, value) receives the completed tensor S[row].
+ * For example, row could identify a target particle and term a source particle.
+ * Executors may split a row's terms across several zero-initialized accumulators
+ * and combine them before calling store once for that row. An empty sum is zero;
+ * floating-point addition order may differ between backends.
+ *
+ * Task::value_type must be default-initializable, with value_type{} representing
+ * the zero tensor. It must expose a scalar value_type (float or double), a
+ * positive compile-time size, and writable scalar data(). Both callbacks must
+ * be const and return void.
  */
 template <class Task>
 concept SumReductionTask =
@@ -40,8 +58,6 @@ concept SumReductionTask =
         { task.store(row, result) } -> std::same_as<void>;
     };
 
-namespace detail
-{
 /// @brief Common single-index callback probe, callable on either processor.
 struct ExecutionProbe
 {
@@ -72,7 +88,6 @@ struct SumTaskProbe
     LIBEWALD_HOST_DEVICE void accumulate(std::size_t, std::size_t, value_type&) const {}
     LIBEWALD_HOST_DEVICE void store(std::size_t, const value_type&) const {}
 };
-}  // namespace detail
 
 /**
  * @brief Common CPU/GPU interface for indexed loop execution.
@@ -83,7 +98,7 @@ struct SumTaskProbe
  */
 template <class Executor>
 concept ExecutionPolicy = requires(const Executor& executor, std::size_t count) {
-    { executor.for_each(count, detail::ExecutionProbe{}) } -> std::same_as<void>;
+    { executor.for_each(count, libewald::execution::ExecutionProbe{}) } -> std::same_as<void>;
     { executor.synchronize() } -> std::same_as<void>;
 };
 
@@ -99,7 +114,9 @@ concept ExecutionPolicy = requires(const Executor& executor, std::size_t count) 
 template <class Executor>
 concept SumExecutionPolicy =
     ExecutionPolicy<Executor> && requires(const Executor& executor, std::size_t count) {
-        { executor.reduce_sum(count, count, detail::SumTaskProbe{}) } -> std::same_as<void>;
+        {
+            executor.reduce_sum(count, count, libewald::execution::SumTaskProbe{})
+        } -> std::same_as<void>;
     };
 
 /**
@@ -113,11 +130,11 @@ template <class Executor>
 concept HostExecutionPolicy =
     ExecutionPolicy<Executor> && requires(const Executor& executor, std::size_t count) {
         { executor.concurrency() } noexcept -> std::same_as<std::size_t>;
-        { executor.for_each_worker(count, detail::WorkerExecutionProbe{}) } -> std::same_as<void>;
+        {
+            executor.for_each_worker(count, libewald::execution::WorkerExecutionProbe{})
+        } -> std::same_as<void>;
     };
 
-namespace detail
-{
 /** @brief Specialize cooperative numerical tasks for an executor's native width.
  * This optional scheduling hint does not extend the execution-policy contract.
  * Executors without it receive one partition, which is correct for arbitrary
@@ -132,5 +149,13 @@ void dispatch_sum_partitions(const Executor& executor, Callback&& callback)
     else
         callback(std::integral_constant<std::size_t, 1>{});
 }
-}  // namespace detail
+
+}  // namespace libewald::execution
+// Preserve the established application-facing names.
+namespace libewald
+{
+using execution::ExecutionPolicy;
+using execution::HostExecutionPolicy;
+using execution::SumExecutionPolicy;
+using execution::SumReductionTask;
 }  // namespace libewald

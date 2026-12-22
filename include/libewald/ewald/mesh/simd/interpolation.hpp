@@ -3,13 +3,13 @@
 /** @file ewald/mesh/simd/interpolation.hpp
  * @brief Optional Highway mesh-to-particle interpolation.
  */
-#include <libewald/detail/simd/batch.hpp>
 #include <libewald/ewald/mesh/differential.hpp>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/interpolation.hpp>
+#include <libewald/kernels/simd/batch.hpp>
 
-namespace libewald
+namespace libewald::mesh
 {
 /// @brief Independent dimensions along which mesh interpolation can use SIMD.
 enum class MeshSimdAxis
@@ -29,16 +29,16 @@ template <std::size_t         Order = 4,
 class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real>
 {
     using Base = BSplineMeshInterpolation<Order, Real>;
-    using Tag  = detail::simd::hn::CappedTag<
+    using Tag  = libewald::kernels::simd::hn::CappedTag<
         Real,
         Axis == MeshSimdAxis::stencil ? std::min(Order, 64 / sizeof(Real)) : 64 / sizeof(Real)>;
-    static constexpr auto capacity = detail::simd::hn::MaxLanes(Tag{});
+    static constexpr auto capacity = libewald::kernels::simd::hn::MaxLanes(Tag{});
 
     template <class D, class Mesh>
     HWY_INLINE static auto load_row(
         D d, const Mesh& mesh, std::size_t row_index, std::size_t row_extent, std::size_t z)
     {
-        namespace hn     = detail::simd::hn;
+        namespace hn     = libewald::kernels::simd::hn;
         const auto first = row_index * row_extent + z;
         if constexpr (std::same_as<std::remove_cvref_t<Mesh>, ComplexView<Real>> ||
                       std::same_as<std::remove_cvref_t<Mesh>, ComplexView<const Real>>)
@@ -67,7 +67,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
     template <bool Add, class Result>
     HWY_INLINE static void write(Result result, std::size_t component, Real value)
     {
-        const auto offsets = detail::logical_offsets<0, Result::rank>(result);
+        const auto offsets = libewald::detail::logical_offsets<0, Result::rank>(result);
         if constexpr (Add)
             result.data()[offsets[component]] += value;
         else
@@ -83,7 +83,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                        std::size_t               first,
                        std::size_t               count) const
     {
-        namespace hn = detail::simd::hn;
+        namespace hn = libewald::kernels::simd::hn;
         const Tag  d;
         const auto lanes = hn::Lanes(d);
         for (auto particle = first; particle < first + count; ++particle)
@@ -135,7 +135,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                         {
                             const auto row_index = (c * shape.x + stencil.indices[0][x]) * shape.y +
                                                    stencil.indices[1][y];
-                            const auto row       = detail::mesh_row(mesh, row_index, shape.z);
+                            const auto row = libewald::mesh::mesh_row(mesh, row_index, shape.z);
                             y_sum += stencil.weights[1][y] * row(stencil.indices[2][z]);
                         }
                         x_sum += stencil.weights[0][x] * y_sum;
@@ -156,7 +156,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                         std::size_t               first,
                         std::size_t               count) const
     {
-        namespace hn = detail::simd::hn;
+        namespace hn = libewald::kernels::simd::hn;
         const Tag  d;
         const auto lanes    = hn::Lanes(d);
         const auto points   = shape.point_count();
@@ -207,13 +207,13 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
             }
         }
         for (; particle < first + count; ++particle)
-            detail::gather_particle<Add>(static_cast<const Base&>(*this),
-                                         cell,
-                                         shape,
-                                         points,
-                                         positions[particle],
-                                         mesh,
-                                         results[particle]);
+            libewald::mesh::gather_particle<Add>(static_cast<const Base&>(*this),
+                                                 cell,
+                                                 shape,
+                                                 points,
+                                                 positions[particle],
+                                                 mesh,
+                                                 results[particle]);
     }
 
    public:
@@ -238,7 +238,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                                    std::size_t                    last_x) const
     {
         static_assert(Sources::tensor_size == Map::input_components);
-        namespace hn               = detail::simd::hn;
+        namespace hn               = libewald::kernels::simd::hn;
         using D                    = hn::CappedTag<Real, std::min(Order, 64 / sizeof(Real))>;
         constexpr auto width       = hn::MaxLanes(D{});
         constexpr auto derivatives = Map::max_order + 1;
@@ -251,8 +251,9 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
             bool intersects = false;
             for (auto x : stencil.indices[0]) intersects |= x >= first_x && x < last_x;
             if (!intersects) continue;
-            const auto source  = sources[particle];
-            const auto offsets = detail::logical_offsets<0, decltype(source)::rank>(source);
+            const auto source = sources[particle];
+            const auto offsets =
+                libewald::detail::logical_offsets<0, decltype(source)::rank>(source);
             // Apply the sparse source map and integration-by-parts parity once
             // per particle. Separable contractions then reuse its coefficients.
             Real coefficients[Map::output_components][derivatives][derivatives][derivatives]{};
@@ -346,7 +347,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                                    std::size_t                    count) const
     {
         static_assert(Results::tensor_size == Map::output_components);
-        namespace hn = detail::simd::hn;
+        namespace hn = libewald::kernels::simd::hn;
         // Differentiated gathering uses stencil lanes even for Axis::particles.
         using D                    = hn::CappedTag<Real, std::min(Order, 64 / sizeof(Real))>;
         constexpr auto width       = hn::MaxLanes(D{});
@@ -364,13 +365,13 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                 for (std::size_t z = 0; z < Order; z += lanes)
                 {
                     const auto active = std::min(lanes, Order - z);
-                    detail::simd::VectorScratch<derivatives * derivatives, D> xy;
+                    libewald::kernels::simd::VectorScratch<derivatives * derivatives, D> xy;
                     for (std::size_t dx = 0; dx < derivatives; ++dx)
                         for (std::size_t dy = 0; dx + dy < derivatives; ++dy)
                             xy.store(dx * derivatives + dy, hn::Zero(d));
                     for (std::size_t x = 0; x < Order; ++x)
                     {
-                        detail::simd::VectorScratch<derivatives, D> ys;
+                        libewald::kernels::simd::VectorScratch<derivatives, D> ys;
                         for (std::size_t dy = 0; dy < derivatives; ++dy) ys.store(dy, hn::Zero(d));
                         for (std::size_t y = 0; y < Order; ++y)
                         {
@@ -382,7 +383,7 @@ class SimdBSplineMeshInterpolation : public BSplineMeshInterpolation<Order, Real
                             else
                             {
                                 std::array<Real, width> gathered{};
-                                const auto              data = detail::mesh_row(mesh, row, shape.z);
+                                const auto data = libewald::mesh::mesh_row(mesh, row, shape.z);
                                 for (std::size_t l = 0; l < active; ++l)
                                     gathered[l] = data(stencil.indices[2][z + l]);
                                 samples = hn::LoadU(d, gathered.data());
@@ -536,4 +537,11 @@ class SimdDynamicBSplineInterpolation : public DynamicBSplineInterpolation<Real>
             });
     }
 };
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::MeshSimdAxis;
+using mesh::SimdBSplineMeshInterpolation;
+using mesh::SimdDynamicBSplineInterpolation;
 }  // namespace libewald

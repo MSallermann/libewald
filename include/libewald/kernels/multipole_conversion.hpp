@@ -42,8 +42,8 @@
 #include <cstddef>
 #include <libewald/core/symmetric_cartesian.hpp>
 #include <libewald/core/tensor_contraction.hpp>
-#include <libewald/detail/multipole_helpers.hpp>
 #include <libewald/kernels/cartesian_multipole.hpp>
+#include <libewald/kernels/multipole_helpers.hpp>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -175,7 +175,7 @@ LIBEWALD_HOST_DEVICE constexpr std::size_t symmetric_index(std::size_t linear) n
     }
     else
     {
-        auto indices = libewald::detail::cartesian_indices<Rank>(linear);
+        auto indices = libewald::kernels::cartesian_indices<Rank>(linear);
         // Sort the small index tuple without std::sort so the conversion is
         // available in CUDA device code as well.
         for (std::size_t i = 1; i < Rank; ++i)
@@ -528,11 +528,11 @@ LIBEWALD_HOST_DEVICE constexpr auto tesseral_basis_coefficients() noexcept
 
 // Cartesian and packed multipole kernels share one pair-local preparation layout.
 template <std::size_t MaximumRank, class Real>
-using ShortRangePreparation = libewald::detail::ShortRangePreparation<MaximumRank, Real>;
-using libewald::detail::prepare_short_range;
-using libewald::detail::radial_polynomial_coefficient;
+using ShortRangePreparation = libewald::kernels::ShortRangePreparation<MaximumRank, Real>;
+using libewald::kernels::prepare_short_range;
+using libewald::kernels::radial_polynomial_coefficient;
 
-using RadialPolynomialTerm = libewald::detail::ShortRangePolynomialTerm<double>;
+using RadialPolynomialTerm = libewald::kernels::ShortRangePolynomialTerm<double>;
 
 /**
  * @brief Build the grouped chain-rule terms for one canonical Cartesian derivative.
@@ -836,8 +836,8 @@ LIBEWALD_HOST_DEVICE auto packed_self_coefficients(Real alpha, Real sign)
                     indices[FieldRank + index] = source_indices[index];
                 std::array<bool, total_rank> used{};
                 const Real                   pairings =
-                    libewald::detail::count_complete_delta_pairings<total_rank, Real>(indices,
-                                                                                      used);
+                    libewald::kernels::count_complete_delta_pairings<total_rank, Real>(indices,
+                                                                                       used);
                 result.data()[output * symmetric_component_count<SourceRank> + packed] =
                     sign * coefficient * pairings *
                     static_cast<Real>(symmetric_multiplicity<SourceRank>(packed));
@@ -963,7 +963,7 @@ LIBEWALD_HOST_DEVICE auto expand_tesseral(const Source& source)
     Full result{};
     for (std::size_t full = 0; full < Full::size; ++full)
     {
-        const auto indices = libewald::detail::cartesian_indices<Rank>(full);
+        const auto indices = libewald::kernels::cartesian_indices<Rank>(full);
         for (std::size_t basis = 0; basis < 2 * Rank + 1; ++basis)
             result.data()[full] +=
                 tesseral_basis_coefficient<Rank, Real>(indices, basis) * component(source, basis);
@@ -1110,7 +1110,7 @@ LIBEWALD_HOST_DEVICE auto pack_tesseral(const Full& source)
     Result result{};
     for (std::size_t full = 0; full < Full::size; ++full)
     {
-        const auto indices = libewald::detail::cartesian_indices<Rank>(full);
+        const auto indices = libewald::kernels::cartesian_indices<Rank>(full);
         for (std::size_t basis = 0; basis < 2 * Rank + 1; ++basis)
             result.data()[basis] += detail::tesseral_basis_coefficient<Rank, Real>(indices, basis) *
                                     detail::component(source, full);

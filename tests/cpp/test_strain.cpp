@@ -77,7 +77,7 @@ void check_strain(const Kernel& kernel, const Evaluate& evaluate)
     positions(2, 0) = 2.1;
     positions(2, 1) = 1.4;
     positions(2, 2) = 0.3;
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
     for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
     {
         sources[0].data()[c] = 0.7 + 0.03 * static_cast<double>(c);
@@ -387,7 +387,7 @@ void check_pair_virial(const Kernel& kernel)
     positions(1, 0) = 4.9;
     positions(1, 1) = 1.8;
     positions(1, 2) = 2.3;
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(2);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(2);
     for (std::size_t i = 0; i < 2; ++i)
         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
             sources[i].data()[c] = (i ? -0.3 : 0.4) + 0.01 * c;
@@ -397,8 +397,8 @@ void check_pair_virial(const Kernel& kernel)
             weights(i, c) = (i ? 0.2 : -0.5) + 0.02 * c;
     TensorField<double, 3, 3>            virials(2);
     const PairVirial<Bundle, TargetRank> observer{weights.view(), virials.view()};
-    detail::field_for_tensor_t<typename Bundle::result_type> fields(2);
-    VerletNeighborList<double, OpenMPExecutor>               neighbors;
+    libewald::detail::field_for_tensor_t<typename Bundle::result_type> fields(2);
+    VerletNeighborList<double, OpenMPExecutor>                         neighbors;
     neighbors.rebuild(cell, positions, cutoff, 0.3, executor);
     evaluate_real_space_into(cell,
                              bundle,
@@ -528,9 +528,9 @@ void check_fourier_strain()
     TensorField<double, 3>         positions(3);
     for (std::size_t p = 0; p < 3; ++p)
         for (std::size_t c = 0; c < 3; ++c) positions(p, c) = 0.3 + 0.41 * p + 0.13 * c;
-    detail::field_for_tensor_t<typename Kernel::source_type>               sources(3);
-    detail::field_for_tensor_t<typename Kernel::result_type>               targets(3), fields(3);
-    detail::field_for_tensor_t<typename decltype(derivative)::result_type> strains(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> targets(3), fields(3);
+    libewald::detail::field_for_tensor_t<typename decltype(derivative)::result_type> strains(3);
     for (std::size_t p = 0; p < 3; ++p)
     {
         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
@@ -645,10 +645,11 @@ TEST_CASE("Prepared reciprocal strain can reduce a tesseral target spectrum",
     TensorField<double, 3>         positions(3);
     for (std::size_t p = 0; p < 3; ++p)
         for (std::size_t c = 0; c < 3; ++c) positions(p, c) = 0.3 + 0.41 * p + 0.13 * c;
-    detail::field_for_tensor_t<typename Kernel::source_type>                         sources(3);
-    detail::field_for_tensor_t<typename ReciprocalStrainTraits<Kernel>::target_type> targets(3);
-    detail::field_for_tensor_t<typename Kernel::result_type>                         fields(3);
-    detail::field_for_tensor_t<typename decltype(derivative)::result_type>           strains(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(3);
+    libewald::detail::field_for_tensor_t<typename ReciprocalStrainTraits<Kernel>::target_type>
+                                                                                     targets(3);
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type>               fields(3);
+    libewald::detail::field_for_tensor_t<typename decltype(derivative)::result_type> strains(3);
     for (std::size_t p = 0; p < 3; ++p)
     {
         for (std::size_t c = 0; c < Kernel::source_type::size; ++c)
@@ -734,17 +735,18 @@ auto reciprocal_operator_reference(const SpatialDerivativeBundle<Kernel, MaxOrde
                     return bundle.kernel().template spatial_derivative<D>();
             }();
             const auto value = reciprocal_operator_reference(derivative, k, sr, si);
-            detail::spatial_derivative::pack_derivative<
+            libewald::detail::spatial_derivative::pack_derivative<
                 Result,
                 MaxOrder,
                 D,
-                detail::spatial_derivative::symmetric_rank<Kernel>>(result.real, value.real);
-            detail::spatial_derivative::pack_derivative<
+                libewald::detail::spatial_derivative::symmetric_rank<Kernel>>(result.real,
+                                                                              value.real);
+            libewald::detail::spatial_derivative::pack_derivative<
                 Result,
                 MaxOrder,
                 D,
-                detail::spatial_derivative::symmetric_rank<Kernel>>(result.imaginary,
-                                                                    value.imaginary);
+                libewald::detail::spatial_derivative::symmetric_rank<Kernel>>(result.imaginary,
+                                                                              value.imaginary);
         };
         (one.template operator()<Order>(), ...);
     }(std::make_index_sequence<MaxOrder + 1>{});
@@ -826,7 +828,7 @@ TEST_CASE("Tesseral reciprocal strain accepts a tesseral target axis", "[strain]
     static_assert(std::same_as<typename ReciprocalStrainTraits<Kernel>::source_type,
                                multipole::TesseralSource<2>>);
     static_assert(std::same_as<typename ReciprocalStrainTraits<Kernel>::target_type, Target>);
-    static_assert(detail::PreparedReciprocalStrainKernel<Kernel>);
+    static_assert(libewald::detail::PreparedReciprocalStrainKernel<Kernel>);
 
     typename Kernel::source_type sr{}, si{};
     Target                       tr{}, ti{};
@@ -933,10 +935,10 @@ TEST_CASE("Factored multipole strain matches all ordered rank pairs", "[strain][
             for (std::size_t c = 0; c < components; ++c)
                 for (std::size_t i = 0; i < stored.point_count(); ++i)
                 {
-                    const auto f = detail::grid_frequency(parameters.grid,
-                                                          i / (stored.y * stored.z),
-                                                          (i / stored.z) % stored.y,
-                                                          i % stored.z);
+                    const auto f = libewald::mesh::grid_frequency(parameters.grid,
+                                                                  i / (stored.y * stored.z),
+                                                                  (i / stored.z) % stored.y,
+                                                                  i % stored.z);
                     // Rank-dependent real-field phases exercise odd/even cross terms.
                     const double phase = rank * (.13 * f.x + .27 * f.y - .19 * f.z) + c * .03 * f.x;
                     values.real(c * stored.point_count() + i) = .02 * (c + 1) * std::cos(phase);

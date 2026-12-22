@@ -8,14 +8,14 @@
 #include <libewald/execution/cuda.hpp>
 
 // Load the vendor runtime before parsing shared device kernels.
-#include <libewald/detail/gpu/fft.hpp>
+#include <libewald/backends/gpu_fft.hpp>
 
-namespace libewald::detail
+namespace libewald::backends
 {
 /// @brief Statically bound FFT entry points; execution introduces no allocations.
 struct CufftApi
 {
-    using runtime_type                        = CudaRuntime;
+    using runtime_type                        = libewald::execution::CudaRuntime;
     using handle_type                         = cufftHandle;
     using complex_type                        = cufftComplex;
     using double_complex_type                 = cufftDoubleComplex;
@@ -49,9 +49,9 @@ struct CufftApi
     }
 };
 inline void check_cufft(cufftResult result) { CufftApi::check(result); }
-}  // namespace libewald::detail
+}  // namespace libewald::backends
 
-namespace libewald
+namespace libewald::backends
 {
 /** @brief Batched complex and native in-place real FFTs on CudaExecutor.
  * Plans reuse caller-owned scratch and bind the supplied stream at submission.
@@ -59,9 +59,14 @@ namespace libewald
  * as the other GPU backend. Finish queued work before releasing buffers/plans.
  */
 template <std::floating_point Real = double>
-using CufftBackend = detail::GpuFftBackend<Real, detail::CufftApi>;
+using CufftBackend = libewald::backends::GpuFftBackend<Real, libewald::backends::CufftApi>;
 #if defined(__CUDACC__) || defined(__HIPCC__)
 static_assert(FftBackendFor<CufftBackend<>, CudaExecutor>);
 static_assert(FftBackendFor<CufftBackend<float>, CudaExecutor>);
 #endif
+}  // namespace libewald::backends
+// Preserve the established application-facing names.
+namespace libewald
+{
+using backends::CufftBackend;
 }  // namespace libewald

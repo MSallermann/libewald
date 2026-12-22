@@ -40,9 +40,10 @@ struct SymmetricTensorLayout
 {
     static_assert(Dimension > 0, "A symmetric tensor needs at least one dimension");
 
-    static constexpr std::size_t tensor_rank     = Rank;
-    static constexpr std::size_t dimension       = Dimension;
-    static constexpr std::size_t component_count = detail::binomial(Rank + Dimension - 1, Rank);
+    static constexpr std::size_t tensor_rank = Rank;
+    static constexpr std::size_t dimension   = Dimension;
+    static constexpr std::size_t component_count =
+        libewald::detail::binomial(Rank + Dimension - 1, Rank);
 
     /** @brief Number of full Cartesian components before symmetry is applied. */
     LIBEWALD_HOST_DEVICE static constexpr std::size_t cartesian_component_count() noexcept
@@ -75,8 +76,8 @@ struct SymmetricTensorLayout
             for (std::size_t candidate = remaining; candidate > counts[axis]; --candidate)
             {
                 const auto remaining_axes = Dimension - axis - 1;
-                result += detail::binomial(remaining - candidate + remaining_axes - 1,
-                                           remaining_axes - 1);
+                result += libewald::detail::binomial(remaining - candidate + remaining_axes - 1,
+                                                     remaining_axes - 1);
             }
             remaining -= counts[axis];
         }

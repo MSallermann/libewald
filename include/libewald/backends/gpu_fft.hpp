@@ -1,17 +1,17 @@
 #pragma once
 
-/** @file detail/gpu/fft.hpp
+/** @file backends/gpu_fft.hpp
  * @brief GPU FFT adapter with explicit streams and caller-owned transform scratch.
  */
 
 #include <climits>
-#include <libewald/detail/gpu/memory.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
+#include <libewald/execution/gpu/memory.hpp>
 #include <memory>
 #include <mutex>
 #include <string>
 
-namespace libewald::detail
+namespace libewald::backends
 {
 /** @brief Batched complex or real FFT adapter for Executor.
  * Plans bind the supplied stream and scratch on each execution. No stream is
@@ -23,7 +23,7 @@ class GpuFftBackend
 {
     static_assert(std::same_as<Real, float> || std::same_as<Real, double>);
     using Runtime  = typename Api::runtime_type;
-    using Executor = GpuExecutor<Runtime>;
+    using Executor = libewald::execution::GpuExecutor<Runtime>;
 
    public:
     using scalar_type = Real;  ///< Transform precision.
@@ -58,7 +58,10 @@ class GpuFftBackend
             return {data_.data(), size()};
         }
         /// @brief Borrow the underlying buffer for explicit pinned-host transfers.
-        [[nodiscard]] GpuBuffer<Real, Runtime>& storage() noexcept { return data_; }
+        [[nodiscard]] libewald::execution::GpuBuffer<Real, Runtime>& storage() noexcept
+        {
+            return data_;
+        }
         /// @brief Reject an executor on a different device before submitting work.
         void validate(const Executor& executor) const
         {
@@ -73,7 +76,7 @@ class GpuFftBackend
                 throw std::length_error("Complex buffer size exceeds size_t");
             return 2 * count;
         }
-        GpuBuffer<Real, Runtime> data_;
+        libewald::execution::GpuBuffer<Real, Runtime> data_;
     };
 
     /** @brief Reusable transform handle; scratch belongs to each evaluation workspace. */
@@ -119,7 +122,7 @@ class GpuFftBackend
             if (shape.x > INT_MAX || shape.y > INT_MAX || shape.z > INT_MAX || points_ > INT_MAX ||
                 batch > INT_MAX || points_ > std::numeric_limits<std::size_t>::max() / batch)
                 throw std::length_error("FFT dimensions exceed the GPU FFT integer interface");
-            const GpuDeviceScope<Runtime> scope(executor.device());
+            const libewald::execution::GpuDeviceScope<Runtime> scope(executor.device());
             Api::check(Api::create(&state_->handle));
             Api::check(Api::set_auto_allocation(state_->handle, 0));
             int dimensions[3]{
@@ -184,7 +187,7 @@ class GpuFftBackend
         }
         /** @brief Enqueue a transform with explicit stream and nonoverlapping scratch.
          * The buffer and scratch must stay alive until completion. Scratch is
-         * device memory, suitably aligned by GpuBuffer allocation. Concurrent
+         * device memory, suitably aligned by libewald::execution::GpuBuffer allocation. Concurrent
          * calls may share this plan but must use distinct buffers and scratch.
          */
         void execute(ComplexBuffer&       buffer,
@@ -195,8 +198,8 @@ class GpuFftBackend
             buffer.validate(executor);
             if (buffer.size() != required_buffer_size() || scratch.size() < workspace_size())
                 throw std::invalid_argument("FFT buffer or scratch size does not match the plan");
-            const GpuDeviceScope<Runtime> scope(executor.device());
-            const std::lock_guard         lock(state_->submission);
+            const libewald::execution::GpuDeviceScope<Runtime> scope(executor.device());
+            const std::lock_guard                              lock(state_->submission);
             Api::check(Api::set_stream(state_->handle, executor.stream()));
             Api::check(Api::set_work_area(state_->handle, scratch.data()));
             if (transform_ == FftTransform::real)
@@ -263,4 +266,4 @@ class GpuFftBackend
    private:
     FftTransform transform_ = FftTransform::complex;
 };
-}  // namespace libewald::detail
+}  // namespace libewald::backends

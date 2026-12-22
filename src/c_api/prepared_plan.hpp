@@ -3,7 +3,7 @@
  * @brief C-API bridge for the runtime-sized C++ prepared evaluator.
  */
 #include "common.hpp"
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 template <class R, class E, class B>
 class PreparedPlan final : public ew_plan
@@ -209,7 +209,7 @@ class PreparedPlan final : public ew_plan
                 if (!neighbors->translations && neighbors->translation_count != 0)
                     throw std::invalid_argument("Null translation storage");
             }
-            rows = c_api::neighbors(*neighbors);
+            rows = libewald::c_api::bridge::neighbors(*neighbors);
         }
         core_.evaluate_into(positions,
                             sources,
@@ -221,4 +221,4 @@ class PreparedPlan final : public ew_plan
                             static_cast<WriteMode>(write));
     }
 };
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

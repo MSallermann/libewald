@@ -126,11 +126,12 @@ double field_difference_maximum(const FirstField& first, const SecondField& seco
 struct FieldRmsDifference
 {
     /// @brief Return the RMS component-wise difference between two fields.
-    template <detail::TensorFieldArgument FirstField, detail::TensorFieldArgument SecondField>
-        requires(detail::same_field_shape<FirstField, SecondField>())
+    template <libewald::detail::TensorFieldArgument FirstField,
+              libewald::detail::TensorFieldArgument SecondField>
+        requires(libewald::detail::same_field_shape<FirstField, SecondField>())
     [[nodiscard]] double operator()(const FirstField& first, const SecondField& second) const
     {
-        return detail::field_difference_rms(first, second);
+        return libewald::detail::field_difference_rms(first, second);
     }
 };
 
@@ -138,11 +139,12 @@ struct FieldRmsDifference
 struct FieldMaximumDifference
 {
     /// @brief Return the maximum absolute component difference between two fields.
-    template <detail::TensorFieldArgument FirstField, detail::TensorFieldArgument SecondField>
-        requires(detail::same_field_shape<FirstField, SecondField>())
+    template <libewald::detail::TensorFieldArgument FirstField,
+              libewald::detail::TensorFieldArgument SecondField>
+        requires(libewald::detail::same_field_shape<FirstField, SecondField>())
     [[nodiscard]] double operator()(const FirstField& first, const SecondField& second) const
     {
-        return detail::field_difference_maximum(first, second);
+        return libewald::detail::field_difference_maximum(first, second);
     }
 };
 
@@ -191,7 +193,7 @@ concept FieldEvaluator =
  * one or greater is reported as an unconverged sequence with infinite error.
  */
 template <class Settings, class Evaluate, class DifferenceNorm = FieldRmsDifference>
-    requires detail::FieldEvaluator<Evaluate, Settings>
+    requires libewald::detail::FieldEvaluator<Evaluate, Settings>
 [[nodiscard]] FieldConvergenceEstimate estimate_field_convergence(
     const std::array<Settings, 3>& settings,
     Evaluate&&                     evaluate,

@@ -1,11 +1,11 @@
 #pragma once
 
 #include <libewald/core/reciprocal_batch.hpp>
-#include <libewald/detail/mesh/prepared_operator.hpp>
-#include <libewald/detail/simd/batch.hpp>
+#include <libewald/ewald/mesh/prepared_operator.hpp>
+#include <libewald/kernels/simd/batch.hpp>
 #include <vector>
 
-namespace libewald::detail::simd
+namespace libewald::kernels::simd
 {
 // Only the mode dimension is vectorized. Source/field tensor components remain
 // ordinary scalars; preparation transposes coefficients once for repeated use.
@@ -169,11 +169,11 @@ class SeparableReciprocalBatch
 };
 
 template <class Source, class Result>
-struct SeparableReciprocalOperator : libewald::detail::SeparableReciprocalOperator<Source, Result>
+struct SeparableReciprocalOperator : libewald::mesh::SeparableReciprocalOperator<Source, Result>
 {
     using source_type = Source;
     using result_type = Result;
-    using Base        = libewald::detail::SeparableReciprocalOperator<Source, Result>;
+    using Base        = libewald::mesh::SeparableReciprocalOperator<Source, Result>;
     explicit SeparableReciprocalOperator(Base value) : Base(std::move(value)) {}
 
     // Preserve this backend when a bundle expands the field factors. The source
@@ -189,4 +189,4 @@ struct SeparableReciprocalOperator : libewald::detail::SeparableReciprocalOperat
         return SeparableReciprocalBatch<Source, Result>(operators, scales);
     }
 };
-}  // namespace libewald::detail::simd
+}  // namespace libewald::kernels::simd

@@ -620,7 +620,7 @@ int main(int argc, char** argv)
     {
         const auto options      = parse_options(argc, argv);
         int        device_count = 0;
-        libewald::detail::check_cuda(cudaGetDeviceCount(&device_count));
+        libewald::execution::check_cuda(cudaGetDeviceCount(&device_count));
         if (device_count == 0) throw std::runtime_error("No CUDA device is available");
 
         const double cell_length = 6.0 * std::cbrt(static_cast<double>(options.particles) / 32.0);

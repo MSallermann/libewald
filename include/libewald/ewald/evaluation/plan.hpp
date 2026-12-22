@@ -1,12 +1,25 @@
 #pragma once
 /** @file ewald/evaluation/plan.hpp
  * @brief Runtime-sized field evaluation with shared reciprocal work.
+ *
+ * Application reading order: FieldKernel describes one requested field;
+ * PreparedPlan constructors bind kernels and geometry; make_workspace() allocates
+ * mutable scratch; evaluate_into() runs one contribution or the complete sum.
+ * See examples/prepared_plan.cpp for the full call sequence and
+ * ewald/evaluation/field.hpp for the borrowed inputs and outputs.
+ *
+ * Implementation reading order: start at PreparedPlan::evaluate_into(), then
+ * follow its stage calls into ewald/evaluation/dispatch.hpp (KernelModel).
+ * ewald/evaluation/state.hpp prepares geometry/operators; Workspace holds the
+ * mutable storage. include/libewald/README.md traces the direct and PME
+ * branches to their numerical tasks. Reciprocal accumulators and retained source
+ * spectra extend this ordinary evaluation path.
  */
 #include <functional>
 #include <initializer_list>
-#include <libewald/detail/evaluation/accumulator.hpp>
-#include <libewald/detail/evaluation/dispatch.hpp>
+#include <libewald/ewald/evaluation/accumulator.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
+#include <libewald/ewald/evaluation/dispatch.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
 #include <libewald/ewald/mesh/spectrum.hpp>
 #include <libewald/execution/host.hpp>
@@ -14,7 +27,7 @@
 
 namespace libewald
 {
-namespace detail::evaluation
+namespace evaluation
 {
 struct KernelAccess;
 }
@@ -28,11 +41,11 @@ template <std::floating_point Real          = double,
           MeshInterpolation   Interpolation = DynamicBSplineInterpolation<Real>>
 class FieldKernel
 {
-    using Interface = detail::evaluation::KernelInterface<Real, Executor, Interpolation>;
+    using Interface = libewald::evaluation::KernelInterface<Real, Executor, Interpolation>;
     std::shared_ptr<const Interface> implementation_;
     template <std::floating_point R, SumExecutionPolicy E, class B, MeshInterpolation I>
     friend class PreparedPlan;
-    friend struct detail::evaluation::KernelAccess;
+    friend struct libewald::evaluation::KernelAccess;
     explicit FieldKernel(std::shared_ptr<const Interface> implementation)
         : implementation_(std::move(implementation))
     {
@@ -40,11 +53,11 @@ class FieldKernel
 
    public:
     /// @brief Own a compiled kernel of the selected precision and executor.
-    template <detail::EwaldSummationKernel K>
-        requires std::same_as<detail::kernel_scalar_t<K>, Real>
+    template <libewald::summation::EwaldSummationKernel K>
+        requires std::same_as<libewald::detail::kernel_scalar_t<K>, Real>
     FieldKernel(K kernel)
         : implementation_(
-              std::make_shared<detail::evaluation::KernelModel<K, Executor, Interpolation>>(
+              std::make_shared<libewald::evaluation::KernelModel<K, Executor, Interpolation>>(
                   std::move(kernel)))
     {
     }
@@ -65,7 +78,7 @@ class FieldKernel
     /// @brief Tensor shape produced by this kernel (without the particle axis).
     std::span<const std::size_t> result_shape() const { return implementation_->result_shape(); }
 };
-namespace detail::evaluation
+namespace evaluation
 {
 struct KernelAccess
 {
@@ -75,7 +88,7 @@ struct KernelAccess
         return FieldKernel<R, E, I>(std::move(p));
     }
 };
-}  // namespace detail::evaluation
+}  // namespace evaluation
 
 /** @brief One or more output fields, with a field count fixed at preparation time.
  * Kernels must have the same source tensor type; output shapes may differ.
@@ -92,10 +105,10 @@ class PreparedPlan
 {
     static_assert(std::same_as<Real, typename Interpolation::scalar_type>);
     static_assert(std::same_as<Backend, NoFft> || FftBackendFor<Backend, Executor>);
-    using Interface = detail::evaluation::KernelInterface<Real, Executor, Interpolation>;
-    using G         = detail::evaluation::Geometry<Real, Executor, Interpolation>;
-    using Mesh      = detail::evaluation::Mesh<Backend, Executor>;
-    using State     = detail::evaluation::PreparedState<Real, Executor, Interpolation>;
+    using Interface = libewald::evaluation::KernelInterface<Real, Executor, Interpolation>;
+    using G         = libewald::evaluation::Geometry<Real, Executor, Interpolation>;
+    using Mesh      = libewald::evaluation::Mesh<Backend, Executor>;
+    using State     = libewald::evaluation::PreparedState<Real, Executor, Interpolation>;
     EwaldCutoffs<Real>                            cutoffs_;
     GridShape                                     grid_{};
     Interpolation                                 interpolation_;
@@ -142,9 +155,9 @@ class PreparedPlan
             interpolation_,
             prototypes_,
             e,
-            detail::evaluation::PreparationOptions{
-                (bool(mesh_) ? detail::evaluation::PreparationMode::mesh
-                             : detail::evaluation::PreparationMode::direct),
+            libewald::evaluation::PreparationOptions{
+                (bool(mesh_) ? libewald::evaluation::PreparationMode::mesh
+                             : libewald::evaluation::PreparationMode::direct),
                 state_->geometry.transform,
                 differentiation_},
             state_->geometry.window);
@@ -160,11 +173,11 @@ class PreparedPlan
     class Workspace
     {
         friend class PreparedPlan;
-        std::shared_ptr<const State>                                        state;
-        std::shared_ptr<const Mesh>                                         mesh;
-        std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
-        std::unique_ptr<detail::evaluation::MeshWork<Backend, Executor>>    fft;
-        bool                                                                spectrum_ready = false;
+        std::shared_ptr<const State>                                          state;
+        std::shared_ptr<const Mesh>                                           mesh;
+        std::vector<std::unique_ptr<libewald::evaluation::Scratch<Executor>>> scratch;
+        std::unique_ptr<libewald::evaluation::MeshWork<Backend, Executor>>    fft;
+        bool spectrum_ready = false;
         Workspace(const PreparedPlan& p, const Executor& e) : state(p.state_), mesh(p.mesh_)
         {
             state->validate(e);
@@ -172,8 +185,8 @@ class PreparedPlan
                 if (mesh)
                 {
                     mesh->validate(e);
-                    fft =
-                        std::make_unique<detail::evaluation::MeshWork<Backend, Executor>>(*mesh, e);
+                    fft = std::make_unique<libewald::evaluation::MeshWork<Backend, Executor>>(*mesh,
+                                                                                              e);
                 }
             for (const auto& k : state->kernels)
                 scratch.push_back(k->make_scratch(state->geometry, bool(mesh), scratch.empty(), e));
@@ -193,7 +206,7 @@ class PreparedPlan
      * match. Calls on a workspace must be ordered on the same executor/stream.
      */
     using ReciprocalAccumulator =
-        detail::evaluation::ReciprocalAccumulator<Real, Executor, Backend, Interpolation>;
+        libewald::evaluation::ReciprocalAccumulator<Real, Executor, Backend, Interpolation>;
 
     /** @brief Bind this plan and additional source plans to a shared inverse FFT.
      * Stateful interpolation policies must support equality comparison; stateless
@@ -278,10 +291,10 @@ class PreparedPlan
                 p.interpolation_,
                 p.prototypes_,
                 e,
-                detail::evaluation::PreparationOptions{
+                libewald::evaluation::PreparationOptions{
                     (binding->potentials.empty()
-                         ? detail::evaluation::PreparationMode::potential_expansion
-                         : detail::evaluation::PreparationMode::factored_potential),
+                         ? libewald::evaluation::PreparationMode::potential_expansion
+                         : libewald::evaluation::PreparationMode::factored_potential),
                     p.mesh_->transform(),
                     MeshDifferentiation::spectral},
                 p.state_->geometry.window));
@@ -355,7 +368,7 @@ class PreparedPlan
         auto input = work.fft->source_grid().view();
         if (input.data() != spectrum.coefficients.data())
             e.for_each(spectrum.coefficients.size(),
-                       detail::CopyMeshSpectrum<Real>{input, spectrum.coefficients});
+                       libewald::mesh::CopyMeshSpectrum<Real>{input, spectrum.coefficients});
         work.spectrum_ready = true;
         const auto points   = state_->geometry.spectral_points();
         if (!sum.binding->potentials.empty())
@@ -372,7 +385,7 @@ class PreparedPlan
                     sum.temporary.view().subview(i * points, points),
                     e);
             e.for_each(sum.potential.size(),
-                       detail::AccumulateMeshSpectrum<Real, false>{
+                       libewald::mesh::AccumulateMeshSpectrum<Real, false>{
                            sum.potential.view(), sum.temporary.view(), scale});
             return;
         }
@@ -384,9 +397,9 @@ class PreparedPlan
                 output.view().subview(offsets_[i] * points,
                                       state_->kernels[i]->result_components() * points),
                 e);
-        e.for_each(
-            output.size(),
-            detail::AccumulateMeshSpectrum<Real, false>{sum.spectrum.view(), output.view(), scale});
+        e.for_each(output.size(),
+                   libewald::mesh::AccumulateMeshSpectrum<Real, false>{
+                       sum.spectrum.view(), output.view(), scale});
     }
 
     /// @brief Prepare direct Ewald for a runtime-sized kernel list.
@@ -404,9 +417,9 @@ class PreparedPlan
             interpolation_,
             prototypes_,
             e,
-            detail::evaluation::PreparationOptions{detail::evaluation::PreparationMode::direct,
-                                                   FftTransform::complex,
-                                                   MeshDifferentiation::spectral});
+            libewald::evaluation::PreparationOptions{libewald::evaluation::PreparationMode::direct,
+                                                     FftTransform::complex,
+                                                     MeshDifferentiation::spectral});
     }
     /// @brief Prepare PME; interpolation and FFT backend remain replaceable policies.
     PreparedPlan(PeriodicCell<Real>                                             cell,
@@ -441,8 +454,8 @@ class PreparedPlan
             interpolation_,
             prototypes_,
             e,
-            detail::evaluation::PreparationOptions{
-                detail::evaluation::PreparationMode::mesh, mesh_->transform(), differentiation_},
+            libewald::evaluation::PreparationOptions{
+                libewald::evaluation::PreparationMode::mesh, mesh_->transform(), differentiation_},
             nullptr);
     }
     /// @brief Allocate independent scratch outside the evaluation loop.
@@ -520,7 +533,7 @@ class PreparedPlan
         if (work.state != state_ || work.mesh != mesh_)
             throw std::invalid_argument("Cell update requires the current plan workspace");
         auto state = prepare_updated_state(cell, e);
-        std::vector<std::unique_ptr<detail::evaluation::Scratch<Executor>>> scratch;
+        std::vector<std::unique_ptr<libewald::evaluation::Scratch<Executor>>> scratch;
         for (const auto& kernel : state->kernels)
             scratch.push_back(
                 kernel->make_scratch(state->geometry, bool(mesh_), scratch.empty(), e));
@@ -555,9 +568,13 @@ class PreparedPlan
         if (work.state != state_ || work.mesh != mesh_)
             throw std::invalid_argument("Workspace belongs to another plan or an earlier cell");
         if (stage == EwaldStage::complete || stage == EwaldStage::real_space)
-            std::visit([&](const auto& n)
-                       { detail::validate_real_space_neighbors<Real>(n, positions.size(), true); },
-                       neighbors);
+            std::visit(
+                [&](const auto& n)
+                {
+                    libewald::detail::validate_real_space_neighbors<Real>(
+                        n, positions.size(), true);
+                },
+                neighbors);
         for (std::size_t i = 0; i < field_count(); ++i)
         {
             const auto& k = *state_->kernels[i];

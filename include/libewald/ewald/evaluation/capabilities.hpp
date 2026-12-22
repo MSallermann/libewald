@@ -1,5 +1,5 @@
 #pragma once
-/** @file detail/evaluation/capabilities.hpp
+/** @file ewald/evaluation/capabilities.hpp
  * @brief Optional reciprocal operations, separate from ordinary kernel stage dispatch.
  * Implementations opt in explicitly; bridges without these operations remain usable.
  */
@@ -7,7 +7,7 @@
 #include <memory>
 #include <stdexcept>
 #include <typeinfo>
-namespace libewald::detail::evaluation
+namespace libewald::evaluation
 {
 template <class Real, class Interpolation>
 struct GeometryView;
@@ -48,4 +48,4 @@ struct ReciprocalCapabilities
         throw std::invalid_argument("Kernel does not support reciprocal accumulation");
     }
 };
-}  // namespace libewald::detail::evaluation
+}  // namespace libewald::evaluation

@@ -184,8 +184,12 @@ Where the code lives
      - Tensor storage, periodic cells, lattice vectors, and neighbor lists.
    * - ``execution/``
      - Execution policies, backend-independent execution concepts, memory adapters, and collective algorithms.
-   * - ``detail/``
-     - Installed implementation dependencies for public templates; not an application interface.
+   * - ``ewald/evaluation/dispatch.hpp``, ``ewald/evaluation/state.hpp``
+     - Kernel dispatch and prepared state in ``libewald::evaluation``.
+   * - ``ewald/mesh/tasks.hpp``, ``ewald/mesh/differentiated.hpp``
+     - Numerical mesh tasks in ``libewald::mesh``.
+   * - ``execution/gpu/``, ``c/bridge/``
+     - Shared device execution and compiled C interface adapters.
    * - ``backends/``
      - FFT adapters. FFTW implementation lives in ``src/backends/fftw.cpp``.
 
@@ -194,6 +198,14 @@ is the focused prepared-evaluation include, while ``ewald.hpp`` is the complete
 C++ umbrella include. Empirical convergence helpers are opt-in through
 ``ewald/convergence.hpp``.
 
-Headers below ``detail/`` are installed because public templates require their
-definitions, but they are implementation dependencies rather than application
-interfaces and may change without API guarantees.
+Namespaces describe responsibility: ``evaluation``, ``mesh``, ``execution``,
+``kernels``, ``backends``, ``summation``, and ``c_api::bridge``. The source-tree
+guides in ``include/README.md`` and ``include/libewald/README.md`` give a reading
+order and trace each numerical stage. Preparation and dispatch machinery remains
+internal even though its headers are installed for template instantiation.
+
+The established application names remain available in ``libewald`` through
+using-declarations. For example, ``libewald::OpenMPExecutor`` and
+``libewald::execution::OpenMPExecutor`` name the same type. Existing public include
+paths remain valid. Rebuild C++ dependents after the namespace migration because
+canonical type names affect binary symbols; the C ABI remains unchanged.

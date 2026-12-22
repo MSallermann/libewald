@@ -30,21 +30,49 @@ using real_space_source_factors_type_t = typename Kernel::real_space_source_fact
 
 template <class Kernel>
 using real_space_source_factors_view_t =
-    detail::field_view_for_tensor_t<real_space_source_factors_type_t<Kernel>>;
+    libewald::detail::field_view_for_tensor_t<real_space_source_factors_type_t<Kernel>>;
 
 template <class Kernel>
 using const_real_space_source_factors_view_t =
-    detail::const_field_view_for_tensor_t<real_space_source_factors_type_t<Kernel>>;
+    libewald::detail::const_field_view_for_tensor_t<real_space_source_factors_type_t<Kernel>>;
 }  // namespace detail
 
 /**
- * @brief A regular tile of independent real-space pair evaluations.
+ * @brief Borrowed input and output buffers for a batch of real-space pairs.
  *
- * The runtime field axis is the pair axis.  A tile supplied by an evaluator
- * has unit stride on that axis, so each component can be consumed as a
- * contiguous particle stream.  The tensor axes may retain padding.  The type
- * deliberately contains scalar tensor views rather than SIMD or CUDA types;
- * an executor can provide a representation suited to its execution model.
+ * A tile kernel computes one result tensor for each pair p:
+ * @f[
+ *   y_p = K_{\mathrm{sr}}(\mathbf{r}_p, s_p),
+ *   \qquad 0 \le p < N,\quad N = \mathrm{tile.size()}.
+ * @f]
+ * Here K_sr is the kernel's real-space evaluation, r_p is displacements[p],
+ * s_p is sources[p], and y_p is written to results[p]. For a charge-potential
+ * kernel, for example,
+ * @f[
+ *   y_p = s_p\,\frac{\operatorname{erfc}(\alpha |\mathbf{r}_p|)}{|\mathbf{r}_p|}.
+ * @f]
+ *
+ * Each p identifies an interaction between a target and a source image. Its
+ * displacement is target position minus source position, including the periodic
+ * image translation selected by the evaluator. sources[p] holds that pair's
+ * source data, such as a charge or multipole tensor. A particle can therefore
+ * occur in several entries. The evaluator selects pairs and applies the cutoff
+ * before packing the tile; afterward it sums the pair results into the target
+ * outputs. The current host evaluator packs one target's pairs at a time.
+ *
+ * All three views have the same N entries. The tile kernel overwrites each
+ * results[p] with its pair result. Coordinate, Source and Result describe the
+ * tensor shape of one entry; the runtime field index p selects the pair.
+ * Evaluator-provided tiles have field-axis stride one: for a fixed component,
+ * consecutive pairs occupy consecutive scalar elements. For 3D displacements,
+ * the component streams are x0, x1, ..., then y0, y1, ..., then z0, z1, ...,
+ * with possible padding between streams. Tensor-component strides must be
+ * respected, including in a final tile shorter than the allocated capacity.
+ * Kernels must accept any N, including zero and a partial SIMD batch.
+ *
+ * The views borrow storage owned by the caller, which must remain valid until
+ * evaluation completes and be accessible to the executing backend. They expose
+ * scalar elements; a kernel may process several pairs at once using SIMD.
  */
 template <class Coordinate, class Source, class Result>
 struct RealSpaceTile
@@ -53,13 +81,16 @@ struct RealSpaceTile
     using source_type     = Source;
     using result_type     = Result;
 
-    using coordinate_view = detail::const_field_view_for_tensor_t<Coordinate>;
-    using source_view     = detail::const_field_view_for_tensor_t<Source>;
-    using result_view     = detail::field_view_for_tensor_t<Result>;
+    using coordinate_view = libewald::detail::const_field_view_for_tensor_t<Coordinate>;
+    using source_view     = libewald::detail::const_field_view_for_tensor_t<Source>;
+    using result_view     = libewald::detail::field_view_for_tensor_t<Result>;
 
+    /// Read-only displacement vector for each pair, including its periodic image.
     coordinate_view displacements;
-    source_view     sources;
-    result_view     results;
+    /// Read-only source tensor for each pair; sources may be repeated across pairs.
+    source_view sources;
+    /// Writable result tensor for each pair, filled by the tile kernel.
+    result_view results;
 
     [[nodiscard]] LIBEWALD_HOST_DEVICE std::size_t size() const noexcept
     {
@@ -68,10 +99,30 @@ struct RealSpaceTile
 };
 
 /**
- * @brief Mapping from a pair in a prepared tile to a source factor.
+ * @brief Borrowed lookup table selecting the prepared source tensor for each pair.
  *
- * A source can occur in many pair evaluations.  The mapping lets an executor
- * prepare each source factor once and gather it for every pair that uses it.
+ * Let F_j = P(s_j) be the factor tensor prepared from source s_j by the kernel's
+ * source-preparation operation P. A prepared tile evaluates pair p as
+ * @f[
+ *   j_p = \mathrm{source\_indices}[p],\qquad
+ *   y_p = K_{\mathrm{sr}}^{\mathrm{prepared}}(\mathbf{r}_p, F_{j_p}).
+ * @f]
+ * Thus source_indices[p] selects an entire tensor from the factors view passed
+ * to evaluate_real_space_prepared_tile(). The displacement and output are
+ * indexed by p; the prepared factors are indexed by j_p. Factor tensors hold
+ * the kernel's reusable source representation, such as converted multipole
+ * coefficients.
+ *
+ * For example, the index sequence {2, 0, 2} assigns factors[2] to pairs 0 and 2,
+ * and factors[0] to pair 1. Pairs 0 and 2 have their own displacements and output
+ * slots while sharing the same prepared source tensor. This permits preparing
+ * each source once and reusing its factors across targets and periodic images.
+ *
+ * size() is the number of pairs. operator[](p) reads indices[p * stride], where
+ * stride is a nonzero signed stride measured in std::size_t elements; it defaults
+ * to one for a contiguous index array. Each stored index must be within the
+ * supplied factors view. The caller owns the index storage and must keep it
+ * valid and accessible to the executing backend until evaluation completes.
  */
 class RealSpaceSourceIndexView
 {
@@ -123,7 +174,8 @@ using real_space_tile_for_kernel_t = RealSpaceTile<typename Kernel::coordinate_t
 template <class Kernel>
 concept RealSpaceTileKernel =
     EwaldKernel<Kernel> &&
-    requires(const Kernel& kernel, const detail::real_space_tile_for_kernel_t<Kernel>& tile) {
+    requires(const Kernel&                                                 kernel,
+             const libewald::detail::real_space_tile_for_kernel_t<Kernel>& tile) {
         { kernel.evaluate_real_space_tile(tile) } -> std::same_as<void>;
     };
 
@@ -139,9 +191,10 @@ concept RealSpaceTileKernel =
 template <class Kernel>
 concept RealSpaceSourcePreparationKernel =
     EwaldKernel<Kernel> && requires { typename Kernel::real_space_source_factors_type; } &&
-    requires(const Kernel&                                                              kernel,
-             const detail::const_field_view_for_tensor_t<typename Kernel::source_type>& sources,
-             detail::real_space_source_factors_view_t<Kernel>                           factors) {
+    requires(const Kernel& kernel,
+             const libewald::detail::const_field_view_for_tensor_t<typename Kernel::source_type>&
+                                                                        sources,
+             libewald::detail::real_space_source_factors_view_t<Kernel> factors) {
         { kernel.prepare_real_space_source_tile(sources, factors) } noexcept -> std::same_as<void>;
     };
 
@@ -149,12 +202,13 @@ concept RealSpaceSourcePreparationKernel =
 template <class Kernel>
 concept RealSpacePreparedTileKernel =
     EwaldKernel<Kernel> && RealSpaceSourcePreparationKernel<Kernel> &&
-    requires(const Kernel& kernel,
-             const detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>&
-                                                                           displacements,
-             const detail::const_real_space_source_factors_view_t<Kernel>& factors,
-             RealSpaceSourceIndexView                                      source_indices,
-             detail::field_view_for_tensor_t<typename Kernel::result_type> results) {
+    requires(
+        const Kernel& kernel,
+        const libewald::detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>&
+                                                                                displacements,
+        const libewald::detail::const_real_space_source_factors_view_t<Kernel>& factors,
+        RealSpaceSourceIndexView                                                source_indices,
+        libewald::detail::field_view_for_tensor_t<typename Kernel::result_type> results) {
         {
             kernel.evaluate_real_space_prepared_tile(
                 displacements, factors, source_indices, results)
@@ -183,10 +237,12 @@ struct DerivativeTileOutput
 template <class Kernel, std::size_t MaxOrder>
 concept RealSpaceDerivativeTileKernel =
     EwaldKernel<Kernel> &&
-    requires(const Kernel&                                                           kernel,
-             detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type> displacements,
-             detail::const_field_view_for_tensor_t<typename Kernel::source_type>     sources,
-             detail::DerivativeTileOutput<typename Kernel::coordinate_type::value_type> output) {
+    requires(const Kernel& kernel,
+             libewald::detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>
+                 displacements,
+             libewald::detail::const_field_view_for_tensor_t<typename Kernel::source_type> sources,
+             libewald::detail::DerivativeTileOutput<typename Kernel::coordinate_type::value_type>
+                 output) {
         { kernel.preferred_real_space_tile_size() } noexcept -> std::same_as<std::size_t>;
         {
             kernel.template evaluate_real_space_derivatives_tile<MaxOrder>(
@@ -215,14 +271,15 @@ template <class Kernel>
  */
 template <class Kernel>
 void evaluate_real_space_tile(
-    const Kernel&                                                                  kernel,
-    const detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>& displacements,
-    const detail::const_field_view_for_tensor_t<typename Kernel::source_type>&     sources,
-    const detail::field_view_for_tensor_t<typename Kernel::result_type>&           results)
+    const Kernel& kernel,
+    const libewald::detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>&
+        displacements,
+    const libewald::detail::const_field_view_for_tensor_t<typename Kernel::source_type>& sources,
+    const libewald::detail::field_view_for_tensor_t<typename Kernel::result_type>&       results)
 {
     static_assert(libewald::RealSpaceTileKernel<Kernel>);
     assert(displacements.size() == sources.size() && sources.size() == results.size());
-    using Tile = detail::real_space_tile_for_kernel_t<Kernel>;
+    using Tile = libewald::detail::real_space_tile_for_kernel_t<Kernel>;
     const Tile tile{displacements, sources, results};
     kernel.evaluate_real_space_tile(tile);
 }
@@ -230,9 +287,9 @@ void evaluate_real_space_tile(
 /** Prepare one factor value for every source in a source tile. */
 template <class Kernel>
 void prepare_real_space_source_tile(
-    const Kernel&                                                              kernel,
-    const detail::const_field_view_for_tensor_t<typename Kernel::source_type>& sources,
-    const detail::real_space_source_factors_view_t<Kernel>&                    factors)
+    const Kernel&                                                                        kernel,
+    const libewald::detail::const_field_view_for_tensor_t<typename Kernel::source_type>& sources,
+    const libewald::detail::real_space_source_factors_view_t<Kernel>&                    factors)
 {
     static_assert(RealSpaceSourcePreparationKernel<Kernel>);
     assert(sources.size() == factors.size());
@@ -242,11 +299,12 @@ void prepare_real_space_source_tile(
 /** Evaluate a pair tile from source factors prepared in a prior pass. */
 template <class Kernel>
 void evaluate_real_space_prepared_tile(
-    const Kernel&                                                                  kernel,
-    const detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>& displacements,
-    const detail::const_real_space_source_factors_view_t<Kernel>&                  factors,
+    const Kernel& kernel,
+    const libewald::detail::const_field_view_for_tensor_t<typename Kernel::coordinate_type>&
+                                                                                   displacements,
+    const libewald::detail::const_real_space_source_factors_view_t<Kernel>&        factors,
     RealSpaceSourceIndexView                                                       source_indices,
-    const detail::field_view_for_tensor_t<typename Kernel::result_type>&           results)
+    const libewald::detail::field_view_for_tensor_t<typename Kernel::result_type>& results)
 {
     static_assert(RealSpacePreparedTileKernel<Kernel>);
     assert(displacements.size() == source_indices.size() &&

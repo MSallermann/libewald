@@ -3,7 +3,7 @@
  * @brief B-spline policy with order selected at preparation time.
  */
 #include <libewald/ewald/mesh/interpolation.hpp>
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Runtime selection of the existing B-spline stencils; usable on CPU and CUDA. */
 // Only the interpolation policy dispatches on spline order. This avoids eight
@@ -124,4 +124,9 @@ struct DynamicBSplineInterpolation
     std::size_t order_;
 };
 
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::DynamicBSplineInterpolation;
 }  // namespace libewald

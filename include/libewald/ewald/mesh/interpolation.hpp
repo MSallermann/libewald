@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <libewald/core/periodic_cell.hpp>
 #include <libewald/core/tensor_field.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/ewald/mesh/grid.hpp>
 #include <libewald/execution/algorithms.hpp>
 #include <libewald/execution/concepts.hpp>
@@ -21,7 +22,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Signed integer frequency associated with a three-dimensional mesh mode. */
 struct GridFrequency
@@ -51,8 +52,6 @@ concept MeshBuffer =
     };
 // clang-format on
 
-namespace detail
-{
 template <class Real>
 struct StridedMeshRow
 {
@@ -135,8 +134,6 @@ template <class Field>
     return point_count * field_type::tensor_size;
 }
 
-}  // namespace detail
-
 /**
  * @brief Particle-mesh interpolation policy with a reciprocal assignment window.
  * @tparam Interpolation User-provided interpolation policy type.
@@ -157,7 +154,7 @@ concept MeshInterpolation =
              const PeriodicCell<typename Interpolation::scalar_type>& cell,
              GridShape shape,
              const Tensor<typename Interpolation::scalar_type, 3>& position,
-             detail::MeshPointVisitorProbe visitor,
+             libewald::mesh::MeshPointVisitorProbe visitor,
              GridFrequency frequency) {
         { interpolation.for_each_point(cell, shape, position, visitor) } -> std::same_as<void>;
         { interpolation.fourier_window(frequency, shape) } -> std::same_as<typename Interpolation::scalar_type>;
@@ -208,7 +205,7 @@ class TrilinearMeshInterpolation
      * @param position Cartesian particle position.
      * @param callback Invoked once for every neighboring mesh point.
      */
-    template <detail::TensorArgument Position, class Callback>
+    template <libewald::detail::TensorArgument Position, class Callback>
     LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
                                              const GridShape&          shape,
                                              const Position&           position,
@@ -220,10 +217,13 @@ class TrilinearMeshInterpolation
         Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
         {
-            for (std::size_t column = 0; column < 3; ++column)
-            {
-                fractional(row) += cell.inverse_lattice()(row, column) * position(column);
-            }
+            const TensorView<const Real, 3> inverse_row(cell.inverse_lattice().data() + 3 * row);
+            if constexpr (std::same_as<typename Position::value_type, Real>)
+                fractional(row) = tensor_dot(inverse_row, position);
+            else
+                // Preserve per-term conversion for mixed-precision positions.
+                for (std::size_t column = 0; column < 3; ++column)
+                    fractional(row) += inverse_row(column) * position(column);
         }
 
         std::size_t       indices[3][2]{};
@@ -257,8 +257,8 @@ class TrilinearMeshInterpolation
                 for (std::size_t z = 0; z < 2; ++z)
                 {
                     const Real        weight = weights[0][x] * weights[1][y] * weights[2][z];
-                    const std::size_t point =
-                        detail::grid_offset(shape, indices[0][x], indices[1][y], indices[2][z]);
+                    const std::size_t point  = libewald::mesh::grid_offset(
+                        shape, indices[0][x], indices[1][y], indices[2][z]);
                     callback(point, weight);
                 }
             }
@@ -340,7 +340,7 @@ class BSplineMeshInterpolation
      * The compact stencil can be reused across component blocks; it contains
      * no particle values and is invalidated by changes to position, cell or grid.
      */
-    template <detail::TensorArgument Position>
+    template <libewald::detail::TensorArgument Position>
     [[nodiscard]] LIBEWALD_HOST_DEVICE Stencil stencil(const PeriodicCell<Real>& cell,
                                                        const GridShape&          shape,
                                                        const Position&           position) const
@@ -351,10 +351,13 @@ class BSplineMeshInterpolation
         Tensor<Real, 3> fractional;
         for (std::size_t row = 0; row < 3; ++row)
         {
-            for (std::size_t column = 0; column < 3; ++column)
-            {
-                fractional(row) += cell.inverse_lattice()(row, column) * position(column);
-            }
+            const TensorView<const Real, 3> inverse_row(cell.inverse_lattice().data() + 3 * row);
+            if constexpr (std::same_as<typename Position::value_type, Real>)
+                fractional(row) = tensor_dot(inverse_row, position);
+            else
+                // Preserve per-term conversion for mixed-precision positions.
+                for (std::size_t column = 0; column < 3; ++column)
+                    fractional(row) += inverse_row(column) * position(column);
         }
 
         Stencil           result;
@@ -413,7 +416,7 @@ class BSplineMeshInterpolation
      * ``Order`` mesh points. Their individual contributions add to the
      * correct periodic assignment weight.
      */
-    template <detail::TensorArgument Position, class Callback>
+    template <libewald::detail::TensorArgument Position, class Callback>
     LIBEWALD_HOST_DEVICE void for_each_point(const PeriodicCell<Real>& cell,
                                              const GridShape&          shape,
                                              const Position&           position,
@@ -429,8 +432,8 @@ class BSplineMeshInterpolation
                 for (std::size_t z = 0; z < Order; ++z)
                 {
                     const Real        weight = weights[0][x] * weights[1][y] * weights[2][z];
-                    const std::size_t point =
-                        detail::grid_offset(shape, indices[0][x], indices[1][y], indices[2][z]);
+                    const std::size_t point  = libewald::mesh::grid_offset(
+                        shape, indices[0][x], indices[1][y], indices[2][z]);
                     callback(point, weight);
                 }
             }
@@ -506,8 +509,6 @@ static_assert(MeshInterpolation<BSplineMeshInterpolation<1>>);
 static_assert(MeshInterpolation<BSplineMeshInterpolation<2>>);
 static_assert(MeshInterpolation<CubicBSplineMeshInterpolation<>>);
 
-namespace detail
-{
 // Resolve padded/interleaved storage once per z row. Custom mesh buffers only
 // need real(index); they retain their original logical-index access semantics.
 template <bool Strided = true, class Mesh>
@@ -574,7 +575,7 @@ LIBEWALD_HOST_DEVICE void scatter_particle(
             });
         return;
     }
-    const auto offsets = logical_offsets<0, Source::rank>(source);
+    const auto offsets = libewald::detail::logical_offsets<0, Source::rank>(source);
     using Real         = typename Interpolation::scalar_type;
 
     // Separable policies expose their stencil so assignment can follow the
@@ -688,7 +689,7 @@ LIBEWALD_HOST_DEVICE void gather_particle(
                                          for (std::size_t c = 0; c < Result::size; ++c)
                                              value(c) += weight * mesh.real(c * points + point);
                                      });
-    const auto offsets = logical_offsets<0, Result::rank>(result);
+    const auto offsets = libewald::detail::logical_offsets<0, Result::rank>(result);
     for (std::size_t c = 0; c < Result::size; ++c)
     {
         if constexpr (Add)
@@ -744,7 +745,6 @@ void submit_mesh_gather(const Interpolation&                                    
                                                    results[particle]);
                           });
 }
-}  // namespace detail
 
 /**
  * @brief Assign a half-open particle range to an existing mesh.
@@ -763,10 +763,10 @@ void submit_mesh_gather(const Interpolation&                                    
  */
 // clang-format off
 template <MeshInterpolation Interpolation,
-          detail::TensorFieldArgument PositionField,
-          detail::TensorFieldArgument SourceField,
+          libewald::detail::TensorFieldArgument PositionField,
+          libewald::detail::TensorFieldArgument SourceField,
           MeshBuffer Buffer>
-    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+    requires(libewald::detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
              std::same_as<typename std::remove_cvref_t<SourceField>::value_type, typename Interpolation::scalar_type> &&
              std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void scatter_to_mesh_range(const Interpolation& interpolation,
@@ -781,14 +781,14 @@ void scatter_to_mesh_range(const Interpolation& interpolation,
 {
     const auto points = shape.point_count();
     for (std::size_t particle = first_particle; particle < last_particle; ++particle)
-        detail::scatter_particle(interpolation,
-                                 cell,
-                                 shape,
-                                 points,
-                                 positions[particle],
-                                 sources[particle],
-                                 mesh,
-                                 detail::AddMeshValue{});
+        libewald::mesh::scatter_particle(interpolation,
+                                         cell,
+                                         shape,
+                                         points,
+                                         positions[particle],
+                                         sources[particle],
+                                         mesh,
+                                         libewald::execution::AddMeshValue{});
 }
 
 /**
@@ -813,10 +813,10 @@ void scatter_to_mesh_range(const Interpolation& interpolation,
 // clang-format renders this constrained function signature poorly.
 // clang-format off
 template <MeshInterpolation Interpolation,
-          detail::TensorFieldArgument PositionField,
-          detail::TensorFieldArgument SourceField,
+          libewald::detail::TensorFieldArgument PositionField,
+          libewald::detail::TensorFieldArgument SourceField,
           MeshBuffer Buffer>
-    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+    requires(libewald::detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
              std::same_as<typename std::remove_cvref_t<SourceField>::value_type, typename Interpolation::scalar_type> &&
              std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void scatter_to_mesh(const Interpolation& interpolation,
@@ -833,7 +833,7 @@ void scatter_to_mesh(const Interpolation& interpolation,
     }
 
     const std::size_t point_count = shape.point_count();
-    if (mesh.size() != detail::required_mesh_size<SourceField>(point_count))
+    if (mesh.size() != libewald::mesh::required_mesh_size<SourceField>(point_count))
     {
         throw std::invalid_argument("Source mesh size does not match the field and grid");
     }
@@ -868,11 +868,11 @@ void scatter_to_mesh(const Interpolation& interpolation,
 // clang-format renders this constrained function signature poorly.
 // clang-format off
 template <MeshInterpolation Interpolation,
-          detail::TensorFieldArgument PositionField,
+          libewald::detail::TensorFieldArgument PositionField,
           MeshBuffer Buffer,
-          detail::TensorFieldArgument ResultField,
+          libewald::detail::TensorFieldArgument ResultField,
           HostExecutionPolicy Executor>
-    requires(detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
+    requires(libewald::detail::field_matches_tensor<PositionField, Tensor<typename Interpolation::scalar_type, 3>>() &&
              std::same_as<typename std::remove_cvref_t<ResultField>::value_type, typename Interpolation::scalar_type> &&
              std::same_as<typename Buffer::value_type, typename Interpolation::scalar_type>)
 void gather_from_mesh(const Interpolation& interpolation,
@@ -890,7 +890,7 @@ void gather_from_mesh(const Interpolation& interpolation,
     }
 
     const std::size_t point_count = shape.point_count();
-    if (mesh.size() != detail::required_mesh_size<ResultField>(point_count))
+    if (mesh.size() != libewald::mesh::required_mesh_size<ResultField>(point_count))
     {
         throw std::invalid_argument("Result mesh size does not match the field and grid");
     }
@@ -899,7 +899,22 @@ void gather_from_mesh(const Interpolation& interpolation,
         return;
     }
 
-    detail::submit_mesh_gather(interpolation, cell, shape, positions, mesh, results, executor);
+    libewald::mesh::submit_mesh_gather(
+        interpolation, cell, shape, positions, mesh, results, executor);
 }
 
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::BatchedMeshInterpolation;
+using mesh::BSplineMeshInterpolation;
+using mesh::CubicBSplineMeshInterpolation;
+using mesh::gather_from_mesh;
+using mesh::GridFrequency;
+using mesh::MeshBuffer;
+using mesh::MeshInterpolation;
+using mesh::scatter_to_mesh;
+using mesh::scatter_to_mesh_range;
+using mesh::TrilinearMeshInterpolation;
 }  // namespace libewald

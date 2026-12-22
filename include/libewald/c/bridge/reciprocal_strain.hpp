@@ -3,16 +3,16 @@
  * @brief Export the native Fourier reduction without particle strain fields.
  */
 #include <cmath>
-#include <libewald/detail/c_bridge/conversion.hpp>
+#include <libewald/c/bridge/conversion.hpp>
 #include <libewald/ewald/reciprocal_strain.hpp>
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 /** Owns prepared operators; callbacks execute in the exporting module. */
 template <StrainKernel K, class E>
 struct ReciprocalStrainExport
 {
-    using R      = kernel_scalar_t<K>;
+    using R      = libewald::detail::kernel_scalar_t<K>;
     using I      = DynamicBSplineInterpolation<R>;
     using Traits = ReciprocalStrainTraits<K>;
     using Core   = PreparedReciprocalStrain<K, E, I>;
@@ -126,4 +126,4 @@ struct ReciprocalStrainExport
             });
     }
 };
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

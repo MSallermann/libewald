@@ -36,11 +36,11 @@ void measure(size_t source_count, int threads, FftTransform transform)
     Tensor<Real, 3, 3> lattice;
     lattice(0, 0) = lattice(1, 1) = lattice(2, 2) = Real(16);
     lattice(0, 1)                                 = Real(.7);
-    PeriodicCell<Real>                                       cell(lattice);
-    OpenMPExecutor                                           executor(threads);
-    TensorField<Real, 3>                                     positions(source_count);
-    detail::field_for_tensor_t<typename Kernel::source_type> sources(source_count);
-    detail::field_for_tensor_t<typename Kernel::result_type> scalar_result(source_count),
+    PeriodicCell<Real>                                                 cell(lattice);
+    OpenMPExecutor                                                     executor(threads);
+    TensorField<Real, 3>                                               positions(source_count);
+    libewald::detail::field_for_tensor_t<typename Kernel::source_type> sources(source_count);
+    libewald::detail::field_for_tensor_t<typename Kernel::result_type> scalar_result(source_count),
         stencil_result(source_count), particle_result(source_count);
     std::mt19937                         generator(37);
     std::uniform_real_distribution<Real> uniform(Real(-1), Real(1));

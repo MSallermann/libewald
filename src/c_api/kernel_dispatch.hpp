@@ -7,7 +7,7 @@
 
 #include "kernel_ids.hpp"
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 // Instantiate complete stages here; flags only select precompiled implementations.
 // Multipole order recursion is kept in multipole_dispatch.hpp so scalar kernel
@@ -21,4 +21,4 @@ ew_status export_builtin(ew_kernel** out, const char* schema, unsigned flags, Fa
     return libewald::c_api::export_kernel<E>(out, schema, factory);
 }
 
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

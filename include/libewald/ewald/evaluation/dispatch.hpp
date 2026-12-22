@@ -1,20 +1,20 @@
 #pragma once
-/** @file detail/evaluation/dispatch.hpp
+/** @file ewald/evaluation/dispatch.hpp
  * @brief Type-erased stage dispatch used by the prepared evaluator.
  *
  * This header is an implementation dependency of ``PreparedPlan``. Numerical
  * work remains instantiated for each concrete kernel model; only the coarse
  * stage boundary is type-erased.
  */
-#include <libewald/detail/evaluation/capabilities.hpp>
-#include <libewald/detail/mesh/differentiated.hpp>
-#include <libewald/detail/mesh/prepare.hpp>
-#include <libewald/detail/mesh/tasks.hpp>
+#include <libewald/ewald/evaluation/capabilities.hpp>
 #include <libewald/ewald/evaluation/config.hpp>
 #include <libewald/ewald/evaluation/field.hpp>
+#include <libewald/ewald/mesh/differentiated.hpp>
 #include <libewald/ewald/mesh/dynamic_interpolation.hpp>
 #include <libewald/ewald/mesh/fft.hpp>
 #include <libewald/ewald/mesh/parameters.hpp>
+#include <libewald/ewald/mesh/prepare.hpp>
+#include <libewald/ewald/mesh/tasks.hpp>
 #include <libewald/ewald/summation/concepts.hpp>
 #include <libewald/execution/algorithms.hpp>
 #include <memory>
@@ -24,7 +24,7 @@ namespace libewald
 {
 /** @brief Explicit all-pairs or borrowed image-aware candidate rows. */
 using EvaluationNeighbors = std::variant<AllPairsNeighborList, ExternalNeighborList>;
-namespace detail::evaluation
+namespace evaluation
 {
 template <class Real, class Interpolation>
 struct GeometryView
@@ -46,20 +46,20 @@ template <class Real, class Executor, class Interpolation>
 struct Geometry : GeometryView<Real, Interpolation>
 {
     using Base   = GeometryView<Real, Interpolation>;
-    using Memory = libewald::detail::ExecutionMemory<Executor>;
+    using Memory = libewald::execution::Memory<Executor>;
     using Vector = Tensor<Real, 3>;
-    std::vector<Vector>                                                 host_k;
-    std::vector<Real>                                                   host_c;
-    typename Memory::template Buffer<Vector>                            device_k, device_t;
-    typename Memory::template Buffer<Real>                              device_c;
-    std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> window;
-    Geometry(PeriodicCell<Real>                                                  cell,
-             EwaldCutoffs<Real>                                                  cutoffs,
-             GridShape                                                           grid,
-             Interpolation                                                       interpolation,
-             bool                                                                mesh,
-             const Executor&                                                     e,
-             std::shared_ptr<const libewald::detail::MeshWindow<Real, Executor>> cached_window = {},
+    std::vector<Vector>                                               host_k;
+    std::vector<Real>                                                 host_c;
+    typename Memory::template Buffer<Vector>                          device_k, device_t;
+    typename Memory::template Buffer<Real>                            device_c;
+    std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> window;
+    Geometry(PeriodicCell<Real>                                                cell,
+             EwaldCutoffs<Real>                                                cutoffs,
+             GridShape                                                         grid,
+             Interpolation                                                     interpolation,
+             bool                                                              mesh,
+             const Executor&                                                   e,
+             std::shared_ptr<const libewald::mesh::MeshWindow<Real, Executor>> cached_window = {},
              FftTransform        transform       = FftTransform::complex,
              MeshDifferentiation differentiation = MeshDifferentiation::spectral)
         : Base{cell,
@@ -86,16 +86,16 @@ struct Geometry : GeometryView<Real, Interpolation>
         else
         {
             if (!window)
-                window = std::make_shared<const libewald::detail::MeshWindow<Real, Executor>>(
+                window = std::make_shared<const libewald::mesh::MeshWindow<Real, Executor>>(
                     grid, this->interpolation, e, transform);
             host_k.resize(this->spectral_points());
-            host_c   = libewald::detail::prepare_mesh_modes(cell,
-                                                            grid,
-                                                            cutoffs.reciprocal_space,
-                                                            *window,
-                                                            e,
-                                                            [&](std::size_t i, const Vector& k)
-                                                            { host_k[i] = k; });
+            host_c   = libewald::mesh::prepare_mesh_modes(cell,
+                                                          grid,
+                                                          cutoffs.reciprocal_space,
+                                                          *window,
+                                                          e,
+                                                          [&](std::size_t i, const Vector& k)
+                                                          { host_k[i] = k; });
             device_c = Memory::upload(host_c, e);
         }
         this->host_wavevectors = host_k;
@@ -197,8 +197,8 @@ class KernelModel final
 {
     using Real       = libewald::detail::kernel_scalar_t<Kernel>;
     using G          = GeometryView<Real, Interpolation>;
-    using Memory     = libewald::detail::ExecutionMemory<Executor>;
-    using Algorithms = libewald::detail::ExecutionAlgorithms<Executor>;
+    using Memory     = libewald::execution::Memory<Executor>;
+    using Algorithms = libewald::execution::Algorithms<Executor>;
     using Source     = typename Kernel::source_type;
     using Result     = typename Kernel::result_type;
     static_assert(std::same_as<typename Kernel::coordinate_type, Tensor<Real, 3>>);
@@ -212,7 +212,7 @@ class KernelModel final
     typename Memory::template Buffer<Operator>                           operators_;
     using Interface = KernelInterface<Real, Executor, Interpolation>;
     std::unique_ptr<Interface> potential_;
-    using Differential = libewald::detail::DifferentialMeshStorage<Kernel, Executor, Interpolation>;
+    using Differential = libewald::mesh::DifferentialMeshStorage<Kernel, Executor, Interpolation>;
     std::unique_ptr<Differential>          differential_;
     typename Memory::template Buffer<Real> expansion_;
     static constexpr bool factorizable = requires(const Kernel& kernel, const Tensor<Real, 3>& k) {
@@ -262,7 +262,7 @@ class KernelModel final
     {
         typename Memory::template Buffer<SplitComplexOperator<Source>> factors;
         typename Memory::template Buffer<SplitComplexOperator<Result>> modes;
-        libewald::detail::ReciprocalBatchWorkspace<Source, Result>     reciprocal;
+        libewald::summation::ReciprocalBatchWorkspace<Source, Result>  reciprocal;
         void validate(const Executor& e) const override
         {
             Memory::validate(factors, e);
@@ -301,10 +301,11 @@ class KernelModel final
                 const auto        stored = spectral_grid(g.grid, g.transform);
                 for (std::size_t i = 0; i < points; ++i)
                 {
-                    const auto f = grid_frequency(
+                    const auto f = libewald::mesh::grid_frequency(
                         g.grid, i / (stored.y * stored.z), (i / stored.z) % stored.y, i % stored.z);
-                    const auto value = kernel_.potential_expansion(
-                        integer_combination(g.cell.reciprocal_lattice(), f.x, f.y, f.z));
+                    const auto value =
+                        kernel_.potential_expansion(libewald::detail::integer_combination(
+                            g.cell.reciprocal_lattice(), f.x, f.y, f.z));
                     // Match mesh storage so adjacent CUDA lanes read adjacent factors.
                     for (std::size_t c = 0; c < Result::size; ++c)
                     {
@@ -347,14 +348,14 @@ class KernelModel final
     std::size_t mesh_result_components(MeshDifferentiation mode) const override
     {
         if (mode == MeshDifferentiation::spectral) return Result::size;
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             return Differential::ResultMap::input_components;
         else
             throw std::invalid_argument("Kernel does not declare a mesh decomposition");
     }
     std::size_t minimum_mesh_weight_spline_order() const noexcept override
     {
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             return std::max(Differential::SourceMap::max_order,
                             Differential::ResultMap::max_order) +
                    2;
@@ -364,7 +365,7 @@ class KernelModel final
     std::size_t mesh_source_components(MeshDifferentiation mode) const override
     {
         if (mode == MeshDifferentiation::spectral) return Source::size;
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             return Differential::SourceMap::output_components;
         else
             throw std::invalid_argument("Kernel does not declare a mesh decomposition");
@@ -372,7 +373,7 @@ class KernelModel final
     std::vector<Real> mesh_map_signature(bool source) const override
     {
         std::vector<Real> signature;
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
         {
             const auto decomposition = kernel_.mesh_decomposition();
             const auto append        = [&](const auto& map)
@@ -420,14 +421,14 @@ class KernelModel final
         Memory::validate(operators_, executor);
         Memory::validate(expansion_, executor);
         if (potential_) potential_->validate(executor);
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             if (differential_) differential_->validate(executor);
     }
     void prepare_storage(const G& geometry, bool mesh, const Executor& executor)
     {
         if (mesh && geometry.differentiation == MeshDifferentiation::mesh_weights)
         {
-            if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+            if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
                 differential_ = std::make_unique<Differential>(kernel_, geometry, executor);
             else
                 throw std::invalid_argument("Kernel does not declare a mesh decomposition");
@@ -442,12 +443,12 @@ class KernelModel final
             // without default constructors, including a completely inactive grid.
             std::size_t first = 0;
             while (first < count && !active(first)) ++first;
-            auto operators = libewald::detail::allocate_prepared_modes<Operator>(
+            auto operators = libewald::mesh::allocate_prepared_modes<Operator>(
                 first < count ? count : 0,
                 executor,
                 [&] { return kernel_.prepare_reciprocal_space(geometry.host_wavevectors[first]); });
             if constexpr (HostExecutionPolicy<Executor>)
-                libewald::detail::prepare_modes(
+                libewald::mesh::prepare_modes(
                     operators.size(),
                     executor,
                     PrepareOperators{kernel_,
@@ -460,7 +461,7 @@ class KernelModel final
                     Memory::upload(std::vector<Tensor<Real, 3>>(geometry.host_wavevectors.begin(),
                                                                 geometry.host_wavevectors.end()),
                                    executor);
-                libewald::detail::prepare_modes(
+                libewald::mesh::prepare_modes(
                     operators.size(),
                     executor,
                     PrepareOperators{kernel_,
@@ -518,11 +519,11 @@ class KernelModel final
         const auto s    = RuntimeField<Source>::view(sources);
         executor.reduce_sum(geometry.wavevectors.size(),
                             p.size(),
-                            libewald::detail::StructureFactorReduction<
+                            libewald::summation::StructureFactorReduction<
                                 Source,
                                 decltype(p),
                                 decltype(s),
-                                libewald::detail::StoreStructureFactor<Source>>{
+                                libewald::summation::StoreStructureFactor<Source>>{
                                 geometry.wavevectors.data(), p, s, {work.factors.data()}});
         return work.factors.data();
     }
@@ -540,7 +541,7 @@ class KernelModel final
         if constexpr (batch_reciprocal)
         {
             if (reciprocal_.batch)
-                libewald::detail::apply_reciprocal_batch(
+                libewald::summation::apply_reciprocal_batch(
                     *reciprocal_.batch,
                     static_cast<const SplitComplexOperator<Source>*>(factors),
                     work.modes.data(),
@@ -551,7 +552,7 @@ class KernelModel final
         else
         {
             executor.for_each(geometry.wavevectors.size(),
-                              libewald::detail::ApplyStructureFactor<Kernel, Executor>{
+                              libewald::summation::ApplyStructureFactor<Kernel, Executor>{
                                   static_cast<const SplitComplexOperator<Source>*>(factors),
                                   {kernel_, geometry.wavevectors.data(), work.modes.data()}});
         }
@@ -560,7 +561,7 @@ class KernelModel final
             executor.reduce_sum(
                 p.size(),
                 geometry.wavevectors.size(),
-                libewald::detail::ReciprocalProjection<Result, decltype(p), decltype(r), Add>{
+                libewald::summation::ReciprocalProjection<Result, decltype(p), decltype(r), Add>{
                     geometry.wavevectors.data(),
                     work.modes.data(),
                     p,
@@ -581,20 +582,20 @@ class KernelModel final
     {
         const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
         const auto s = RuntimeField<Source>::view(sources);
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             if (differential_)
             {
                 differential_->scatter(g, p, s, input, e);
                 return;
             }
-        libewald::detail::submit_mesh_scatter(g.interpolation, g.cell, g.grid, p, s, input, e);
+        libewald::mesh::submit_mesh_scatter(g.interpolation, g.cell, g.grid, p, s, input, e);
     }
     void modes(const G&          g,
                ComplexView<Real> input,
                ComplexView<Real> output,
                const Executor&   e) const override
     {
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             if (differential_)
             {
                 differential_->modes(g, input, output, e);
@@ -620,16 +621,16 @@ class KernelModel final
             }
         }
         using Channels =
-            libewald::detail::ModeChannels<Kernel, Executor, libewald::detail::EndModeChannels>;
-        e.for_each(g.spectral_points(),
-                   libewald::detail::
-                       ApplyMeshModes<Source, Channels, ComplexView<Real>, ComplexView<Real>>{
-                           g.spectral_points(),
-                           g.corrections.data(),
-                           Real{1} / g.cell.volume(),
-                           {kernel_, operators_.data(), 0, {}},
-                           input,
-                           output});
+            libewald::mesh::ModeChannels<Kernel, Executor, libewald::mesh::EndModeChannels>;
+        e.for_each(
+            g.spectral_points(),
+            libewald::mesh::ApplyMeshModes<Source, Channels, ComplexView<Real>, ComplexView<Real>>{
+                g.spectral_points(),
+                g.corrections.data(),
+                Real{1} / g.cell.volume(),
+                {kernel_, operators_.data(), 0, {}},
+                input,
+                output});
     }
     void gather(const G&                     g,
                 const FieldView<const Real>& positions,
@@ -640,7 +641,7 @@ class KernelModel final
     {
         const auto p = RuntimeField<Tensor<Real, 3>>::view(positions);
         auto       r = RuntimeField<Result>::view(output);
-        if constexpr (libewald::detail::MeshDecomposable<Kernel>)
+        if constexpr (libewald::mesh::MeshDecomposable<Kernel>)
             if (differential_)
             {
                 if (write == WriteMode::add)
@@ -652,10 +653,10 @@ class KernelModel final
         const auto run = [&]<bool Add>()
         {
             if constexpr (HostExecutionPolicy<Executor>)
-                libewald::detail::submit_mesh_gather<Add>(
+                libewald::mesh::submit_mesh_gather<Add>(
                     g.interpolation, g.cell, g.grid, p, mesh, r, e);
             else
-                libewald::detail::submit_device_gather<Result, Add>(
+                libewald::mesh::submit_device_gather<Result, Add>(
                     g.interpolation, g.cell, g.grid, p, r, mesh, e);
         };
         if (write == WriteMode::add)
@@ -684,7 +685,7 @@ class KernelModel final
                     {
                         const auto evaluate_rows = [&](const auto& bound_rows)
                         {
-                            libewald::detail::submit_real_space_targets<Add>(
+                            libewald::summation::submit_real_space_targets<Add>(
                                 g.cell, kernel_, g.cutoff, p, s, bound_rows, r, e);
                         };
                         if constexpr (std::same_as<std::remove_cvref_t<decltype(rows)>,
@@ -702,7 +703,7 @@ class KernelModel final
                 const Result zero{};
                 e.for_each(
                     s.size(),
-                    libewald::detail::
+                    libewald::summation::
                         SelfAndZeroCorrection<Kernel, decltype(s), decltype(r), Executor, Add>{
                             op, zero, s, r});
             }
@@ -713,7 +714,7 @@ class KernelModel final
                 if (!kernel_.zero_mode_is_uniform())
                     e.for_each(
                         r.size(),
-                        libewald::detail::
+                        libewald::summation::
                             ZeroModeAtPositions<Kernel, decltype(p), decltype(r), Executor, Add>{
                                 kernel_, context, p, r});
                 else
@@ -724,7 +725,7 @@ class KernelModel final
                                       libewald::detail::kernel_output(value));
                     e.for_each(
                         r.size(),
-                        libewald::detail::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
+                        libewald::summation::ZeroModeBroadcast<Result, decltype(r), Executor, Add>{
                             value, r});
                 }
             }
@@ -736,5 +737,5 @@ class KernelModel final
     }
 };
 
-}  // namespace detail::evaluation
+}  // namespace evaluation
 }  // namespace libewald

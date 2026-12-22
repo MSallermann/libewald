@@ -9,7 +9,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace libewald
+namespace libewald::mesh
 {
 /** @brief Number of mesh points along each fractional cell axis. */
 struct GridShape
@@ -41,4 +41,9 @@ struct GridShape
     [[nodiscard]] bool operator==(const GridShape&) const noexcept = default;
 };
 
+}  // namespace libewald::mesh
+// Preserve the established application-facing names.
+namespace libewald
+{
+using mesh::GridShape;
 }  // namespace libewald

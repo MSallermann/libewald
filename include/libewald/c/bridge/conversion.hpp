@@ -6,7 +6,7 @@
 #include <libewald/execution/cuda.hpp>
 #endif
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 template <class R>
 constexpr ew_scalar_type precision = (std::same_as<R, float>) ? EW_FLOAT32 : EW_FLOAT64;
@@ -264,4 +264,4 @@ inline ew_neighbor_view describe(const EvaluationNeighbors& neighbors, const ew_
         neighbors);
     return result;
 }
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

@@ -38,20 +38,20 @@ auto cartesian_tensor_field_view_type(std::index_sequence<Axes...>)
 /** @brief Owning rank-``Rank`` Cartesian tensor with extent three on every axis. */
 template <std::size_t Rank, class Real = double>
 using CartesianTensor =
-    decltype(detail::cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
+    decltype(libewald::detail::cartesian_tensor_type<Real>(std::make_index_sequence<Rank>{}));
 
 /** @brief Non-owning strided view of a rank-``Rank`` Cartesian tensor. */
 template <std::size_t Rank, class Real = double>
 using CartesianTensorView =
-    decltype(detail::cartesian_tensor_view_type<Real>(std::make_index_sequence<Rank>{}));
+    decltype(libewald::detail::cartesian_tensor_view_type<Real>(std::make_index_sequence<Rank>{}));
 
 /** @brief Owning runtime field of rank-``Rank`` Cartesian tensors. */
 template <std::size_t Rank, class Real = double>
 using CartesianTensorField =
-    decltype(detail::cartesian_tensor_field_type<Real>(std::make_index_sequence<Rank>{}));
+    decltype(libewald::detail::cartesian_tensor_field_type<Real>(std::make_index_sequence<Rank>{}));
 
 /** @brief Non-owning strided view of a runtime field of Cartesian tensors. */
 template <std::size_t Rank, class Real = double>
-using CartesianTensorFieldView =
-    decltype(detail::cartesian_tensor_field_view_type<Real>(std::make_index_sequence<Rank>{}));
+using CartesianTensorFieldView = decltype(libewald::detail::cartesian_tensor_field_view_type<Real>(
+    std::make_index_sequence<Rank>{}));
 }  // namespace libewald

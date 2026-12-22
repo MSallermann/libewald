@@ -543,14 +543,10 @@ if(NOT SKBUILD)
                 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
         endif()
     endif()
-    # Keep the supported headers and implementation dependencies as separate
-    # install operations. Public templates include detail headers, so the
-    # latter must remain installed, but they are not an application interface.
+    # Templates require their subsystem implementation headers at installation.
+    # API stability is documented per interface, not inferred from directory names.
     install(DIRECTORY include/libewald/
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libewald
-        PATTERN detail EXCLUDE)
-    install(DIRECTORY include/libewald/detail/
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libewald/detail)
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libewald)
     install(EXPORT libewaldTargets NAMESPACE libewald::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libewald)
     configure_package_config_file(cmake/libewaldConfig.cmake.in
@@ -652,6 +648,7 @@ if(BUILD_TESTING)
         tests/cpp/test_tensor.cpp
         tests/cpp/test_tensor_contraction.cpp
         tests/cpp/test_tensor_field.cpp
+        tests/cpp/test_tensor_operations.cpp
         tests/cpp/test_yukawa_kernel.cpp
         tests/cpp/test_zero_mode.cpp
     )
@@ -685,6 +682,8 @@ if(BUILD_TESTING)
         endif()
         add_executable(test_cuda_kernel_output tests/cuda/test_kernel_output.cu)
         add_executable(test_cuda_gpu_execution tests/cuda/test_gpu_execution.cu)
+        target_compile_options(test_cuda_gpu_execution PRIVATE
+            "$<$<COMPILE_LANGUAGE:CUDA>:--diag-error=20011;--diag-error=20014>")
         target_link_libraries(test_cuda_gpu_execution PRIVATE libewald::cuda)
         add_test(NAME libewald_cuda_gpu_execution COMMAND test_cuda_gpu_execution)
         set_tests_properties(libewald_cuda_gpu_execution PROPERTIES SKIP_RETURN_CODE 77)

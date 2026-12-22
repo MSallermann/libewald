@@ -14,10 +14,11 @@
 #include <cstddef>
 #include <libewald/core/reciprocal_operator.hpp>
 #include <libewald/core/symmetric_cartesian.hpp>
+#include <libewald/core/tensor_operations.hpp>
 #include <libewald/ewald/mesh/differential.hpp>
 #include <numbers>
 
-namespace libewald::detail::multipole_mesh
+namespace libewald::kernels::multipole_mesh
 {
 /** @brief Scalar Gaussian Coulomb core, without particle or boundary operations.
  * The mesh evaluator omits k=0 and supplies its own volume normalization.
@@ -35,8 +36,7 @@ struct CoulombCore
     [[nodiscard]] LIBEWALD_HOST_DEVICE auto prepare_reciprocal_space(
         const coordinate_type& k) const noexcept
     {
-        Real k2{};
-        for (std::size_t axis = 0; axis < 3; ++axis) k2 += k(axis) * k(axis);
+        const Real k2 = tensor_dot(k, k);
         assert(alpha > Real{0} && k2 > Real{0});
         DenseReciprocalOperator<result_type, result_type> result{};
         result.real() =
@@ -78,4 +78,4 @@ template <std::size_t Rank, class Real>
         for (std::size_t z = 0; z <= yz; ++z) map.add(0, component++, {Rank - yz, yz - z, z}, sign);
     return map;
 }
-}  // namespace libewald::detail::multipole_mesh
+}  // namespace libewald::kernels::multipole_mesh

@@ -12,6 +12,10 @@ You can use it from C++, C, or Python; C++ also supports custom analytical kerne
 3. Follow the [C++](docs/workflow.rst), [Python](docs/python.rst), or
    [C](docs/c_api.rst) guide for your application.
 
+Reading the source? Start with the [guide to `include/`](include/README.md):
+it gives a header reading order, explains the main objects, and follows an
+evaluation from particle fields to numerical tasks.
+
 The library returns fields and derivatives. Your application combines them with
 its sources to obtain energies, forces, torques, and virials. The
 [observables guide](docs/observables.rst) explains these contractions; the

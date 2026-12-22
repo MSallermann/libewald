@@ -9,8 +9,8 @@ using namespace libewald::detail;
 using namespace libewald::multipole::detail;
 template <std::size_t Rank, std::size_t MaximumRank, std::floating_point Real>
 [[nodiscard]] LIBEWALD_HOST_DEVICE CartesianTensor<Rank, Real> short_range_cartesian_derivative(
-    const libewald::detail::ShortRangePreparation<MaximumRank, Real>& prepared,
-    Real                                                              scale = Real{1}) noexcept
+    const libewald::kernels::ShortRangePreparation<MaximumRank, Real>& prepared,
+    Real                                                               scale = Real{1}) noexcept
 {
     static_assert(Rank <= MaximumRank);
     CartesianTensor<Rank, Real> result;
@@ -52,7 +52,7 @@ template <std::size_t         FieldRank,
           std::size_t         MaximumRank,
           std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto packed_short_range_operator(
-    const libewald::detail::ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
+    const libewald::kernels::ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
     -> PackedSymmetricOperator<FieldRank, SourceRank, Real>
 {
     constexpr auto indices        = packed_derivative_indices<FieldRank, SourceRank>();
@@ -94,7 +94,7 @@ template <std::size_t         FieldRank,
           std::size_t         MaximumRank,
           std::floating_point Real>
 LIBEWALD_HOST_DEVICE auto tesseral_short_range_operator(
-    const libewald::detail::ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
+    const libewald::kernels::ShortRangePreparation<MaximumRank, Real>& prepared, Real sign)
     -> TesseralOperator<FieldRank, SourceRank, Real>
 {
     TesseralOperator<FieldRank, SourceRank, Real> result;

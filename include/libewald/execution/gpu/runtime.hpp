@@ -1,12 +1,12 @@
 #pragma once
 
-/** @file detail/gpu/runtime.hpp
+/** @file execution/gpu/runtime.hpp
  * @brief Device ownership shared by the CUDA and HIP adapters.
  *
  * Runtime is a compile-time policy: calls resolve directly to the vendor API,
  * without virtual dispatch or a runtime backend switch in numerical kernels.
  */
-namespace libewald::detail
+namespace libewald::execution
 {
 /** @brief Select an allocation/stream's device and restore the caller's device.
  * Restoration is best-effort during destruction; explicit operations report
@@ -45,4 +45,4 @@ void free_gpu_allocation(void* pointer, int device) noexcept
     (void)Runtime::free(pointer);
     if (previous != device) (void)Runtime::set_device(previous);
 }
-}  // namespace libewald::detail
+}  // namespace libewald::execution

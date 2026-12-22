@@ -169,7 +169,7 @@ LIBEWALD_HOST_DEVICE constexpr auto logical_offsets(const TensorType& tensor) no
  * change. The contraction overload taking a layout does not inspect or verify
  * the strides on every call.
  */
-template <detail::TensorArgument Operator, detail::TensorArgument Source>
+template <libewald::detail::TensorArgument Operator, libewald::detail::TensorArgument Source>
 struct TensorContractionLayout
 {
     using operator_type = std::remove_cvref_t<Operator>;
@@ -177,7 +177,7 @@ struct TensorContractionLayout
 
     static_assert(operator_type::rank >= source_type::rank,
                   "The operator rank must be at least the source rank");
-    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+    static_assert(libewald::detail::contraction_extents_match<operator_type, source_type>(),
                   "The source shape must match the operator's trailing axes");
 
     /// Offset for every logical operator component in row-major order.
@@ -192,7 +192,7 @@ struct TensorContractionLayout
  * @param source Source whose storage layout is recorded.
  * @return A layout that may be reused while both logical layouts remain the same.
  */
-template <detail::TensorArgument Operator, detail::TensorArgument Source>
+template <libewald::detail::TensorArgument Operator, libewald::detail::TensorArgument Source>
 LIBEWALD_HOST_DEVICE constexpr auto make_contraction_layout(const Operator& tensor_operator,
                                                             const Source&   source) noexcept
     -> TensorContractionLayout<Operator, Source>
@@ -200,8 +200,9 @@ LIBEWALD_HOST_DEVICE constexpr auto make_contraction_layout(const Operator& tens
     using layout_type = TensorContractionLayout<Operator, Source>;
     layout_type layout;
     layout.operator_offsets =
-        detail::logical_offsets<0, layout_type::operator_type::rank>(tensor_operator);
-    layout.source_offsets = detail::logical_offsets<0, layout_type::source_type::rank>(source);
+        libewald::detail::logical_offsets<0, layout_type::operator_type::rank>(tensor_operator);
+    layout.source_offsets =
+        libewald::detail::logical_offsets<0, layout_type::source_type::rank>(source);
     return layout;
 }
 
@@ -228,29 +229,30 @@ LIBEWALD_HOST_DEVICE constexpr auto make_contraction_layout(const Operator& tens
  * The result element type is the product type of the two input element types.
  * This permits, for example, a real operator to act on a complex source.
  */
-template <detail::TensorArgument Operator, detail::TensorArgument Source>
+template <libewald::detail::TensorArgument Operator, libewald::detail::TensorArgument Source>
     requires(Operator::rank >= Source::rank)
 [[nodiscard]] LIBEWALD_HOST_DEVICE auto contract(const Operator& tensor_operator,
                                                  const Source&   source)
 {
     using operator_type = std::remove_cvref_t<Operator>;
     using source_type   = std::remove_cvref_t<Source>;
-    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+    static_assert(libewald::detail::contraction_extents_match<operator_type, source_type>(),
                   "The source shape must match the operator's trailing axes");
 
     using result_element =
         std::remove_cvref_t<decltype(std::declval<typename operator_type::value_type>() *
                                      std::declval<typename source_type::value_type>())>;
     constexpr std::size_t result_rank = operator_type::rank - source_type::rank;
-    using result_type = decltype(detail::contraction_result_type<result_element, operator_type>(
-        std::make_index_sequence<result_rank>{}));
+    using result_type =
+        decltype(libewald::detail::contraction_result_type<result_element, operator_type>(
+            std::make_index_sequence<result_rank>{}));
 
     result_type result;
     const auto* operator_data = tensor_operator.data();
     const auto* source_data   = source.data();
     auto*       result_data   = result.data();
 
-    if (detail::is_contiguous(tensor_operator) && detail::is_contiguous(source))
+    if (libewald::detail::is_contiguous(tensor_operator) && libewald::detail::is_contiguous(source))
     {
         for (std::size_t output = 0; output < result_type::size; ++output)
         {
@@ -263,10 +265,11 @@ template <detail::TensorArgument Operator, detail::TensorArgument Source>
         return result;
     }
 
-    const auto operator_output_offsets = detail::logical_offsets<0, result_rank>(tensor_operator);
+    const auto operator_output_offsets =
+        libewald::detail::logical_offsets<0, result_rank>(tensor_operator);
     const auto operator_input_offsets =
-        detail::logical_offsets<result_rank, source_type::rank>(tensor_operator);
-    const auto source_offsets = detail::logical_offsets<0, source_type::rank>(source);
+        libewald::detail::logical_offsets<result_rank, source_type::rank>(tensor_operator);
+    const auto source_offsets = libewald::detail::logical_offsets<0, source_type::rank>(source);
 
     for (std::size_t output = 0; output < result_type::size; ++output)
     {
@@ -295,7 +298,7 @@ template <detail::TensorArgument Operator, detail::TensorArgument Source>
  * @param layout Previously prepared storage offsets for both arguments.
  * @return Naturally aligned tensor containing the contracted result.
  */
-template <detail::TensorArgument Operator, detail::TensorArgument Source>
+template <libewald::detail::TensorArgument Operator, libewald::detail::TensorArgument Source>
     requires(Operator::rank >= Source::rank)
 [[nodiscard]] LIBEWALD_HOST_DEVICE auto contract(
     const Operator&                                  tensor_operator,
@@ -304,15 +307,16 @@ template <detail::TensorArgument Operator, detail::TensorArgument Source>
 {
     using operator_type = std::remove_cvref_t<Operator>;
     using source_type   = std::remove_cvref_t<Source>;
-    static_assert(detail::contraction_extents_match<operator_type, source_type>(),
+    static_assert(libewald::detail::contraction_extents_match<operator_type, source_type>(),
                   "The source shape must match the operator's trailing axes");
 
     using result_element =
         std::remove_cvref_t<decltype(std::declval<typename operator_type::value_type>() *
                                      std::declval<typename source_type::value_type>())>;
     constexpr std::size_t result_rank = operator_type::rank - source_type::rank;
-    using result_type = decltype(detail::contraction_result_type<result_element, operator_type>(
-        std::make_index_sequence<result_rank>{}));
+    using result_type =
+        decltype(libewald::detail::contraction_result_type<result_element, operator_type>(
+            std::make_index_sequence<result_rank>{}));
 
     result_type result;
     const auto* operator_data = tensor_operator.data();

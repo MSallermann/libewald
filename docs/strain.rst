@@ -1,5 +1,5 @@
 Cell-deformation derivatives
-============================
+================================
 
 ``StrainDerivativeKernel{kernel}`` computes the derivative of the kernel's
 **field**, rather than an energy or virial. Define
@@ -16,7 +16,7 @@ the response need not be symmetric. For symmetric strain, symmetrize the final
 two indices. The definition has no minus sign or energy factor of one half.
 
 Prepared plans
---------------
+------------------
 
 The adapter satisfies ``EwaldKernel``. Use the usual ``PreparedPlan`` or
 ``PreparedPlan`` with it and call ``evaluate_into``. For a vector field,
@@ -58,7 +58,7 @@ moment in a charge-field boundary context. The caller supplies its current
 value; the built-in charge kernel differentiates its deformation analytically.
 
 Real-space virials from pair derivatives
-----------------------------------------
+--------------------------------------------
 
 When force derivatives are already needed, use the C++ typed function
 ``evaluate_real_space_into`` from ``ewald/summation/real_space.hpp`` to
@@ -151,7 +151,7 @@ work and the self/boundary responses. Source deformation, polarization, and
 molecular/atomic local-force corrections remain the application's responsibility.
 
 Python
-------
+----------
 
 .. code-block:: python
 
@@ -174,7 +174,7 @@ Omit ``grid`` for direct Ewald. Both paths share the source Fourier work across
 the list. Strain axes follow all ordinary result axes.
 
 From field response to energy response
---------------------------------------
+------------------------------------------
 
 The application defines the energy coupling and applies the chain rule. For
 fixed scalar sources and :math:`U=\frac12\sum_i q_i\phi_i`, the periodic virial is
@@ -202,7 +202,7 @@ The response with respect to individual lattice entries is recovered from
 :math:`G_{ac}=\partial F/\partial A_{ac}` for each field component.
 
 Example and validation
-----------------------
+--------------------------
 
 The mixed charge--dipole examples ``examples/dipole_observables.cpp`` and
 ``examples/dipole_observables.py`` compute the virial by contracting three
@@ -281,7 +281,7 @@ assignment weights and Fourier-window corrections then stay fixed because
 fractional positions are unchanged.
 
 Global reciprocal contractions without inverse transforms
----------------------------------------------------------
+-------------------------------------------------------------
 
 ``<libewald/ewald/reciprocal_strain.hpp>`` provides
 ``PreparedReciprocalStrain<Kernel, Executor, Interpolation>`` for global
@@ -369,7 +369,7 @@ force corrections remain separate. The local strain-field API remains
 available for particle-resolved observables and independent validation.
 
 Combining multipole ranks before the strain contraction
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For Coulomb interactions with packed symmetric multipoles,
 ``<libewald/ewald/multipole_reciprocal_strain.hpp>`` provides a rank-factored
@@ -401,7 +401,7 @@ policy. After ``update_cell``, recreate the workspace. Source spectra are
 borrowed and never modified.
 
 Separable multipole Fourier operators
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Prepared symmetric and tesseral multipole kernels factor the same discrete
 operator into source and field polynomials. Write

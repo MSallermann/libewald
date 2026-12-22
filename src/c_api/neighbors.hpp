@@ -1,7 +1,7 @@
 #pragma once
 #include "common.hpp"
 
-namespace libewald::detail::c_api
+namespace libewald::c_api::bridge
 {
 /** Compile the existing executor-specific Verlet implementation behind a C handle. */
 template <class R, class E>
@@ -69,4 +69,4 @@ class Neighbors final : public ew_neighbor_list
                 v.reference_positions()};
     }
 };
-}  // namespace libewald::detail::c_api
+}  // namespace libewald::c_api::bridge

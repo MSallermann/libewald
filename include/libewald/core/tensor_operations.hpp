@@ -2,12 +2,17 @@
 
 /**
  * @file core/tensor_operations.hpp
- * @brief Small tensor and tensor-field convenience operations.
+ * @brief Three-vector arithmetic and tensor-field translations.
+ *
+ * Vector operations and in-place translation of borrowed field views are
+ * callable on the host and device. Owning-field overloads and translated()
+ * allocate or access host-owned storage and are host-only.
  */
 
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <libewald/core/device.hpp>
 #include <libewald/core/tensor_contraction.hpp>
 #include <libewald/core/tensor_field.hpp>
 #include <type_traits>
@@ -32,10 +37,11 @@ concept TensorVector = IsTensorVector<std::remove_cvref_t<T>>::value;
 }  // namespace detail
 
 /** @brief Three-dimensional cross product for tensors and tensor views. */
-template <detail::TensorVector Left, detail::TensorVector Right>
+template <libewald::detail::TensorVector Left, libewald::detail::TensorVector Right>
     requires std::same_as<typename std::remove_cvref_t<Left>::value_type,
                           typename std::remove_cvref_t<Right>::value_type>
-[[nodiscard]] inline auto tensor_cross(const Left& left, const Right& right)
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto tensor_cross(const Left&  left,
+                                                               const Right& right) noexcept
 {
     using Real = typename std::remove_cvref_t<Left>::value_type;
     Tensor<Real, 3> result;
@@ -46,18 +52,19 @@ template <detail::TensorVector Left, detail::TensorVector Right>
 }
 
 /** @brief Three-dimensional dot product for tensors and tensor views. */
-template <detail::TensorVector Left, detail::TensorVector Right>
+template <libewald::detail::TensorVector Left, libewald::detail::TensorVector Right>
     requires std::same_as<typename std::remove_cvref_t<Left>::value_type,
                           typename std::remove_cvref_t<Right>::value_type>
-[[nodiscard]] inline auto tensor_dot(const Left& left, const Right& right)
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto tensor_dot(const Left&  left,
+                                                             const Right& right) noexcept
 {
     return left(0) * right(0) + left(1) * right(1) + left(2) * right(2);
 }
 
 /** @brief Componentwise scaling of a three-dimensional tensor or view. */
-template <detail::TensorVector Vector>
-[[nodiscard]] inline auto tensor_scale(const Vector&                                    vector,
-                                       typename std::remove_cvref_t<Vector>::value_type factor)
+template <libewald::detail::TensorVector Vector>
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto tensor_scale(
+    const Vector& vector, typename std::remove_cvref_t<Vector>::value_type factor) noexcept
 {
     using Real = typename std::remove_cvref_t<Vector>::value_type;
     Tensor<Real, 3> result;
@@ -67,10 +74,11 @@ template <detail::TensorVector Vector>
 }
 
 /** @brief Componentwise addition of three-dimensional tensors or views. */
-template <detail::TensorVector Left, detail::TensorVector Right>
+template <libewald::detail::TensorVector Left, libewald::detail::TensorVector Right>
     requires std::same_as<typename std::remove_cvref_t<Left>::value_type,
                           typename std::remove_cvref_t<Right>::value_type>
-[[nodiscard]] inline auto tensor_add(const Left& left, const Right& right)
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto tensor_add(const Left&  left,
+                                                             const Right& right) noexcept
 {
     using Real = typename std::remove_cvref_t<Left>::value_type;
     Tensor<Real, 3> result;
@@ -80,10 +88,11 @@ template <detail::TensorVector Left, detail::TensorVector Right>
 }
 
 /** @brief Componentwise subtraction of three-dimensional tensors or views. */
-template <detail::TensorVector Left, detail::TensorVector Right>
+template <libewald::detail::TensorVector Left, libewald::detail::TensorVector Right>
     requires std::same_as<typename std::remove_cvref_t<Left>::value_type,
                           typename std::remove_cvref_t<Right>::value_type>
-[[nodiscard]] inline auto tensor_subtract(const Left& left, const Right& right)
+[[nodiscard]] LIBEWALD_HOST_DEVICE constexpr auto tensor_subtract(const Left&  left,
+                                                                  const Right& right) noexcept
 {
     using Real = typename std::remove_cvref_t<Left>::value_type;
     Tensor<Real, 3> result;
@@ -93,15 +102,15 @@ template <detail::TensorVector Left, detail::TensorVector Right>
 }
 
 /** @brief Euclidean norm of a three-dimensional tensor or view. */
-template <detail::TensorVector Vector>
-[[nodiscard]] inline auto tensor_norm(const Vector& vector)
+template <libewald::detail::TensorVector Vector>
+[[nodiscard]] LIBEWALD_HOST_DEVICE inline auto tensor_norm(const Vector& vector) noexcept
 {
     return std::sqrt(tensor_dot(vector, vector));
 }
 
 /** @brief Test whether every component of a three-dimensional tensor is finite. */
-template <detail::TensorVector Vector>
-[[nodiscard]] inline bool tensor_all_finite(const Vector& vector) noexcept
+template <libewald::detail::TensorVector Vector>
+[[nodiscard]] LIBEWALD_HOST_DEVICE inline bool tensor_all_finite(const Vector& vector) noexcept
 {
     return std::isfinite(vector(0)) && std::isfinite(vector(1)) && std::isfinite(vector(2));
 }
@@ -111,11 +120,12 @@ template <detail::TensorVector Vector>
  * @param field Field to modify in place.
  * @param displacement Cartesian translation applied to every field entry.
  */
-template <class Scalar, detail::TensorVector Vector>
+template <class Scalar, libewald::detail::TensorVector Vector>
     requires(
         !std::is_const_v<Scalar> &&
         std::same_as<std::remove_cv_t<Scalar>, typename std::remove_cvref_t<Vector>::value_type>)
-inline void translate(TensorFieldView<Scalar, 3> field, const Vector& displacement)
+LIBEWALD_HOST_DEVICE inline void translate(TensorFieldView<Scalar, 3> field,
+                                           const Vector&              displacement) noexcept
 {
     for (std::size_t entry = 0; entry < field.size(); ++entry)
         for (std::size_t component = 0; component < 3; ++component)
@@ -127,7 +137,7 @@ inline void translate(TensorFieldView<Scalar, 3> field, const Vector& displaceme
  * @param field Source field; it is not modified.
  * @param displacement Cartesian translation applied to every copied entry.
  */
-template <class Scalar, detail::TensorVector Vector>
+template <class Scalar, libewald::detail::TensorVector Vector>
     requires std::same_as<std::remove_cv_t<Scalar>,
                           typename std::remove_cvref_t<Vector>::value_type>
 [[nodiscard]] inline TensorField<std::remove_cv_t<Scalar>, 3> translated(
@@ -142,7 +152,7 @@ template <class Scalar, detail::TensorVector Vector>
 }
 
 /** @brief Translate an owning three-vector field in place. */
-template <std::floating_point Real, detail::TensorVector Vector>
+template <std::floating_point Real, libewald::detail::TensorVector Vector>
     requires std::same_as<Real, typename std::remove_cvref_t<Vector>::value_type>
 inline void translate(TensorField<Real, 3>& field, const Vector& displacement)
 {
@@ -150,7 +160,7 @@ inline void translate(TensorField<Real, 3>& field, const Vector& displacement)
 }
 
 /** @brief Return a translated owning copy of an owning three-vector field. */
-template <std::floating_point Real, detail::TensorVector Vector>
+template <std::floating_point Real, libewald::detail::TensorVector Vector>
     requires std::same_as<Real, typename std::remove_cvref_t<Vector>::value_type>
 [[nodiscard]] inline TensorField<Real, 3> translated(const TensorField<Real, 3>& field,
                                                      const Vector&               displacement)

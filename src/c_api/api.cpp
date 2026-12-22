@@ -1,11 +1,11 @@
 #include <cmath>
 #include <cstring>
-#include <libewald/detail/c_bridge/conversion.hpp>
+#include <libewald/c/bridge/conversion.hpp>
 #include <limits>
 
 #include "handles.hpp"
 
-namespace bridge = libewald::detail::c_api;
+namespace bridge = libewald::c_api::bridge;
 namespace
 {
 thread_local std::string last_error;
